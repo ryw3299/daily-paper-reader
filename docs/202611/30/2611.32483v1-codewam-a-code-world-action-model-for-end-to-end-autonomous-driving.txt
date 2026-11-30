@@ -1,0 +1,2679 @@
+CodeWAM: A Code World Action Model for Autonomous Driving
+Zhisheng Chen1,∗
+Jinpeng Wang2,∗
+Beicheng Lou3
+Zhengwei Xie4
+Hao Wu2
+Rui Qian5,†
+Kun Wang1,†
+Vivian W. H. Wong6
+1Nanyang Technological University
+2Tsinghua University
+3Independent Researcher
+4University of Science and Technology of China
+5Fudan University
+6University of Florida
+∗Equal contribution.
+†Corresponding authors.
+§ github.com/Zhisheng-researcher/CodeWAM
+# zhisheng.researcher@gmail.com
+Abstract
+Driving world models anticipate action consequences
+through representations of how the world evolves. For au-
+tonomous driving, these representations must capture both
+the surrounding scene and the ego vehicle’s motion under
+a candidate plan. We propose CodeWAM, a driving world
+model that incorporates executable code as part of its world
+representation. Code represents ego dynamics by express-
+ing how the vehicle state evolves under plan execution,
+while a learned visual model captures scene-dependent
+consequences. Executing the code produces a candidate-
+conditioned motion sequence, which is evaluated relative
+to the prior plan and recorded motion history. The resulting
+execution consequences and learned scene outcomes jointly
+represent the candidate’s future, enabling the planner to
+assess both what a plan may lead to and how the vehicle
+transitions into that future. The selected plan becomes part
+of the next decision’s execution context, linking successive
+choices within the model. CodeWAM achieves 93.6 PDMS
+on NAVSIM v1 navtest, 92.1 EPDMS on v2 navtest, and
+50.6 EPDMS on NAVHARD. Further experiments demon-
+strate improved pairwise execution consistency and gains
+on Hydra-MDP and DrivoR without additional training,
+supporting executable code as a complementary represen-
+tation for driving world models.
+1. Introduction
+World models enable autonomous driving systems to pre-
+dict the consequences of actions before taking them and se-
+lect better plans accordingly. Recent work compares driving
+options by predicting future images, scene features, or the
+reward of a candidate trajectory, and selects the safer and
+more effective behavior [33, 34, 39]. These methods rely
+mainly on neural networks to learn from driving data how
+Figure 1. Comparison of driving world model paradigms. (a–c)
+Predictive representations support planning through future video,
+latent prediction, or future conditioning. (d) CodeWAM explicitly
+models candidate execution from current states with executable
+ego dynamics, combining the resulting motion consequences with
+learned scene outcomes for trajectory selection.
+the world changes. Code world models offer another route:
+the change of the vehicle state under the execution of a plan
+is written as a program, and running the program rolls out
+the motion that follows if a candidate is adopted [18, 26].
+The execution process described by code thus becomes part
+of the world model, and the predicted ego motion, together
+with the predicted surroundings, forms the judgment of a
+candidate’s consequence.
+How this execution process is represented directly
+shapes what a world model judges about the value of a can-
+didate plan. Whenever the vehicle makes a new decision, it
+is already in a motion state formed by its previous actions,
+and the new plan must continue from that state. For exam-
+ple, a rightward correction may look safe and efficient on
+1
+arXiv:2611.32483v1  [cs.RO]  24 Nov 2026
+
+
+its own, but if the vehicle is turning left, adopting it at once
+may cause an unnecessary sway. The value of a candidate
+therefore depends not only on the future it points to, but also
+on how the vehicle moves from its current motion into that
+future. If this process is ignored, a world model may over-
+rate candidates that have a high expected reward but cannot
+be executed smoothly. The planner then departs from the
+reward the vehicle can actually realize, and successive de-
+cisions produce conflicting motion adjustments.
+We therefore propose CodeWAM (Code World Action
+Model), which uses executable code as a representation of
+the world model and predicts the consequence of a candi-
+date plan together with a learned model. Figure 1 shows
+the difference. CodeWAM describes with a program how
+the ego vehicle executes a new plan: given the current vehi-
+cle state and the execution information left by the previous
+plan, it computes, under a given vehicle motion model, the
+motion that each candidate would produce if adopted. The
+scene world model takes multi-view images as observation
+and predicts the consequence a candidate may have in the
+surroundings, including collision risk and road rules. The
+planner combines the two predictions to select a plan, and
+at the next decision it again takes into account the vehicle
+has already produced. The link between successive plans
+becomes something the world model describes explicitly.
+In CodeWAM, code carries the representation of ego dy-
+namics: how the current motion continues, and how a new
+plan changes that motion, are both described by an exe-
+cutable program. Executing this code gives the predicted
+ego motion for each candidate, so the process from propos-
+ing a plan to executing it enters the world model’s descrip-
+tion of the future. For the external scene, prediction remains
+uncertain, and overrated candidates are more likely to win
+the selection. We therefore train the scene world model on
+the states the planner itself will meet, and constrain candi-
+date selection with the prediction error obtained by calibra-
+tion. The two representations together describe the future
+of a candidate plan: the code describes how the ego vehicle
+evolves from its current motion to the execution of a new
+plan, and the scene predicts what this behavior may cause
+in the surroundings. Both provide the basis for the decision.
+We evaluate CodeWAM on navtest and navhard of
+NAVSIM [7], and study zero-shot transfer to nuScenes [2]
+after training on NAVSIM only. The experiments consider
+driving performance and whether successive plans connect
+smoothly, and examine each design by removing the pro-
+gram and by removing the information of the previous plan.
+We also study how behavior changes as the number of can-
+didates grows, and connect the program to different meth-
+ods to test whether it applies without additional training.
+Our contributions are threefold:
+• An executable representation of ego dynamics for
+driving world models. We represent plan execution with
+code that computes ego motion under candidate plans.
+Combined with learned scene consequences, this repre-
+sentation connects the future a plan entails with the vehi-
+cle motion required to realize it.
+• CodeWAM for execution-aware continuous planning.
+CodeWAM evaluates candidate execution relative to the
+preceding plan and recorded motion history, jointly with
+predicted scene consequences.
+The selected plan be-
+comes part of the next decision’s context, explicitly link-
+ing successive choices through their predicted motion.
+• Empirical validation across planning methods. Exper-
+iments show that the executable ego model improves mul-
+tiple planners without additional training, demonstrating
+the value of incorporating execution consequences into
+trajectory evaluation across different architectures.
+2. Related Work
+Driving world models and trajectory evaluation.
+Driv-
+ing world models anticipate action consequences to support
+planning.
+Drive-WM [28] generates action-conditioned
+multi-view videos for reward-based planning, while WoTE
+[16] predicts future BEV states to evaluate trajectory candi-
+dates. Latent-WAM [27] jointly models scene and ego sta-
+tus in latent space, and DriveFuture [11] conditions trajec-
+tory generation on predicted future representations. Com-
+plementing these predictive approaches, GTRS [18] im-
+proves scoring across diverse candidate distributions, and
+DrivoR [14] learns interpretable driving sub-scores from
+compact visual features.
+Together, these studies estab-
+lish future prediction and candidate evaluation as effec-
+tive mechanisms for driving decisions. CodeWAM incor-
+porates plan execution into world model consequence pre-
+diction, combining executable ego dynamics with learned
+scene consequences in a joint representation. This enables
+candidate evaluation to account for both the future a plan
+entails and how the vehicle transitions into that future from
+its current state.
+Executable programs for embodied world modeling.
+Programs provide a structured representation that can be ex-
+ecuted for control and prediction. Code as Policies [22]
+generates policy programs that compose perception and
+control APIs. WorldCoder [26] and GIF-MCTS [5] con-
+struct code world models through program synthesis and
+feedback, enabling planning with executable environment
+models. AW-0 [20] jointly generates skill programs, future
+video, and robot actions, using code to organize prediction
+and support reusable skill execution. CodeWAM uses code
+as an executable representation of ego dynamics: a spec-
+ified controller and vehicle model map candidate plans to
+motion sequences. This computation complements visual
+consequence prediction within a shared representation.
+2
+
+
+Figure 2. Overview of CodeWAM. For each candidate plan proposed by the policy, a program rolls out the motion the ego vehicle produces
+from its current state, and the resulting motion is compared with the previous plan and with the recorded history to obtain the execution
+consequence. A learned scene model predicts, from multi-view images, the consequence of the same candidate in the scene. The two enter
+a joint utility, and the plan selected at this step becomes the execution context of the next one.
+Execution modeling and temporal planning.
+Model-
+based planning and temporal planning provide closely re-
+lated foundations for evaluating how decisions unfold.
+PDM-Closed [6] simulates candidate execution with an
+LQR controller and a kinematic bicycle model; PDM-
+Hybrid [6] further introduces learned corrections to longer-
+horizon waypoints. NAVSIM v2 [3] uses controller-based
+simulation for evaluation and provides history and cross-
+plan comfort criteria.
+Temporal planning methods in-
+corporate past decisions into current planning: MomAD
+[25] combines prior-path matching with historical planning
+queries, while TemporalDiffuser [36] conditions trajectory
+generation on historical planning states. CodeWAM evalu-
+ates each candidate’s predicted motion against the preced-
+ing plan and recorded history, combining temporal execu-
+tion consequences with learned scene outcomes. The se-
+lected plan becomes the next decision’s execution context,
+linking successive choices through their predicted motion.
+3. Method
+3.1. Overall Framework
+CodeWAM predicts the consequence of a candidate plan in
+two parts (Figure 2): a program, which derives the motion
+the ego vehicle produces when it executes the plan, and a
+learned scene model, which predicts the reaction of the sur-
+rounding scene. Whether another vehicle yields or a pedes-
+trian crosses is decided by intent and interaction and can
+only be summarized from data, whereas how the ego vehi-
+cle moves under a new plan follows from its current state
+and can be derived once the vehicle model is given.
+At decision step t, the input consists of multi-view im-
+ages ot, the vehicle state st, the motion history ht, the plan
+τt−1 selected at the previous step, and the state st−1 at
+which it was selected. Equations the execution context
+ct = (st, ht, τt−1, st−1).
+(1)
+The policy πϕ generates a candidate set Tt and takes the
+mode with the highest confidence as the default plan τ 0
+t ; the
+set also contains plans obtained by continuing the previous
+plan. Each candidate τ = {(pk, ψk)}K
+k=1 gives positions
+and headings over H seconds at a waypoint interval ∆=
+H/K. δt denotes decision interval and η the rollout step.
+For each candidate, CodeWAM predicts
+ξt(τ) = P(τ; st),
+et(τ) = R(ξt(τ), ct),
+ˆyt(τ) = Sθ(τ; ot, st, Tt),
+Ft(τ; Tt) = [et(τ), ˆyt(τ)].
+(2)
+R computes the execution consequence from the execution
+motion and the execution context. The scene model attends
+3
+
+
+across candidates, so ˆyt depends on the whole set. The plan-
+ner selects a plan from Ft.
+(2) also locates a common learned candidate scorer,
+which predicts a consequence directly from waypoints and
+scene, i.e. keeps only ˆyt. Such a scorer has to learn the exe-
+cution process from data, so its output depends on whether
+the labels cover the execution states the vehicle meets.
+CodeWAM computes et with a program, and its evaluation
+depends on the current motion and previous decision.
+3.2. Program Representation of Ego Dynamics
+A candidate gives the positions the vehicle is expected to
+pass; how it actually moves also depends on its current
+speed, acceleration, and yaw. We represent this with an ex-
+ecutable program and roll it out step by step:
+ξt(τ) = {ˆxj}J
+j=0,
+ˆxj = (pj, ψj, vj, aj, ωj, ˙ωj),
+uj = C(ˆxj, τ, jη),
+ˆxj+1 = f(ˆxj, uj; η),
+(3)
+where J = H/η, ωj and ˙ωj are the yaw rate and yaw accel-
+eration, and a tracking controller C produces the input uj
+that a state transition f turns into the next state. The rollout
+starts from st, with positions in the current ego frame.
+Because the controller reads the current state at ev-
+ery step, the execution motion differs from the candidate.
+Speeds and accelerations obtained by differentiating way-
+points are not constrained by the current motion, whereas
+ξt(τ) starts from st and carries the tracking error, the
+change of acceleration, and the change of yaw that the tran-
+sition produces. If the vehicle is turning left, a rightward
+candidate can be tracked only after the yaw rate has fallen
+back, and this appears only in the execution motion.
+Execution consequence.
+When the vehicle updates its
+plan, the previous plan is still under execution, so the conse-
+quence of a candidate is measured against two motions. For
+the previous plan we roll out ξt−1 = P(τt−1; st−1), align
+it to the current frame and time by δt, and obtain ¯ξt−1; for
+each motion quantity q ∈{a, ˙a, ω, ˙ω} the difference over
+the overlapping samples Jt = {j : jη ≤H −δt} is
+dt,q(τ) =
+
+1
+|Jt|
+X
+j∈Jt
+q
+ ξt(τ)j
+
+−q
+ ¯ξt−1,j
+2
+2
+
+
+1/2
+,
+(4)
+with ˙a the jerk. For the recorded history we interpolate ht
+onto the rollout grid and concatenate it with the execution
+motion, which yields a sequence ζt(τ) crossing the cur-
+rent time; its changes of acceleration, jerk, and yaw show
+whether the vehicle moves smoothly into the candidate. The
+execution consequence is
+et(τ) =
+
+ρcross
+ dt(τ)
+
+, ρhist
+ ζt(τ)
+
+,
+(5)
+with a higher value meaning a smoother link. The two maps
+compare the execution motion with a reference motion and
+return a value in [0, 1]. There are two references, the motion
+predicted by the previous plan and the recorded motion his-
+tory. A higher value means the two are closer and the link
+is smoother. The previous plan and the history act on the
+evaluation only through (5) and do not change the rollout.
+3.3. Prediction of Scene Consequence
+The scene model encodes the four surround-view images
+with DINOv2 adapted by LoRA. Using the camera param-
+eters, it projects 3D sample points of a BEV grid onto the
+image features, aggregates them over visible cameras, and
+passes them through a convolutional backbone to a scene
+feature Bt shared with the policy. Because the features are
+sampled geometrically, the same images can be resampled
+under another ego pose, which Section 3.5 uses to build
+training states. For a candidate τi we sample Bt along its
+waypoints and at the four corners of the vehicle footprint,
+and sample a predicted map distance field Dt in the same
+places, giving the position of the candidate with respect to
+the drivable area and the lane centerline:
+zi = Fuse
+ Embed(τi), Sample(Bt, τi),
+Samplecorner(Bt, τi), Samplemap(Dt, τi)
+
+.
+(6)
+All candidates enter a Transformer decoder that attends
+across candidates and to Bt:
+(ˆy1, . . . , ˆyN) = Dθ
+ (z1, . . . , zN), Bt, st
+
+,
+ˆyi ∈[0, 1]dc.
+(7)
+ˆyi covers safety risk, road compliance, and driving quality,
+supervised on [0, 1]. The execution and scene consequences
+are obtained differently but refer to the same candidate, so
+they combine directly in (2); they differ in training, since
+the program rolls out from any state while the scene model
+must be trained on the states the planner meets.
+3.4. Decision with the Joint Consequence
+The planning utility is
+Ut(τ; Tt) = G
+ Ft(τ; Tt)
+
+,
+(8)
+where G multiplies the safety and compliance components
+and averages driving quality with the execution conse-
+quence, following EPDMS (see supplementary material).
+The scene consequence is learned and carries error, so se-
+lecting the highest utility directly would favor overrated
+candidates. We therefore take the default plan τ 0
+t as ref-
+erence and replace it only when a candidate improves on its
+scene utility by λ:
+At(λ) = {τ 0
+t } ∪
+n
+τ ∈Tt : bUt(τ; Tt) −bUt(τ 0
+t ; Tt) > λ
+o
+,
+τ sel
+t
+= arg max
+τ∈At(λ)
+Ut(τ; Tt).
+(9)
+4
+
+
+Table 1. Comparison on NAVSIM v1 navtest. All metrics are percentages (↑). C: camera; L: LiDAR; MV-C: multi-view cameras; Ego:
+ego-state input. Colors and superscripts mark the 1st, 2nd, and 3rd distinct values per metric across all methods; ties share a rank.
+NAVSIM v1 metrics (%) ↑
+Method
+Venue
+Sensors Ego
+NC
+DAC
+EP
+TTC
+Comfort
+PDMS
+End-to-End Methods
+UniAD [12]
+CVPR’23
+6×C
+✓
+97.8
+91.9
+78.8
+92.9
+100.01st
+83.4
+TransFuser [4]
+TPAMI’23
+3×C+L
+✓
+97.7
+92.8
+79.2
+92.8
+100.01st
+84.0
+iPad [10]
+RA-L’26
+4×C
+✓
+98.6
+98.3
+88.02nd
+94.9
+100.01st
+91.72nd
+WoTE [16]
+ICCV’25
+3×C+L
+✓
+98.5
+96.8
+81.9
+94.9
+99.92nd
+88.3
+DiffusionDrive [19]
+CVPR’25
+3×C+L
+✓
+98.2
+96.2
+82.2
+94.7
+100.01st
+88.1
+SeerDrive [34]
+NeurIPS’25
+3×C+L
+✓
+98.4
+97.0
+83.2
+94.9
+99.92nd
+88.9
+WorldRFT [31]
+AAAI’26
+3×C
+✓
+97.8
+96.8
+81.7
+94.0
+100.01st
+87.8
+VLM-based Methods
+UniVLA [1]
+ICLR’26
+1×C
+✓
+96.9
+91.1
+76.8
+91.7
+96.7
+81.7
+AutoVLA [40]
+NeurIPS’25
+3×C
+✓
+98.4
+95.6
+81.9
+98.01st
+99.92nd
+89.1
+FSDrive [33]
+NeurIPS’25
+MV-C
+✗
+98.2
+93.8
+80.1
+93.3
+99.92nd
+85.1
+ReCogDrive [30]
+ICLR’26
+1×C
+✓
+97.9
+97.3
+87.33rd
+94.9
+100.01st
+90.8
+SGDrive [15]
+CVPR’26
+1×C
+✓
+98.6
+97.8
+85.8
+96.2
+100.01st
+91.1
+ExploreVLA [24]
+ECCV’26
+1×C
+✓
+98.83rd
+98.43rd
+83.5
+96.53rd
+99.92nd
+90.4
+DriveVLA-W0 [17]
+ICLR’26
+1×C
+✓
+98.7
+99.11st
+83.3
+95.3
+99.33rd
+90.2
+WM-based Methods
+World4Drive [39]
+ICCV’25
+3×C
+✗
+97.4
+94.3
+79.9
+92.8
+100.01st
+85.1
+Epona [35]
+ICCV’25
+1×C
+✓
+97.9
+95.1
+80.4
+93.8
+99.92nd
+86.2
+SimWAM [37]
+arXiv’26
+1×C
+✓
+98.4
+98.72nd
+86.4
+95.5
+100.01st
+91.53rd
+DriveLaW [29]
+CVPR’26
+1×C
+✓
+99.02nd
+97.1
+81.3
+96.72nd
+100.01st
+89.1
+CodeWAM (Ours)
+4×C
+✓
+99.61st
+99.11st
+90.21st
+96.53rd
+100.01st
+93.61st
+The gain λ accounts for the error of the learned part; the
+execution consequence is computed, so it does not enter this
+comparison. λ is chosen on held-out data.
+The policy candidates do not always contain the
+smoother options, so we also expand the set around the se-
+lected plan by a local search in the acceleration and yaw
+rate space, and by interpolations with the continuation of
+the previous plan and speed-scaled variants. A result of the
+local search is adopted when it improves the utility by more
+than λc, in the same way, and does not worsen the link to
+the previous plan. New candidates are rolled out and scored
+by the same G. After τt is executed, the context becomes
+ct+1 = (st+1, ht+1, τt, st),
+(10)
+so the next step rolls out the previous plan from its recorded
+start and compares it with the new candidates; shifting the
+control sequence of τt forward also yields the continuation
+candidate. Each selection affects both the candidate set of
+the next decision and the way its candidates are evaluated.
+3.5. Training the Scene Model
+To cover states encountered during planning, we train on
+logged states, pose perturbations, planner-induced states,
+and rendered scenes. BEV features at perturbed poses are
+resampled from the same images; planner-induced states
+are expressed in the matching log frame H seconds later.
+At each state, the current policy generates candidates as at
+deployment, and an offline simulator scorer provides their
+consequence labels. We retain complete candidate sets for
+cross-candidate attention and perform two rounds of can-
+didate regeneration and data aggregation after initialization
+on logged and perturbed states. At deployment, the scene
+model predicts consequences without the scorer.
+The policy and scene model share the visual encoder and
+are jointly trained with plan imitation, consequence predic-
+tion, and auxiliary BEV and map field losses. The program
+P and consequence map R require no training.
+4. Experiments
+4.1. Experimental Setup
+Benchmarks and metrics.
+We evaluate CodeWAM on
+NAVSIM v1 navtest and NAVSIM v2 navtest, reporting
+PDMS and corrected EPDMS, respectively, with their com-
+ponent scores. We also report two-stage EPDMS on the
+more challenging NAVHARD split. For zero-shot transfer,
+we apply the NAVSIM-trained model to nuScenes.
+Evaluation protocol.
+CodeWAM uses four camera views
+and takes ego status as input. All methods in the compar-
+5
+
+
+Table 2. Comparison on NAVSIM v2 navtest under the corrected, single-stage non-reactive protocol. EPDMS and its nine components are
+percentages (↑). Colors and superscripts mark the 1st, 2nd, and 3rd distinct values per metric across all methods; ties share a rank.
+NAVSIM v2 metrics (%) ↑
+Method
+Venue
+Sensors Ego
+NC
+DAC
+DDC
+TLC
+EP
+TTC
+LK
+HC
+EC
+EPDMS
+End-to-End Methods
+TransFuser [4]
+TPAMI’23
+3×C+L
+✓
+96.9
+89.9
+97.8
+99.73rd
+87.1
+95.4
+92.7
+98.31st
+87.2
+76.7
+DriveSuprim [32]
+AAAI’26
+3×C
+✗
+97.5
+96.5
+99.4
+99.6
+88.43rd
+96.6
+95.5
+98.31st
+77.0
+83.1
+DiffusionDrive [19]
+CVPR’25
+3×C+L
+✓
+98.2
+95.9
+99.4
+99.82nd
+87.5
+97.3
+96.8
+98.31st
+87.72nd
+84.5
+Artemis [8]
+RA-L’26
+3×C+L
+✓
+98.33rd
+95.1
+98.6
+99.82nd
+81.5
+97.4
+96.5
+98.31st
+–
+83.1
+WorldRFT [31]
+AAAI’26
+3×C
+✓
+97.8
+96.5
+99.53rd
+99.82nd
+88.52nd
+97.0
+97.43rd
+98.12nd
+69.1
+86.73rd
+WoTE [16]
+ICCV’25
+3×C+L
+✓
+97.4
+88.2
+97.8
+99.3
+82.7
+96.4
+90.9
+97.3
+68.0
+66.7
+VLM-based Methods
+DriveVLA-W0 [17]
+ICLR’26
+1×C
+✓
+98.52nd
+99.11st
+98.0
+99.73rd
+86.4
+98.12nd
+93.2
+97.9
+58.9
+86.1
+ReCogDrive [30]
+ICLR’26
+1×C
+✓
+98.33rd
+95.2
+99.53rd
+99.82nd
+87.1
+97.53rd
+96.6
+98.31st
+86.5
+83.6
+WM-based Methods
+World4Drive [39]
+ICCV’25
+3×C
+✗
+97.8
+96.3
+99.4
+99.82nd
+88.3
+97.1
+97.71st
+98.03rd
+53.9
+84.8
+Epona [35]
+ICCV’25
+1×C
+✓
+97.1
+95.7
+99.3
+99.73rd
+88.61st
+96.3
+97.0
+98.03rd
+67.8
+85.1
+Latent-WAM [27]
+arXiv’26
+3×C
+✓
+98.1
+97.33rd
+99.62nd
+99.82nd
+87.7
+97.3
+97.62nd
+98.12nd
+87.33rd
+89.32nd
+CodeWAM (Ours)
+4×C
+✓
+98.91st
+99.02nd
+99.81st
+99.91st
+88.52nd
+98.51st
+97.2
+98.03rd
+87.91st
+92.11st
+Table 3. Two-stage planning on NAVSIM. S1 and S2 report stage-specific components; EPDMS is the overall score (↑, %). MV/SV:
+multi-/single-view cameras. Colors and superscripts indicate the top three values within each stage, and separately for EPDMS.
+Method
+Sensors Stage
+NC
+DAC
+DDC
+TLC
+EP
+TTC
+LK
+HC
+EC
+EPDMS
+WorldDrive [9]
+SV
+S1
+S2
+97.31st
+91.41st
+89.12nd
+82.02nd
+97.6
+91.02nd
+99.72nd
+98.52nd
+60.5
+53.1
+96.81st
+90.61st
+87.7
+52.32nd
+93.1
+93.3
+60.0
+62.83rd
+34.92nd
+DiffusionDrive [19]
+MV
+S1
+S2
+96.82nd
+80.13rd
+86.03rd
+72.83rd
+98.83rd
+84.43rd
+99.3
+98.43rd
+84.02nd
+85.91st
+95.83rd
+76.63rd
+96.72nd
+46.43rd
+97.61st
+96.31st
+79.61st
+72.82nd
+27.53rd
+LTF [4]
+MV
+S1
+S2
+96.23rd
+77.7
+79.5
+70.2
+99.12nd
+84.2
+99.53rd
+98.0
+84.11st
+85.12nd
+95.1
+75.6
+94.23rd
+45.4
+97.52nd
+95.72nd
+79.12nd
+75.91st
+23.1
+CodeWAM (Ours)
+MV
+S1
+S2
+95.6
+89.92nd
+96.41st
+88.11st
+100.01st
+94.41st
+100.01st
+98.91st
+80.43rd
+80.73rd
+96.12nd
+86.42nd
+97.11st
+60.81st
+96.93rd
+94.53rd
+75.23rd
+58.6
+50.61st
+ison tables are listed with their publication venue, sensor
+configuration, and whether ego status is used. Ranking col-
+ors are assigned per metric across all listed methods, in-
+cluding CodeWAM; equal displayed values share the same
+rank, and the next distinct value receives the next rank. All
+models are trained on 8 NVIDIA H20 GPUs.
+4.2. Results
+Tables 1–4 compare CodeWAM with published methods,
+grouped into end-to-end, VLM-based, and world-model-
+based approaches where applicable.
+NAVSIM planning.
+CodeWAM achieves 93.6 PDMS on
+NAVSIM v1 navtest and 92.1 EPDMS on v2, exceeding
+the strongest compared baselines by 1.9 and 2.8 percentage
+points, respectively (Tables 1–2). On v1, it combines the
+highest progress score (90.2) with 99.6 NC; on v2, it leads
+in NC, DDC, TLC, TTC, and EC, demonstrating strong
+Table 4. Open-loop planning on nuScenes validation; CodeWAM
+is zero-shot. L2 (m) is averaged up to each horizon (↓). Colors and
+superscripts mark the top three distinct values; ties share a rank.
+L2 (m) ↓
+Method
+Venue Sensors Ego
+1s
+2s
+3s
+Avg.
+UniAD [12]
+CVPR 6×C
+✓
+0.48
+0.96
+1.65
+1.03
+VAD-Base [13]
+ICCV 6×C
+✓
+0.41
+0.70
+1.05
+0.72
+GenAD [38]
+ECCV 6×C
+✓
+0.363rd
+0.83
+1.55
+0.91
+VLP [23]
+CVPR 6×C
+✓
+0.301st 0.532nd 0.842nd 0.552nd
+ReAL-AD [21]
+ICCV 6×C
+✓
+0.301st
+0.481st
+0.671st
+0.481st
+Drive-WM [28]
+CVPR 6×C
+✗
+0.43
+0.77
+1.20
+0.80
+CodeWAM (Ours)
+4×C
+✓
+0.342nd 0.623rd 0.963rd 0.643rd
+safety, compliance, and cross-plan comfort.
+Under two-
+stage evaluation, CodeWAM reaches 50.6 EPDMS, com-
+pared with 34.9 for WorldDrive (Table 3), and ranks first in
+6
+
+
+scene 1
+Latent-WAM
+!
+EPDMS 0.00
+SimWAM
+!
+EPDMS 0.00
+CodeWAM
+EPDMS 0.95
+scene 2
+!
+EPDMS 0.00
+!
+EPDMS 0.00
+EPDMS 0.92
+scene 3
+!
+EPDMS 0.00
+!
+EPDMS 0.00
+EPDMS 1.00
+scene 4
+!
+EPDMS 0.00
+!
+EPDMS 0.00
+EPDMS 1.00
+GT
+Pred.
+Figure 3.
+Qualitative planning on NAVSIM v2 navtest.
+Each
+row shows a front-camera observation and bird’s-eye plans from
+Latent-WAM, SimWAM, and CodeWAM. Green denotes the
+recorded human trajectory and red the predicted plan; badges re-
+port frame EPDMS on [0, 1]. CodeWAM obtains nonzero scores
+in all four selected cases, where both baselines score zero.
+Table 5. Candidate-count study with frozen DrivoR proposals.
+EPDMS follows corrected NAVHARD two-stage evaluation; pair-
+wise EC is diagnostic. A dash denotes missing data.
+EPDMS ↑
+Pairwise EC (%) ↑
+k
+Learned
++ Exec.
+Learned
++ Exec.
+1
+39.99
+39.99
+45.2
+45.2
+2
+44.46
+44.84
+–
+–
+4
+44.56
+45.04
+43.5
+47.9
+8
+50.96
+52.48
+42.9
+50.3
+16
+54.19
+56.34
+42.8
+54.1
+32
+54.43
+55.67
+41.7
+56.3
+64
+54.56
+56.70
+40.2
+57.8
+DAC, DDC, TLC, and LK at both stages. Its stage-2 DAC
+and LK reach 88.1 and 60.8, exceeding the next-best values
+by 6.1 and 8.5 points, respectively. Figures 3 and 4 com-
+plement these results with representative trajectory compar-
+isons against Latent-WAM and SimWAM on navtest and
+NAVHARD, including the outcomes of planning stages.
+Zero-shot transfer to nuScenes.
+Without any fine-
+tuning, the NAVSIM-trained CodeWAM transfers to real
+Stage 1 (real frame)
+Latent-WAM
+0.94
+SimWAM
+0.94
+CodeWAM
+0.92
+Stage 2 (synthetic reaction)
+0.00
+0.00
+0.88
+Stage 1 (real frame)
+0.88
+0.88
+0.88
+Stage 2 (synthetic reaction)
+0.00
+0.00
+0.88
+planned trajectory
+ego vehicle
+other vehicles
+frame EPDMS  0.8
+< 0.8
+Figure 4.
+Two-stage decisions on NAVHARD. Each pair of
+rows shows a real stage-1 observation followed by a synthetic
+stage-2 observation, with plans from Latent-WAM, SimWAM, and
+CodeWAM. Red denotes planned motion. Badges report frame
+EPDMS, with green indicating ≥0.8 and orange lower values.
+CodeWAM retains nonzero stage-2 scores in both examples; these
+badges are not combined two-stage scores.
+Table 6.
+Execution evaluation without retraining:
+corrected
+NAVHARD two-stage EPDMS (↑). Gains are score-point differ-
+ences relative to the original planner.
+Planner
+Original
++ Exec.
+Gain
+Hydra-MDP
+41.16
+43.35
++2.19
+DrivoR
+54.56
+56.70
++2.14
+nuScenes data with competitive L2 (Table 4). Figure 5 com-
+pares the predicted trajectory with recorded human motion
+across diverse scenes and shows how pointwise displace-
+ment error changes over the prediction horizon.
+4.3. Qualitative Analysis
+Figure 6 follows consecutive planning decisions along a
+driving sequence, with replanning at 0.5-second intervals.
+CodeWAM carries the preceding plan forward as the ref-
+erence for execution evaluation.
+Its planned speed pro-
+files remain compatible across all three updates, while both
+baselines exceed the displayed EC threshold. These plots
+describe consistency between predicted plans, rather than
+measured ego motion from a closed-loop rollout.
+4.4. Analysis of Execution Evaluation
+Candidate count and execution consistency.
+We vary
+the selectable subset of a fixed pool of 64 DrivoR propos-
+7
+
+
+(a)  scene-0276
+mean L2 0.42 m
+1 s
+2 s
+3 s
+1 s
+2 s
+3 s
+horizon
+0.00
+0.25
+0.50
+0.75
+1.00
+L2 [m]
+0.22
+0.67
+(b)  scene-0556
+mean L2 0.45 m
+1 s
+2 s
+3 s
+1 s
+2 s
+3 s
+horizon
+0.00
+0.25
+0.50
+0.75
+1.00
+L2 [m]
+0.10
+0.71
+(c)  scene-0017
+mean L2 0.47 m
+1 s
+2 s
+3 s
+1 s
+2 s
+3 s
+horizon
+0.00
+0.25
+0.50
+0.75
+1.00
+L2 [m]
+0.23
+0.68
+(d)  scene-0929
+mean L2 0.47 m
+1 s
+2 s
+3 s
+1 s
+2 s
+3 s
+horizon
+0.00
+0.25
+0.50
+0.75
+1.00
+L2 [m]
+0.12
+0.36
+(e)  scene-0096
+mean L2 0.48 m
+1 s
+2 s
+3 s
+1 s
+2 s
+3 s
+horizon
+0.00
+0.25
+0.50
+0.75
+1.00
+L2 [m]
+0.13
+0.43
+(f)  scene-0035
+mean L2 0.63 m
+1 s
+2 s
+3 s
+1 s
+2 s
+3 s
+horizon
+0.0
+0.3
+0.6
+0.9
+L2 [m]
+0.70
+0.41
+human trajectory
+CodeWAM (zero-shot)
+ego vehicle
+Figure 5. Zero-shot transfer to nuScenes without fine-tuning. Each
+row shows camera and bird’s-eye views of CodeWAM’s prediction
+(red) and recorded human trajectory (dashed green), followed by
+pointwise L2 error in meters at 0.5-second intervals up to 3 s. Im-
+age badges average these six errors; they do not report the average
+of the three horizon-averaged metrics in Table 4.
+als [14], keeping the model frozen. Learned scoring se-
+lects the highest-scoring candidate; + Execution adds the
+program-computed EC term with weight 6, without train-
+ing. EPDMS uses all 5,912 evaluation frames. Pairwise EC
+measures two-frame consistency on a separate 2,956-frame
+diagnostic subset, with previous-plan references fixed to the
+learned-scoring selections; it is not the official stage-2 EC.
+t
+Latent-WAM
+own plan at t 0.5 s
+current plan
+EPDMS 0.88
+SimWAM
+own plan at t 0.5 s
+current plan
+EPDMS 1.00
+CodeWAM
+own plan at t 0.5 s
+current plan
+EPDMS 1.00
+t + 0.5 s
+inconsistent
+EPDMS 0.88
+inconsistent
+EPDMS 0.88
+consistent
+EPDMS 1.00
+t + 1.0 s
+inconsistent
+EPDMS 0.88
+inconsistent
+EPDMS 0.88
+consistent
+EPDMS 1.00
+t + 1.5 s
+inconsistent
+EPDMS 0.88
+inconsistent
+EPDMS 0.88
+consistent
+EPDMS 1.00
+0
+1
+2
+3
+4
+5
+time [s]
+6
+7
+8
+9
+10
+planned speed [m/s]
+(a) Latent-WAM
+0
+1
+2
+3
+4
+5
+time [s]
+(b) SimWAM
+0
+1
+2
+3
+4
+5
+time [s]
+(c) CodeWAM
+t+0.5 s t+1.0 s t+1.5 s
+re-planning step
+0.0
+0.5
+1.0
+1.5
+2.0
+worst EC term / threshold
+(d) Plan continuity
+inconsistent
+Latent-WAM
+SimWAM
+CodeWAM
+plan @ t
+@ t+0.5 s
+@ t+1.0 s
+@ t+1.5 s
+departure from previous plan
+Figure 6. Consecutive decisions at 0.5-second intervals. Rows
+compare Latent-WAM, SimWAM, and CodeWAM; red shows the
+current plan and purple each method’s preceding plan. Badges re-
+port frame EPDMS. Below, planned speed profiles accompany the
+largest threshold-normalized EC difference, where values above
+one indicate inconsistency. CodeWAM passes all three continuity
+checks, while both baselines fail them.
+For k ∈{1, 4, 8, 16, 32}, this diagnostic averages 20 ran-
+dom subset seeds; k = 64 uses the full pool. As k increases
+from 1 to 64, learned scoring improves EPDMS but reduces
+pairwise EC from 45.2% to 40.2% (Table 5). At k = 64,
+execution evaluation raises pairwise EC to 57.8% (+17.6
+points) and EPDMS from 54.56 to 56.70 (+2.14). The vari-
+ants coincide at k = 1, where re-selection is impossible.
+Integration with existing planners.
+We add execu-
+tion evaluation to candidate selection in Hydra-MDP and
+DrivoR without additional training (Table 6). EPDMS im-
+proves from 41.16 to 43.35 for Hydra-MDP (+2.19) and
+from 54.56 to 56.70 for DrivoR (+2.14); the latter reuses
+the k = 64 setting above.
+These results support trans-
+fer across candidate-scoring planners beyond CodeWAM,
+while search-based and single-trajectory planners remain
+untested here.
+8
+
+
+5. Conclusion
+We presented CodeWAM, a driving world model that uses
+executable code as part of its world representation. Code
+models ego dynamics under candidate plans, while a visual
+model predicts scene-dependent consequences. By evaluat-
+ing each candidate against the prior plan and recorded mo-
+tion history, CodeWAM links successive decisions through
+a shared execution context.
+Experiments show strong
+planning performance, improved execution consistency,
+and gains on existing planners without additional training.
+These results support executable code as a complement to
+learned scene models, combining explicit vehicle dynamics
+with scene understanding for planning.
+References
+[1] Qingwen Bu, Yanting Yang, Jisong Cai, Shenyuan Gao,
+Guanghui Ren, Maoqing Yao, Ping Luo, and Hongyang Li.
+Univla: Learning to act anywhere with task-centric latent ac-
+tions. arXiv preprint arXiv:2505.06111, 2025. 5
+[2] Holger Caesar, Varun Bankiti, Alex H Lang, Sourabh Vora,
+Venice Erin Liong, Qiang Xu, Anush Krishnan, Yu Pan, Gi-
+ancarlo Baldan, and Oscar Beijbom.
+nuscenes: A multi-
+modal dataset for autonomous driving. In 2020 IEEE/CVF
+conference on computer vision and pattern recognition
+(CVPR), pages 11618–11628. IEEE, 2020. 2
+[3] Wei Cao, Marcel Hallgarten, Tianyu Li, Daniel Dauner,
+Xunjiang Gu, Caojun Wang, Yakov Miron, Marco Aiello,
+Hongyang Li, Igor Gilitschenski, et al. Pseudo-simulation
+for autonomous driving. arXiv preprint arXiv:2506.04218,
+2025. 3
+[4] Kashyap Chitta, Aditya Prakash, Bernhard Jaeger, Zehao Yu,
+Katrin Renz, and Andreas Geiger.
+Transfuser: Imitation
+with transformer-based sensor fusion for autonomous driv-
+ing. IEEE transactions on pattern analysis and machine in-
+telligence, 45(11):12878–12895, 2022. 5, 6
+[5] Nicola Dainese, Matteo Merler, Minttu Alakuijala, and
+Pekka Marttinen.
+Generating code world models with
+large language models guided by monte carlo tree search.
+Advances in Neural Information Processing Systems, 37:
+60429–60474, 2024. 2
+[6] Daniel Dauner, Marcel Hallgarten, Andreas Geiger, and
+Kashyap Chitta. Parting with misconceptions about learning-
+based vehicle motion planning.
+In Conference on Robot
+Learning, pages 1268–1281. PMLR, 2023. 3
+[7] Daniel Dauner, Marcel Hallgarten, Tianyu Li, Xinshuo
+Weng, Zhiyu Huang, Zetong Yang, Hongyang Li, Igor
+Gilitschenski, Boris Ivanovic, Marco Pavone, et al. Navsim:
+Data-driven non-reactive autonomous vehicle simulation and
+benchmarking. Advances in Neural Information Processing
+Systems, 37:28706–28719, 2024. 2
+[8] Renju Feng, Ning Xi, Duanfeng Chu, Rukang Wang, Ze-
+jian Deng, Anzheng Wang, Liping Lu, Jinxiang Wang, and
+Yanjun Huang. Artemis: Autoregressive end-to-end trajec-
+tory planning with mixture of experts for autonomous driv-
+ing. IEEE Robotics and Automation Letters, 11(1):226–233,
+2025. 6
+[9] Xingtai Gui, Meijie Zhang, Tianyi Yan, Wencheng Han, Ji-
+ahao Gong, Feiyang Tan, Cheng-zhong Xu, and Jianbing
+Shen. Bridging scene generation and planning: Driving with
+world model via unifying vision and motion representation.
+arXiv preprint arXiv:2603.14948, 2026. 6
+[10] Ke Guo, Haochen Liu, Xiaojun Wu, Jia Pan, and Chen Lv.
+ipad: Iterative proposal-centric end-to-end autonomous driv-
+ing. IEEE Robotics and Automation Letters, 2026. 5
+[11] Yufeng Hong, Xiaotian Zhou, Yingyan Li, Xiangpo Zhou,
+Lin Liu, Yadan Luo, Shaoqing Xu, Lei Yang, and Ziying
+Song. Drivefuture: Future-aware latent world models for au-
+tonomous driving. arXiv preprint arXiv:2605.09701, 2026.
+2
+[12] Yihan Hu, Jiazhi Yang, Li Chen, Keyu Li, Chonghao Sima,
+Xizhou Zhu, Siqi Chai, Senyao Du, Tianwei Lin, Wenhai
+Wang, et al.
+Planning-oriented autonomous driving.
+In
+2023 IEEE/CVF Conference on Computer Vision and Pat-
+tern Recognition (CVPR), pages 17853–17862. IEEE, 2023.
+5, 6
+[13] Bo Jiang, Shaoyu Chen, Qing Xu, Bencheng Liao, Jiajie
+Chen, Helong Zhou, Qian Zhang, Wenyu Liu, Chang Huang,
+and Xinggang Wang. Vad: Vectorized scene representation
+for efficient autonomous driving.
+In 2023 IEEE/CVF In-
+ternational Conference on Computer Vision (ICCV), pages
+8306–8316. IEEE, 2023. 6
+[14] Ellington Kirby, Alexandre Boulch, Yihong Xu, Yuan Yin,
+Gilles Puy, ´Eloi Zablocki, Andrei Bursuc, Spyros Gidaris,
+Renaud Marlet, Florent Bartoccioni, et al. Driving on regis-
+ters. In Proceedings of the IEEE/CVF Conference on Com-
+puter Vision and Pattern Recognition, pages 32058–32069,
+2026. 2, 8
+[15] Jingyu Li, Junjie Wu, Dongnan Hu, Xiangkai Huang, Bin
+Sun, Zhihui Hao, Xianpeng Lang, Xiatian Zhu, and Li
+Zhang. Sgdrive: Scene-to-goal hierarchical world cognition
+for autonomous driving. arXiv preprint arXiv:2601.05640,
+2026. 5
+[16] Yingyan Li, Yuqi Wang, Yang Liu, Jiawei He, Lue Fan, and
+Zhaoxiang Zhang.
+End-to-end driving with online trajec-
+tory evaluation via bev world model.
+In 2025 IEEE/CVF
+International Conference on Computer Vision (ICCV), pages
+27137–27146. IEEE, 2025. 2, 5, 6
+[17] Yingyan Li, Shuyao Shang, Weisong Liu, Bing Zhan,
+Haochen Wang, Yuqi Wang, Yuntao Chen, Xiaoman Wang,
+Yasong An, Chufeng Tang, et al. Drivevla-w0: World mod-
+els amplify data scaling law in autonomous driving. In In-
+ternational Conference on Learning Representations, pages
+7890–7911, 2026. 5, 6
+[18] Zhenxin Li, Wenhao Yao, Zi Wang, Xinglong Sun, Joshua
+Chen, Nadine Chang, Maying Shen, Zuxuan Wu, Shiyi
+Lan, and Jose M Alvarez.
+Generalized trajectory scor-
+ing for end-to-end multimodal planning.
+arXiv preprint
+arXiv:2506.06664, 2025. 1, 2
+[19] Bencheng Liao, Shaoyu Chen, Haoran Yin, Bo Jiang, Cheng
+Wang, Sixu Yan, Xinbang Zhang, Xiangyu Li, Ying Zhang,
+Qian Zhang, et al. Diffusiondrive: Truncated diffusion model
+for end-to-end autonomous driving.
+In 2025 IEEE/CVF
+Conference on Computer Vision and Pattern Recognition
+(CVPR), pages 12037–12047. IEEE, 2025. 5, 6
+9
+
+
+[20] Zhuoyang Liu, Dantong Niu, Botong Zhang, Boning Shao,
+Jing Wang, Ruijie Zheng, Yuvan Sharma, Runyu Lu, Jiaming
+Liu, Renrui Zhang, et al. Agentic world action models. arXiv
+preprint arXiv:2610.30136, 2026. 2
+[21] Yuhang Lu, Jiadong Tu, Yuexin Ma, and Xinge Zhu.
+Real-ad: Towards human-like reasoning in end-to-end au-
+tonomous driving. In 2025 IEEE/CVF International Con-
+ference on Computer Vision (ICCV), pages 27783–27793.
+IEEE, 2025. 6
+[22] Ruben Opdebeeck, Mahmoud Alfadel, Akond Rahman, Yu-
+taro Kashiwa, Jo˜ao F Ferreira, Raula Gaikovina Kula, and
+Coen De Roover.
+An empirical study of policy as code:
+Adoption, purpose, and maintenance. In Proceedings of the
+23rd International Conference on Mining Software Reposi-
+tories, pages 249–261, 2026. 2
+[23] Chenbin Pan, Burhaneddin Yaman, Tommaso Nesti, Abhirup
+Mallik, Alessandro G Allievi, Senem Velipasalar, and Liu
+Ren. Vlp: Vision language planning for autonomous driving.
+In 2024 IEEE/CVF Conference on Computer Vision and Pat-
+tern Recognition (CVPR), pages 14760–14769. IEEE, 2024.
+6
+[24] Zihao Sheng, Xin Ye, Jingru Luo, Sikai Chen, and Liu Ren.
+Explorevla: Dense world modeling and exploration for end-
+to-end autonomous driving.
+In European Conference on
+Computer Vision, pages 266–284. Springer, 2026. 5
+[25] Ziying Song, Caiyan Jia, Lin Liu, Hongyu Pan, Yongchang
+Zhang, Junming Wang, Xingyu Zhang, Shaoqing Xu, Lei
+Yang, and Yadan Luo. Don’t shake the wheel: Momentum-
+aware planning in end-to-end autonomous driving. In 2025
+IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR), pages 22432–22441. IEEE, 2025. 3
+[26] Hao Tang, Darren Key, and Kevin Ellis.
+Worldcoder, a
+model-based llm agent: Building world models by writing
+code and interacting with the environment. Advances in Neu-
+ral Information Processing Systems, 37:70148–70212, 2024.
+1, 2
+[27] Linbo Wang, Yupeng Zheng, Qiang Chen, Shiwei Li, Yichen
+Zhang, Zebin Xing, Qichao Zhang, Xiang Li, Deheng Qian,
+Pengxuan Yang, et al.
+Latent-wam: Latent world action
+modeling for end-to-end autonomous driving. arXiv preprint
+arXiv:2603.24581, 2026. 2, 6
+[28] Yuqi Wang, Jiawei He, Lue Fan, Hongxin Li, Yuntao Chen,
+and Zhaoxiang Zhang. Driving into the future: Multiview
+visual forecasting and planning with world model for au-
+tonomous driving. In 2024 IEEE/CVF Conference on Com-
+puter Vision and Pattern Recognition (CVPR), pages 14749–
+14759. IEEE, 2024. 2, 6
+[29] Tianze Xia, Yongkang Li, Lijun Zhou, Jingfeng Yao, Kaixin
+Xiong, Haiyang Sun, Bing Wang, Kun Ma, Guang Chen,
+Hangjun Ye, et al. Drivelaw: Unifying planning and video
+generation in a latent driving world.
+In Proceedings of
+the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition, pages 39701–39712, 2026. 5
+[30] Kaixin Xiong, Xiangyu Guo, Fang Li, Sixu Yan, Gangwei
+Xu, Lijun Zhou, Long Chen, Haiyang Sun, Bing Wang, Kun
+Ma, et al. Recogdrive: A reinforced cognitive framework for
+end-to-end autonomous driving. In International Conference
+on Learning Representations, pages 157518–157556, 2026.
+5, 6
+[31] Pengxuan Yang, Ben Lu, Zhongpu Xia, Chao Han, Yin-
+feng Gao, Teng Zhang, Kun Zhan, XianPeng Lang, Yupeng
+Zheng, and Qichao Zhang. Worldrft: Latent world model
+planning with reinforcement fine-tuning for autonomous
+driving. In Proceedings of the AAAI Conference on Artifi-
+cial Intelligence, pages 11649–11657, 2026. 5, 6
+[32] Wenhao Yao, Zhenxin Li, Shiyi Lan, Zi Wang, Xinglong
+Sun, Jose M Alvarez, and Zuxuan Wu. Drivesuprim: To-
+wards precise trajectory selection for end-to-end planning.
+In Proceedings of the AAAI Conference on Artificial Intelli-
+gence, pages 11910–11918, 2026. 6
+[33] Shuang Zeng, Xinyuan Chang, Mengwei Xie, Xinran Liu,
+Yifan Bai, Zheng Pan, Mu Xu, and Xing Wei. Futuresight-
+drive: Thinking visually with spatio-temporal cot for au-
+tonomous driving. Advances in Neural Information Process-
+ing Systems, 38:67299–67318, 2026. 1, 5
+[34] Bozhou Zhang, Nan Song, Xiatian Zhu, Jiankang Deng,
+Li Zhang, et al.
+Future-aware end-to-end driving: Bidi-
+rectional modeling of trajectory planning and scene evolu-
+tion. Advances in Neural Information Processing Systems,
+38:10204–10229, 2026. 1, 5
+[35] Kaiwen Zhang, Zhenyu Tang, Xiaotao Hu, Xingang Pan,
+Xiaoyang Guo, Yuan Liu, Jingwei Huang, Li Yuan, Qian
+Zhang, Xiao-Xiao Long, et al.
+Epona:
+Autoregressive
+diffusion world model for autonomous driving.
+In 2025
+IEEE/CVF International Conference on Computer Vision
+(ICCV), pages 27220–27230. IEEE, 2025. 5, 6
+[36] Yijie Zhang, Jinhui Gao, Mingxin Fan, Longfei Jiang,
+Ying Xie, and Zhishuai Yin.
+Temporaldiffuser: History-
+conditioned diffusion planning for end-to-end autonomous
+driving. Applied Sciences, 16(20):10282, 2026. 3
+[37] Zongchuang Zhao, Xin Zhou, Tianyang Xu, Zhengyang Sun,
+Kaixuan Zhou, Yu Wu, Honglin Li, Dingkang Liang, and Xi-
+ang Bai. Simwam: A simple world action model for end-to-
+end autonomous driving. arXiv preprint arXiv:2608.07468,
+2026. 5
+[38] Wenzhao Zheng, Ruiqi Song, Xianda Guo, Chenming
+Zhang, and Long Chen. Genad: Generative end-to-end au-
+tonomous driving.
+In European Conference on Computer
+Vision, pages 87–104. Springer, 2024. 6
+[39] Yupeng Zheng, Pengxuan Yang, Zebin Xing, Qichao Zhang,
+Yuhang Zheng, Yinfeng Gao, Pengfei Li, Teng Zhang,
+Zhongpu Xia, Peng Jia, et al. World4drive: End-to-end au-
+tonomous driving via intention-aware physical latent world
+model.
+In 2025 IEEE/CVF International Conference on
+Computer Vision (ICCV), pages 28632–28642. IEEE, 2025.
+1, 5, 6
+[40] Zewei Zhou, Tianhui Cai, Seth Zhao, Yun Zhang, Zhiyu
+Huang, Bolei Zhou, and Jiaqi Ma.
+Autovla: A vision-
+language-action model for end-to-end autonomous driv-
+ing with adaptive reasoning and reinforcement fine-tuning.
+Advances in Neural Information Processing Systems, 38:
+27920–27956, 2026. 5
+10
+
+
+CodeWAM: A Code World Action Model for Autonomous Driving
+Supplementary Material
+A. Benchmarks and Evaluation Metrics
+We describe the evaluation settings and aggregation rules
+for five benchmarks. Component scores lie in [0, 1], with
+larger values indicating better performance. Driving scores
+are scaled by 100 for percentage reporting; nuScenes L2 er-
+rors are in meters and are lower-is-better. Composite scores
+are calculated before dataset aggregation.
+A.1. NAVSIM v1: PDM Score
+NAVSIM v1 evaluates a predicted plan using a four-second
+non-reactive simulation: an LQR tracker and a kinematic
+bicycle model determine ego motion, while surrounding
+actors follow their recorded trajectories.
+The Predictive
+Driver Model Score (PDMS) combines safety constraints
+with progress, collision margin, and comfort:
+PDMS = NC · DAC · 5 EP + 5 TTC + 2 C
+12
+.
+(A1)
+Safety constraints.
+No at-fault Collisions (NC) assigns 1
+without a responsible collision, 0 for an at-fault collision
+with a traffic participant, and 0.5 for one with a non-agent
+object. Drivable Area Compliance (DAC) is 1 only if the
+footprint stays within the drivable area. A zero in either
+factor makes PDMS zero.
+Weighted driving quality.
+Ego Progress (EP) measures
+route-centerline progress, normalized using the PDM ref-
+erence planner and clipped to [0, 1].
+Time to Collision
+within bound (TTC) returns 0 for a safety-margin viola-
+tion under short-horizon collision extrapolation. Comfort
+(C) tests acceleration, jerk, yaw rate, and yaw acceleration
+against benchmark limits. Reported PDMS averages per-
+scene scores, not separately averaged components.
+A.2. NAVSIM v2: Extended PDM Score
+NAVSIM
+v2
+extends
+PDMS
+with
+additional
+rule-
+compliance
+and
+temporal-comfort
+criteria.
+Our
+navtest
+results
+use
+the
+single-stage
+non-reactive
+setting.
+The
+four
+multiplicative
+metrics
+are
+M
+=
+{NC, DAC, DDC, TLC},
+and the weighted
+metrics are W = {EP, TTC, LK, HC, EC}.
+Additional components.
+Driving Direction Compliance
+(DDC) penalizes travel in oncoming lanes outside intersec-
+tions. With the default one-second window, the score is 1,
+0.5, or 0 for oncoming travel below 2 m, from 2 m to below
+6 m, or at least 6 m, respectively. Traffic Light Compliance
+(TLC) checks that the rollout does not cross the red-light
+regions represented by the evaluator. Lane Keeping (LK)
+penalizes sustained lateral departure from the route center-
+line; the default limits are 0.5 m for 2 s, with intersection
+samples excluded. History Comfort (HC) evaluates com-
+fort on the rollout concatenated with recorded past motion,
+thereby also testing the transition at the planning boundary.
+Extended Comfort (EC) tests consistency between sim-
+ulated plans from adjacent observations.
+After temporal
+alignment, let qt,j and qaligned
+t−1,j
+denote corresponding sam-
+ples over their overlap J . For each motion feature q,
+dq =
+s
+1
+|J |
+X
+j∈J
+ qt,j −qaligned
+t−1,j
+2,
+EC =
+Y
+q∈Q
+1[dq ≤bq] .
+(A2)
+The features Q are acceleration magnitude, jerk magni-
+tude, yaw rate, and yaw acceleration, with RMS limits of
+0.7 m/s2, 0.5 m/s3, 0.1 rad/s, and 0.1 rad/s2. Table 5’s fixed-
+reference pairwise EC diagnostic is separate from official
+stage-specific EC.
+Human-reference filtering.
+The corrected evaluator sup-
+presses eligible penalties when the simulated human refer-
+ence receives zero for the same component. Where this test
+applies, write
+em =
+(
+1,
+if mhuman = 0,
+m,
+otherwise.
+(A3)
+Filtering applies to original recorded scenes, not synthetic
+continuations or the subsequently computed EC. The cor-
+rected evaluator updates both multiplicative and weighted
+terms from the filtered components.
+Score calculation.
+When EC is available, the Extended
+PDM Score (EPDMS) is
+P =
+Y
+m∈M
+em,
+Q = 5 f
+EP + 5 ]
+TTC + 2 f
+LK + 2 g
+HC,
+EPDMS = P · Q + 2 EC
+16
+.
+(A4)
+In single-stage evaluation, some observations lack a valid
+adjacent frame. The official evaluator removes EC and its
+weight for those observations, giving PQ/14, rather than
+assigning a failed EC test. Single-stage navtest aggregates
+the resulting per-scene scores by their arithmetic mean.
+S1
+
+
+A.3. NAVHARD: Two-Stage Pseudo-Simulation
+NAVHARD uses two-stage pseudo-simulation with reactive
+traffic. Stage 1 uses recorded observations; stage 2 uses
+pre-rendered observations at alternative future ego states.
+Each evaluates a four-second plan with EPDMS. Continua-
+tions are weighted by their proximity to the first-stage end-
+point, testing recovery from states the planner is likely to
+encounter.
+Let pi be the first-stage endpoint for evaluation branch
+i, and let zij be the start position of its j-th second-stage
+continuation. The official proximity weights are
+κij = exp
+
+−∥pi −zij∥2
+2
+2σ2
+
+,
+wij =
+κij
+P
+ℓκiℓ
+.
+(A5)
+The released aggregator uses σ2 = 0.1 m2 and falls back to
+uniform weights when the kernel sum is numerically zero.
+With E(1)
+i
+and E(2)
+ij
+denoting normalized stage scores, the
+branch score is
+Si = E(1)
+i
+·
+X
+j
+wij E(2)
+ij .
+(A6)
+For each of G official paired-frame groups, the evaluator
+computes the branch score for both the current and pre-
+ceding frame, averages these two scores, and then averages
+over groups:
+EPDMSNAVHARD = 100
+G
+G
+X
+g=1
+Sg,now + Sg,prev
+2
+.
+(A7)
+This combined score differs from averaging all frames or
+multiplying dataset-level stage means. S1 and S2 compo-
+nents summarize their respective stages.
+A.4. nuScenes: Open-Loop Planning Error
+nuScenes open-loop evaluation compares predicted ego po-
+sitions with recorded motion. CodeWAM transfers from
+NAVSIM without nuScenes fine-tuning; predicted plans do
+not alter subsequent observations.
+Let bpn,k, pn,k ∈R2 be predicted and ground-truth po-
+sitions in a common coordinate frame, for sample n and
+future time tk. Following the horizon-averaged convention
+stated in Table 4, define
+ek =
+P
+n vn,k ∥bpn,k −pn,k∥2
+P
+n vn,k
+,
+L2(h) =
+1
+Kh
+X
+k:tk≤h
+ek,
+Avg. L2 = L2(1 s) + L2(2 s) + L2(3 s)
+3
+,
+(A8)
+Here vn,k marks valid ground truth and Kh counts samples
+up to h: 2, 4, and 6 at 2 Hz. Horizon averaging differs from
+endpoint-only error. L2 measures agreement with recorded
+motion, not closed-loop driving quality.
+A.5. HUGSIM: Route Completion and HD-Score
+HUGSIM renders driving scenes with 3D Gaussian Splat-
+ting and updates observations after ego actions in a closed
+loop. We describe Route Completion (RC) and HD-Score
+as defined by its native scorer.
+Route completion.
+RC measures progress along the pre-
+scribed route before termination. In the released environ-
+ment, let jt be the zero-based index of the reference camera
+pose nearest to the ego position at step t, and let L be the
+number of reference poses. The episode-level completion
+ratio is
+Rc = min
+
+1, max
+t
+jt + 1
+0.9 L
+
+.
+(A9)
+This is the native reference-index convention, including its
+90% completion normalization; it is not an arc-length ratio.
+RC is reported as 100Rc.
+Driving quality.
+For each evaluated planning step t, the
+native scorer checks the predicted trajectory against scene
+geometry and surrounding actors. NC tests collisions with
+foreground actors and background geometry. DAC checks
+coverage of the vehicle footprint by drivable-ground points.
+TTC tests collisions after short-horizon motion extrapola-
+tion, while comfort (COM) checks bounds on longitudinal
+and lateral acceleration, longitudinal jerk, yaw rate, and
+yaw acceleration.
+These terms have benchmark-specific
+implementations even where their names match NAVSIM
+components. The step score and episode HD-Score are
+qt = NCt · DACt · 5 TTCt + 2 COMt
+7
+,
+HD-Score = 100 Rc · 1
+T
+T
+X
+t=1
+qt,
+(A10)
+Here T counts evaluated plans.
+Progress enters through
+episode-level RC. The native quality term evaluates issued
+plans, while observations evolve in a closed loop. Overall
+RC and HD-Score average episode values, weighting diffi-
+culty subsets by their episode counts.
+S2
+
+
+B. Additional Qualitative Analysis
+We examine how scene prediction, execution evaluation,
+and candidate refinement affect individual decisions, and
+how those decisions connect over time. The following visu-
+alizations complement the quantitative results with selected
+cases. EPDMS badges inside a panel are normalized scores
+for that frame; they are distinct from the dataset-level per-
+centages below the variant comparisons and from the com-
+bined two-stage NAVHARD score.
+B.1. Roles of the Planning Components
+Figure 7 separates the contributions of scene scoring, cal-
+ibrated selection, the execution program, and local search.
+In the first row, scene scoring replaces an off-road default
+plan with a valid alternative. The second row shows the op-
+posite situation: unconstrained score maximization replaces
+a valid default with a candidate penalized for collision or
+TTC, while the calibrated gain preserves the default. The
+third row exposes an execution mismatch that scene scoring
+and calibration leave unresolved; adding the execution pro-
+gram raises the frame score from 0.785 to 0.978. The full
+model scores 0.951 on this case, illustrating that successive
+components need not improve every individual frame. In
+the last row, local search finds a plan with score 0.975 after
+the preceding variants receive zero.
+Figure 8 gives further examples in which scene evalu-
+ation, execution evaluation, or local refinement first pro-
+duces a nonzero score. Figure 9 focuses on cases where re-
+selection alone remains insufficient: all four preceding vari-
+ants receive zero, whereas the full model obtains scores be-
+tween 0.946 and 1.000. Together, these cases illustrate why
+evaluating candidates and expanding the candidate set serve
+complementary roles. The execution context informs which
+motions are compatible with the current decision, while re-
+finement can provide an option absent from the original se-
+lection.
+B.2. Candidate Selection under the Execution Con-
+text
+Figures 10 and 11 compare the learned ranking with the pro-
+gram’s assessment of continuity. Each scene contains 34
+candidates. Between 20 and 30 pass the displayed contin-
+uation test, yet the learned argmax fails that test in every
+illustrated case. A high learned score therefore does not im-
+ply compatibility with the preceding plan. The purple band
+makes this distinction visible: candidates with similar spa-
+tial paths can differ in their transition from the motion al-
+ready under execution. The final CodeWAM plan incorpo-
+rates this execution context together with scene evaluation
+and refinement. Passing the continuation test alone does not
+certify safety or road compliance; these remain part of the
+joint consequence.
+B.3. Consistency across Consecutive Decisions
+Figures 12–14 show four decisions at 0.5-second intervals.
+Each current plan is compared with the same planner’s pre-
+ceding plan, while the lower plots show the corresponding
+planned speed profiles. The continuity diagnostic normal-
+izes each EC difference by its threshold and displays the
+largest ratio; values above one indicate a failed consistency
+test.
+In the two bend windows, CodeWAM remains below
+this threshold at all three updates, whereas Latent-WAM
+and SimWAM exceed it. The right-turn example is more
+mixed: both baselines pass one update, but fail others,
+while CodeWAM passes all three. SimWAM nevertheless
+reaches a higher frame score at one instant (0.94 versus
+0.86). This distinguishes temporal consistency from over-
+all driving quality and supports evaluating both. The speed
+curves describe planned motion across updates, rather than
+measured acceleration or jerk from a physical closed-loop
+rollout.
+B.4.
+Planning
+from
+NAVHARD
+Second-Stage
+States
+Figure 15 extends the two-stage examples in the main paper
+with six synthetic second-stage observations. These states
+test planning after the ego vehicle has departed from its
+recorded configuration. CodeWAM obtains frame scores
+from 0.875 to 1.000; Latent-WAM receives zero in these
+selected cases, while SimWAM retains nonzero scores in
+two. Some plans follow similar road geometry but differ
+in waypoint spacing and extent, illustrating that the conse-
+quence depends on how the motion unfolds as well as its
+spatial path. These frame-level examples complement, but
+do not replace, the proximity-weighted two-stage aggrega-
+tion in Section A.3.
+B.5. Additional Zero-Shot Transfer to nuScenes
+Figure 16 shows four further nuScenes examples with-
+out fine-tuning. The predicted paths remain close to the
+recorded motion in the displayed road and lighting con-
+ditions, with six-sample mean L2 errors of 0.218, 0.239,
+0.251, and 0.257 m. The error curves also expose differ-
+ences hidden by a single mean: scene-0003 improves after
+the early prediction steps, whereas scene-0967 has a larger
+discrepancy near 3 s. Here each curve plots displacement
+error at the individual timestamp, and each image badge av-
+erages all six timestamps. This per-example average is dis-
+tinct from averaging the three horizon-averaged entries in
+Table 4. The examples illustrate open-loop transfer rather
+than closed-loop safety.
+S3
+
+
+Front camera
+Default plan 
+0
+t
+!
+EPDMS 0.00
+off-road
++ Scene model (arg max)
+EPDMS 0.98
++ Calibrated gain 
+EPDMS 0.98
++ Execution program
+EPDMS 0.98
+CodeWAM (+ local search)
+EPDMS 0.98
+EPDMS 0.95
+!
+EPDMS 0.00
+collision / TTC
+EPDMS 0.95
+EPDMS 0.95
+EPDMS 0.97
+!
+EPDMS 0.00
+off-road
+!
+EPDMS 0.78
+inconsistent
+!
+EPDMS 0.78
+inconsistent
+EPDMS 0.98
+EPDMS 0.95
+!
+EPDMS 0.00
+collision / TTC
+!
+EPDMS 0.00
+collision / TTC
+!
+EPDMS 0.00
+collision / TTC
+!
+EPDMS 0.00
+collision / TTC
+EPDMS 0.98
+navtest EPDMS 88.6
+navtest EPDMS 89.5
+navtest EPDMS 90.3
+navtest EPDMS 91.0
+navtest EPDMS 92.1
+human trajectory
+selected plan
+Figure 7. Effects of successive planning components on NAVSIM v2 navtest. After the front-camera view, columns show the default
+policy plan, scene-score maximization, calibrated gain, the execution program, and local search, with components added cumulatively.
+From top to bottom, the examples show correction of an off-road proposal, rejection of an overrated alternative, resolution of execution
+inconsistency, and recovery through refinement. Green denotes recorded human motion and red the selected plan. Badges report frame
+EPDMS on [0, 1]; footer values report dataset-level navtest EPDMS in percent.
+S4
+
+
+Front camera
+Default plan 
+0
+t
+!
+EPDMS 0.00
+off-road
++ Scene model (arg max)
+EPDMS 0.93
++ Calibrated gain 
+EPDMS 0.93
++ Execution program
+EPDMS 0.93
+CodeWAM (+ local search)
+EPDMS 0.93
+!
+EPDMS 0.00
+off-road
+!
+EPDMS 0.00
+off-road
+!
+EPDMS 0.00
+off-road
+EPDMS 0.95
+EPDMS 0.97
+!
+EPDMS 0.00
+off-road
+!
+EPDMS 0.00
+off-road
+!
+EPDMS 0.00
+off-road
+!
+EPDMS 0.00
+off-road
+EPDMS 1.00
+navtest EPDMS 88.6
+navtest EPDMS 89.5
+navtest EPDMS 90.3
+navtest EPDMS 91.0
+navtest EPDMS 92.1
+human trajectory
+selected plan
+Figure 8. Examples resolved at different steps of the planning procedure. Scene scoring first produces a nonzero frame score in the top
+row, the execution program in the middle row, and local search in the bottom row. Refinement further improves the middle-row score from
+0.95 to 0.97. Column order, trajectory colors, and score conventions follow Figure 7; footer values summarize navtest performance rather
+than these three examples.
+S5
+
+
+Front camera
+Default plan 
+0
+t
+!
+EPDMS 0.00
+off-road
++ Scene model (arg max)
+!
+EPDMS 0.00
+off-road
++ Calibrated gain 
+!
+EPDMS 0.00
+off-road
++ Execution program
+!
+EPDMS 0.00
+off-road
+CodeWAM (+ local search)
+EPDMS 1.00
+!
+EPDMS 0.00
+collision / TTC
+!
+EPDMS 0.00
+collision / TTC
+!
+EPDMS 0.00
+collision / TTC
+!
+EPDMS 0.00
+collision / TTC
+EPDMS 1.00
+!
+EPDMS 0.00
+off-road
+!
+EPDMS 0.00
+off-road
+!
+EPDMS 0.00
+off-road
+!
+EPDMS 0.00
+off-road
+EPDMS 0.95
+!
+EPDMS 0.00
+off-road
+!
+EPDMS 0.00
+off-road
+!
+EPDMS 0.00
+off-road
+!
+EPDMS 0.00
+off-road
+EPDMS 0.99
+navtest EPDMS 88.6
+navtest EPDMS 89.5
+navtest EPDMS 90.3
+navtest EPDMS 91.0
+navtest EPDMS 92.1
+human trajectory
+selected plan
+Figure 9. Cases benefiting from local candidate refinement. The four variants preceding local search receive zero frame EPDMS, with
+off-road annotations in rows 1, 3, and 4 and collision/TTC annotations in row 2. Full CodeWAM obtains 1.00, 1.00, 0.95, and 0.99,
+respectively. These selected cases illustrate how refinement can recover from failures that remain after candidate re-selection. Column
+order, trajectory colors, and frame-versus-dataset score conventions follow Figure 7.
+S6
+
+
+Front camera
+(a) Learned scores
+(b) Ego program
+21/34 continue
+argmax breaks
+(c) CodeWAM
+EPDMS 0.98
+29/34 continue
+argmax breaks
+EPDMS 0.97
+30/34 continue
+argmax breaks
+EPDMS 0.92
+20/34 continue
+argmax breaks
+EPDMS 1.00
+candidate (darker = higher score)
+learned argmax
+continues executing plan
+breaks continuity
+executing plan (t  0.5 s)
+CodeWAM plan
+Figure 10. Learned ranking and execution continuity in four scenes. In (a), darker blue indicates a higher learned candidate score and
+red marks the learned argmax. In (b), green and gray distinguish candidates that pass or fail the continuation test; counts give the number
+passing out of 34 candidates. The purple band denotes the plan issued 0.5 s earlier. In (c), blue shows the final CodeWAM plan and badges
+report frame EPDMS on [0, 1]. The learned argmax fails the continuation test in every displayed scene despite the presence of compatible
+alternatives.
+S7
+
+
+Front camera
+(a) Learned scores
+(b) Ego program
+25/34 continue
+argmax breaks
+(c) CodeWAM
+EPDMS 1.00
+24/34 continue
+argmax breaks
+EPDMS 1.00
+25/34 continue
+argmax breaks
+EPDMS 0.97
+candidate (darker = higher score)
+learned argmax
+continues executing plan
+breaks continuity
+executing plan (t  0.5 s)
+CodeWAM plan
+Figure 11. Additional candidate-selection examples on a bend, a curved urban road, and an intersection approach, using the columns and
+colors of Figure 10. From top to bottom, 25, 24, and 25 of the 34 candidates pass the continuation test, while the learned argmax fails it
+in each case. Final CodeWAM plans achieve frame EPDMS of 1.00, 1.00, and 0.97. Continuation counts measure compatibility with the
+preceding plan; EPDMS also accounts for scene-dependent consequences.
+S8
+
+
+t
+Latent-WAM
+own plan at t 0.5 s
+current plan
+EPDMS 0.88
+SimWAM
+own plan at t 0.5 s
+current plan
+EPDMS 0.88
+CodeWAM
+own plan at t 0.5 s
+current plan
+EPDMS 1.00
+t + 0.5 s
+inconsistent
+EPDMS 0.88
+inconsistent
+EPDMS 0.88
+consistent
+EPDMS 1.00
+t + 1.0 s
+inconsistent
+EPDMS 0.88
+inconsistent
+EPDMS 0.88
+consistent
+EPDMS 1.00
+t + 1.5 s
+inconsistent
+EPDMS 0.88
+inconsistent
+EPDMS 0.88
+consistent
+EPDMS 1.00
+0
+1
+2
+3
+4
+5
+time [s]
+8
+9
+10
+11
+planned speed [m/s]
+(a) Latent-WAM
+0
+1
+2
+3
+4
+5
+time [s]
+(b) SimWAM
+0
+1
+2
+3
+4
+5
+time [s]
+(c) CodeWAM
+t+0.5 s
+t+1.0 s
+t+1.5 s
+re-planning step
+0.0
+0.5
+1.0
+1.5
+2.0
+worst EC term / threshold
+(d) Plan continuity
+inconsistent
+Latent-WAM
+SimWAM
+CodeWAM
+plan @ t
+@ t+0.5 s
+@ t+1.0 s
+@ t+1.5 s
+departure from previous plan
+Figure 12. Consecutive planning through a bend. Columns advance from t to t + 1.5 s in 0.5-second steps; rows compare Latent-WAM,
+SimWAM, and CodeWAM. Red shows the current plan and purple the same method’s preceding plan; badges report frame EPDMS. Lower
+panels (a–c) show planned speed profiles in m/s, with shading marking departures from the preceding plan. Panel (d) reports the largest
+threshold-normalized EC difference; values above one indicate inconsistency. CodeWAM remains below this threshold at all three updates,
+while both baselines exceed it.
+S9
+
+
+t
+Latent-WAM
+own plan at t 0.5 s
+current plan
+EPDMS 0.88
+SimWAM
+own plan at t 0.5 s
+current plan
+EPDMS 0.88
+CodeWAM
+own plan at t 0.5 s
+current plan
+EPDMS 1.00
+t + 0.5 s
+inconsistent
+EPDMS 0.88
+inconsistent
+EPDMS 0.86
+consistent
+EPDMS 1.00
+t + 1.0 s
+inconsistent
+EPDMS 0.86
+inconsistent
+EPDMS 0.85
+consistent
+EPDMS 1.00
+t + 1.5 s
+inconsistent
+EPDMS 0.88
+inconsistent
+EPDMS 0.87
+consistent
+EPDMS 1.00
+0
+1
+2
+3
+4
+5
+time [s]
+7.5
+9.0
+10.5
+planned speed [m/s]
+(a) Latent-WAM
+0
+1
+2
+3
+4
+5
+time [s]
+(b) SimWAM
+0
+1
+2
+3
+4
+5
+time [s]
+(c) CodeWAM
+t+0.5 s
+t+1.0 s
+t+1.5 s
+re-planning step
+0.0
+0.5
+1.0
+1.5
+2.0
+worst EC term / threshold
+(d) Plan continuity
+inconsistent
+Latent-WAM
+SimWAM
+CodeWAM
+plan @ t
+@ t+0.5 s
+@ t+1.0 s
+@ t+1.5 s
+departure from previous plan
+Figure 13. Another planning window through the bend, using the layout and conventions of Figure 12. Both baselines fail the continuity
+test at all three updates. CodeWAM adjusts its planned speed while keeping the largest threshold-normalized EC difference below one and
+frame EPDMS at 1.00 throughout the window. The example shows that consistent decisions can accommodate changes in planned motion.
+S10
+
+
+t
+Latent-WAM
+own plan at t 0.5 s
+current plan
+EPDMS 0.85
+SimWAM
+own plan at t 0.5 s
+current plan
+EPDMS 0.85
+CodeWAM
+own plan at t 0.5 s
+current plan
+EPDMS 0.86
+t + 0.5 s
+consistent
+EPDMS 0.86
+inconsistent
+EPDMS 0.79
+consistent
+EPDMS 0.86
+t + 1.0 s
+inconsistent
+EPDMS 0.76
+consistent
+EPDMS 0.94
+consistent
+EPDMS 0.86
+t + 1.5 s
+inconsistent
+EPDMS 0.81
+inconsistent
+EPDMS 0.81
+consistent
+EPDMS 0.87
+0
+1
+2
+3
+4
+5
+time [s]
+2
+3
+4
+5
+6
+planned speed [m/s]
+(a) Latent-WAM
+0
+1
+2
+3
+4
+5
+time [s]
+(b) SimWAM
+0
+1
+2
+3
+4
+5
+time [s]
+(c) CodeWAM
+t+0.5 s
+t+1.0 s
+t+1.5 s
+re-planning step
+0.0
+0.5
+1.0
+1.5
+2.0
+worst EC term / threshold
+(d) Plan continuity
+inconsistent
+Latent-WAM
+SimWAM
+CodeWAM
+plan @ t
+@ t+0.5 s
+@ t+1.0 s
+@ t+1.5 s
+departure from previous plan
+Figure 14. Consecutive decisions during a right turn, using the layout and conventions of Figure 12. All three methods predict the same
+broad maneuver, but their planned speed profiles and cross-plan differences vary. CodeWAM passes all three continuity checks with frame
+EPDMS of 0.86–0.87. SimWAM reaches 0.94 at t+1.0 s but fails consistency at t+0.5 s and t+1.5 s, illustrating that a higher individual-
+frame score need not imply consistent successive decisions.
+S11
+
+
+Stage 2 (synthetic reaction)
+Latent-WAM
+0.00
+SimWAM
+0.00
+CodeWAM
+0.88
+0.00
+0.84
+0.96
+0.00
+0.78
+1.00
+0.00
+0.00
+0.88
+0.00
+0.00
+1.00
+0.00
+0.00
+1.00
+planned trajectory
+ego vehicle
+other vehicles
+frame EPDMS  0.8
+< 0.8
+Figure 15. Additional NAVHARD second-stage comparisons. Each row pairs a synthetic observation with plans from Latent-WAM,
+SimWAM, and CodeWAM. Red lines mark planned trajectories; salmon and blue boxes denote the ego vehicle and other vehicles. Badges
+report frame EPDMS on [0, 1], with green indicating ≥0.8 and orange lower values. CodeWAM obtains nonzero scores in all six selected
+cases. These scores describe individual stage-2 plans, not the combined two-stage NAVHARD result.
+S12
+
+
+(a)  scene-0003
+mean L2 0.22 m
+1 s
+2 s
+3 s
+1 s
+2 s
+3 s
+horizon
+0.00
+0.25
+0.50
+0.75
+1.00
+L2 [m]
+0.34
+0.16
+(b)  scene-0094
+mean L2 0.24 m
+1 s
+2 s
+3 s
+1 s
+2 s
+3 s
+horizon
+0.00
+0.25
+0.50
+0.75
+1.00
+L2 [m]
+0.11
+0.40
+(c)  scene-0967
+mean L2 0.25 m
+1 s
+2 s
+3 s
+1 s
+2 s
+3 s
+horizon
+0.00
+0.25
+0.50
+0.75
+1.00
+L2 [m]
+0.16
+0.68
+(d)  scene-0625
+mean L2 0.26 m
+1 s
+2 s
+3 s
+1 s
+2 s
+3 s
+horizon
+0.00
+0.25
+0.50
+0.75
+1.00
+L2 [m]
+0.12
+0.54
+human trajectory
+CodeWAM (zero-shot)
+ego vehicle
+Figure 16. Additional zero-shot predictions on nuScenes. Each row shows the camera observation, a bird’s-eye comparison with recorded
+human motion, and pointwise L2 error in meters at 0.5-second intervals from 0.5 to 3 s. Red denotes CodeWAM and dashed green the
+human trajectory. Image badges average the six errors within each example. The curves show both increasing long-horizon error and
+non-monotonic deviations; these per-example means differ from the average of the three horizon-averaged metrics in Table 4.
+S13
