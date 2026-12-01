@@ -1,0 +1,4540 @@
+GWMDriveVLA: A Comprehensive Benchmark for Driving
+Vision–Language–Action Models
+Pinhan Fu1,2,*, Xianda Guo1,∗,†, Qian Zhou1,2,∗, Ruijie Luo1,2, Jian Liang1,2, Yanlun Peng2,‡, Mang Ye1,‡
+1Wuhan University
+2Great Wall Motor
+0
+(a) From Evaluation Gap
+to GWMDriveVLA
+1
+Inconsistent Comparisons
+Inputs
+(views / states)
+Training
+(recipes /
+loss / aug.)
+Evaluation
+(metrics /
+protocols)
+Unfair or Inconsistent Comparisons
+2
+Clean-to-Corrupted
+Generalization
+Clean
+Blur4
+Kendall’s τb = 0.38
+17 of 55 model pairs reverse
+their ranking under Snow.
+3
+Unclear Sources of Gains
+Architecture
+(e.g. action head)
+Training
+Data
+(clean / aug.)
+Post-training
+(RL / GRPO)
+Hard to Attribute
+Performance Improvements
+(b) Controlled Analyses on Heterogeneous 
+Driving VLAs
+Heterogeneous Driving VLAs (10 Families)
+Diffusion
+ReCogDrive
+Flow Matching
+WAM-Flow
+Discrete Tokens
+AutoVLA /
+OpenDriveVLA
+Expert / MoE
+UniDriveVLA /
+DriveMoE
+···
+Controlled Analyses
+Action Head (Planner Design)
+Diffusion
+(iterative
+denoising)
+Flow
+(continuous
+flow evolution)
+Regression
+(one-shot
+prediction)
+Tokens
+(discrete
+action tokens)
+Input Signals
+Camera
+Ego State
+Navigation
+Data Augmentation
+Clean
+Blur4
+Dim050
+RL Fine-tuning
+IL
+Clean / Corrupted / Reward
+DriveBase+: A Robust Driving VLA Baseline
+Front Camera
++ Clean / Blur4 / Dim050
+8B VLM
+(LoRA)
+Diffusion
+Planner
+Adapted
+VLM
+Planner
+(GRPO)
+DriveBase+: Stronger Clean Performance and Visual Robustness
+(c) Key Experimental Result
+Clean PDMS ↑
+Mean Drop
+(Seen) ↓
+Mean Drop
+(Unseen)↓
+Robust Planning under Visual Corruption (Blur4)
+ReCogDrive-8B RL
+0
+4
+8
+0
+4
+8
+12
+Right (m)
+PDMS 0
+DriveBase+
+0
+4
+8
+0
+4
+8
+12
+Right (m)
+Forward (m)
+PDMS 100
+Forward (m)
+GRPO
+90.91
+91.27
+90.50
+90.75
+91.00
+91.25
+91.50
+ReCogDrive-
+8B RL
+DriveBase+
++0.36
+1.09
+0.31
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+1.2
+ReCogDrive-
+8B RL
+DriveBase+
+−71.6%
+0.89
+0.60
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+ReCogDrive-
+8B RL
+DriveBase+
+−32.6%
+Figure 1. Overview of GWMDriveVLA and DriveBase+. (a) Evaluation gaps motivate unified comparison and corruption testing. (b)
+Controlled analyses of heterogeneous driving VLAs guide DriveBase+. (c) DriveBase+ against ReCogDrive-8B RL on NAVSIM navtest:
+clean PDMS, mean drops under seen and unseen corruptions, and one planning example under blur4.
+Abstract
+Vision–language–action (VLA) models have emerged as a
+promising paradigm for autonomous driving, bringing the
+world knowledge and reasoning of large vision–language
+models to safety-critical trajectory planning, yet their re-
+liability when cameras blur, darken, or compress remains
+poorly understood. It is unclear which design choices yield
+both accuracy and robustness, as methods differ in inputs,
+training recipes, and evaluation code, while clean bench-
+mark scores reveal little about performance under corrup-
+tion. We introduce GWMDriveVLA, a unified codebase and
+*Equal contribution
+†Project leader
+‡Corresponding author
+benchmark for driving VLAs that natively runs ten VLA fami-
+lies and a world-action reference on NAVSIM, nuScenes, and
+Bench2Drive, reproduces their reported results, and evalu-
+ates all methods with a common image-corruption layer and
+protocol. Our analysis reveals that ground-truth selection
+of the best sampled trajectory inflates PDMS by 0.90–1.34
+points, exceeding many method gaps; clean accuracy does
+not predict robustness; and RL improves clean scores but
+has method-dependent effects on robustness. These find-
+ings motivate DriveBase+, a strong, robust baseline that
+adapts an 8B VLM with corruption augmentation before
+standard GRPO. On NAVSIM navtest, DriveBase+ ranks
+first among all compared methods on clean inputs (91.27
+1
+arXiv:2611.40897v1  [cs.CV]  30 Nov 2026
+
+
+PDMS) and under every primary corruption (90.78 mean
+PDMS), while halving the degradation of its 2B predeces-
+sor. Code is available at https://github.com/GWM-
+Drive-Research/GWMDriveVLA.
+1. Introduction
+Autonomous driving requires planners that act safely in an
+open world. Vision–language–action (VLA) models have
+emerged as a promising paradigm toward this goal: built
+on large vision–language models (VLMs), they bring world
+knowledge and reasoning to trajectory planning and promise
+to generalize beyond the scenes of their training logs. Re-
+cent systems explore diffusion planners, action tokens, flow
+matching and expert-based architectures, trained with imita-
+tion learning (IL) alone or with an additional reinforcement-
+learning (RL) stage [15, 32, 33, 59, 61, 65, 67], and progress
+on public benchmarks has been rapid.
+Whether this progress carries over to the road depends
+on robustness and on measurement. Deployed cameras face
+motion blur, low light, compression and bad weather, so a
+planner must stay reliable when its images degrade, not only
+on the clean frames of a benchmark; and the five best prior
+methods on NAVSIM lie within 0.83 PDMS of each other,
+so which design is better depends on the details of training
+and evaluation. It therefore remains unclear which design
+choices make a driving VLA both accurate and robust.
+Answering this is hard because of three gaps, summarized
+in Fig. 1(a). Inconsistent comparisons: methods differ in
+their inputs, such as camera views and ego states, in their
+training recipes and in their evaluation metrics and proto-
+cols, and some report the best of several samples chosen
+with ground truth, which can add more than the difference
+between two models [31, 67]. Clean-to-corrupted general-
+ization: a clean score gives an incomplete picture of behavior
+under degraded camera inputs. Corruption benchmarks ex-
+pose this sensitivity [46, 64] but test released models; in
+our comparison, the Kendall τb between the clean and the
+snow ranking is only 0.38, and 17 of 55 model pairs reverse
+their order. Unclear sources of gains: a final score mixes
+the architecture, such as the action head, the training data
+and post-training such as RL, so an improvement is hard to
+attribute to any of them.
+To address these gaps, we introduce GWMDriveVLA, a
+unified codebase and benchmark for driving VLAs, shown in
+Fig. 2. It runs ten VLA families and a non-VLA world-action
+reference on NAVSIM, nuScenes and Bench2Drive with
+their native networks, inputs and preprocessing, connects
+them to fixed evaluators, a common image-corruption layer
+and paired statistics, and reproduces their reported results,
+so that all of them are trained, corrupted and scored under
+one protocol; adding a method takes one adapter and one
+configuration file.
+Revisiting and deconstructing driving VLAs with GWM-
+DriveVLA, we first find that selecting the best of six sampled
+trajectories with ground truth raises PDMS by 0.90 to 1.34
+points, more than the gap between the five best prior meth-
+ods, much of it because nearly identical plans can receive
+very different scores, and that clean accuracy does not predict
+robustness: rankings change under corruption, and released
+models lose up to 7.18 PDMS on average under blur and
+dimming. Varying one factor at a time on a shared diffu-
+sion planner, as Fig. 1(b) outlines, we find that the action
+head matters most among the tested factors, that IL-stage
+augmentation cuts the drop under the augmented corruptions
+from 2.20 to 0.38 PDMS at the same clean score and trans-
+fers across planners and benchmarks, and that RL raises the
+clean score and lowers extended comfort while its effect on
+robustness depends on the method. Applied to an augmented
+model, standard GRPO even erodes part of its robustness,
+suggesting that robustness should be learned before RL.
+These analyses lead to DriveBase+, a strong and robust
+baseline that keeps the diffusion planner and the IL-stage
+augmentation, moves to an 8B VLM, and adapts this VLM
+jointly with the planner under the same augmentation before
+standard GRPO, so that robustness is learned in the rep-
+resentation. Fig. 1(c) summarizes the result. On NAVSIM
+navtest, DriveBase+ ranks first among all compared methods
+on clean inputs and under every primary corruption; against
+ReCogDrive-8B RL [32], the best prior method on clean
+inputs, it raises clean PDMS from 90.91 to 91.27 and cuts
+the mean drop under seen and unseen corruptions by 71.6%
+and 32.6%, at no additional inference cost. Matched con-
+trols show that adapting the VLM helps only together with
+augmentation, and that broader augmentation extends the
+benefit to more corruptions. Our contributions are threefold:
+• We introduce GWMDriveVLA, a unified codebase and
+benchmark that runs ten VLA families and a world-action
+reference natively on three benchmarks and evaluates them
+under one protocol with a common corruption layer.
+• With GWMDriveVLA, we revisit and deconstruct driv-
+ing VLAs and report key findings on evaluation inflation,
+clean-to-corrupted generalization, action heads, IL-stage
+augmentation and RL fine-tuning.
+• We present DriveBase+, a strong and robust baseline that
+ranks first among all compared methods on NAVSIM,
+on clean inputs and under every primary corruption, and
+halves the degradation of its 2B predecessor.
+2. Related Work
+2.1. Driving Vision–Language–Action Models
+End-to-end planners [7, 23, 26, 37] map sensors to trajec-
+tories. Following robot VLAs [3, 29], recent models bring
+VLMs into driving [14, 24, 49, 50, 54, 55], and Appendix B
+gives a timeline of recent driving VLAs.
+2
+
+
+(a) GWMDriveVLA: A Unified Benchmark and Research Platform
+Ⅰ. Multi-benchmark Data 
+NAVSIM
+nuScenes
+Bench2Drive (CARLA)
+Ⅱ. Unified Model Zoo
+Unified Training, Fine-tuning 
+& Inference
+Shared execution interface
+Native model strategies
+Representative Planner Paradigms in the Model Zoo 
+(11 models)
+Diffusion-
+based 
+Planner
+VLM
+Iterative Denoising (T Steps)
+ReCogDrive
+Action-
+token 
+Planner
+VLM
+AutoVLA・
+OpenDrive
+VLA
+a1 … aT
+Decoder
+Flow-based 
+Planner
+State / 
+Volume
+Flow Transitions
+WAM-Flow
+Expert-
+based 
+Planner
+UniDriveVLA
+・DriveMote
+・MindDrive
+Expert 1
+Other integrated variants omitted for brevity.
+Expert 2
+Expert N
+…
+F
+Ⅲ. Unified Evaluation
+Open-loop Evaluation
+NAVSIM・nuScenes
+Closed-loop Evaluation Bench2Drive
+Unified prediction protocols and 
+benchmark-specific metrics
+(b) Experimental Results
+Accuracy and Robustness on NAVSIM
+Representative Visual Corruptions
+Clean
+Blur4
+Dim050
+Motion blur
+JPEG
+Noise25
+Decision/Policy
+Execution
+Vehicle 
+control
+Feedback
+Front
+Camera
+Navigation
+(Route)
+Ego
+Vehicle
+Temporal
+(Sequence)
+Multi-camera
+(Surround-view)
+Interactive Simulation 
+(CARLA)
+VLM
+Routing/
+Fusion
+Observation
+Camera+
+Ego state
+VLM
+Environment 
+update 
+Multimodal 
+Transformer
+Figure 2. GWMDriveVLA. (a) Multi-benchmark data, unified model zoo, and open- and closed-loop evaluation. (b) Clean PDMS against
+mean PDMS over the seven corruptions not used for augmentation on NAVSIM navtest, and the clean input with the five primary corruptions.
+VLAs Trained by Imitation.
+OpenDriveVLA [65] de-
+codes trajectories autoregressively from aligned 2D and 3D
+visual tokens, UniDriveVLA [33] decouples understanding,
+perception and action into Mixture-of-Transformers experts,
+DriveMoE [61] adds scene- and skill-specialized experts to
+a π0-style [1] VLA, and OneVL [41] compresses reasoning
+into latent tokens. These methods change the action head,
+the inputs and the training stages at once; our controlled
+study separates them.
+VLAs with RL Fine-tuning.
+ReCogDrive [32] fine-
+tunes a diffusion planner with GRPO [51] over denoising
+chains [48], AutoVLA [67] applies GRPO to action tokens
+and adaptive reasoning, WAM-Flow [59] aligns a discrete
+flow-matching planner with simulator-guided GRPO, and
+MindDrive [15] runs online RL over language decisions
+in CARLA. Later works shape the reward with a world
+model [52], adapt GRPO to small policies [47], distill geo-
+metric priors into latent reasoning [43] or release separate
+IL and RL checkpoints [66]. We compare how RL changes
+robustness in these families under one corruption protocol.
+2.2. Evaluation of Driving Models
+Evaluation Protocols.
+Open-loop evaluation on nuScenes
+has been questioned: an MLP on the ego status matches
+perception-based planners [63], which barely degrade
+when their cameras are blanked [35]; NAVSIM [9] and
+Bench2Drive [25] answer with simulation-based scores. Re-
+porting practices and seed variance inflate results in deep
+RL [17], metric learning [45] and machine learning bench-
+marks [2], and recent driving VLAs also report the best
+of several samples chosen with ground truth [31, 67], an
+inflation we quantify.
+Corruption Robustness.
+ImageNet-C [18] standardized
+evaluation under common corruptions, later extended to de-
+tection [44], 3D and BEV perception [10, 30, 58], VLM
+question answering [57], end-to-end planning [27, 46], VLM
+trajectory prediction [38] and closed-loop driving [64]. Clos-
+est to our work, DriveDegrade [46] measures the degrada-
+tion tolerance of camera-only planners and Bench2Drive-
+Robust [64] benchmarks closed-loop driving under deploy-
+ment perturbations, both on released models. Training-time
+augmentation is the standard remedy in image classifica-
+tion [19], but its interplay with VLM representations and
+RL in driving VLAs has not been studied; GWMDriveVLA
+trains and evaluates driving VLAs under one protocol to
+study how the training recipe changes robustness.
+2.3. Codebase
+Unified codebases such as OpenStereo [16], OpenGait [13],
+MMDetection [6] and Detectron2 [56] re-implement many
+networks under one protocol and revisit their design choices.
+For driving, NAVSIM [9] and Bench2Drive [25] provide
+evaluators while each VLA ships its own pipeline; GWM-
+DriveVLA connects these native implementations through
+shared interfaces.
+3. GWMDriveVLA
+GWMDriveVLA is a unified codebase and benchmark for
+driving VLAs. It trains and evaluates them in one standard-
+ized pipeline, so that methods can be compared fairly on
+clean and degraded inputs; Fig. 2 gives an overview.
+3.1. Design Principles
+Modular Design.
+GWMDriveVLA unifies the interface
+rather than the models: a benchmark reader turns raw data
+3
+
+
+into a canonical sample, every method reads it through an
+adapter and writes a standard prediction record, and each
+method keeps its native network, dependencies and, where
+needed, training backend. Adding a method requires an
+adapter and a configuration file, and every run writes a mani-
+fest with its configuration, source commits, checkpoint and
+file hashes, linking each reported number to its run.
+Fair Comparison.
+Three rules keep comparisons fair. An
+evaluator chosen by benchmark and version reads the ground
+truth on its own, so no prediction can access it; corruptions
+act on the raw images before any method-specific prepro-
+cessing, so every method receives the same degraded input;
+and every method is scored with one sampled trajectory and
+compared with paired statistics on the same scenes (Sec. 4.1).
+3.2. Supported Methods and Benchmarks
+Planner Paradigms and Benchmarks.
+GWMDriveVLA
+supports diffusion planners such as ReCogDrive, discrete
+action tokens such as AutoVLA and OpenDriveVLA, dis-
+crete flow matching such as WAM-Flow, and expert-based
+planners such as UniDriveVLA, DriveMoE and MindDrive,
+each reading the cameras, history frames, ego state and navi-
+gation command it was designed for, with 455 to 3,154 lines
+of adapter code, as Tab. 1 lists. It covers open-loop evalua-
+tion on NAVSIM and nuScenes and closed-loop evaluation
+on Bench2Drive, and its corruption layer provides the nine
+corruption families of Sec. 4.1 at adjustable strengths.
+Integrated Methods.
+GWMDriveVLA integrates both
+training and inference for ReCogDrive, AutoVLA, Open-
+DriveVLA, UniDriveVLA, DriveMoE and MindDrive, and
+we train and evaluate all six.
+WAM-Flow, NoRD [47],
+Qwen-Drive [66], OneVL [41] and DriveWAM [53] are
+integrated for inference and evaluated with their released
+weights through the same interface. The released NAVSIM
+branch of DriveWAM calls no VLM, so we report it as a non-
+VLA reference. Appendix C reports model size, memory
+and latency measurements.
+4. Revisit Driving VLAs
+4.1. Datasets and Evaluation Metrics
+NAVSIM
+[9] is our main testbed. It scores 4-second
+trajectories with the non-reactive PDM Score [8], or PDMS.
+We train on the 92,944 tokens of navtrain and evaluate on
+the full navtest split, 12,146 tokens from 136 logs, with the
+v1.1 evaluator. A separate development split of 4,000 tokens
+from 119 held-out logs serves recipe selection.
+nuScenes and Bench2Drive.
+nuScenes [4] evaluates open-
+loop planning by L2 error and collision rate on 6,019
+validation samples under the ST-P3 protocol [22], and
+Bench2Drive [25] evaluates closed-loop driving on 220
+routes in CARLA 0.9.15 [11] by driving score (DS), success
+rate (SR) and multi-ability success.
+Corruptions.
+The five primary corruptions cover the main
+kinds of camera degradation, following ImageNet-C [18] and
+the families that DriveDegrade [46] finds most damaging to
+planning; Fig. 2(b) shows them. We train on two frequent
+road conditions at moderate strength, the seen corruptions
+Gaussian blur with radius 4, blur4, and brightness scaled
+by 0.5, dim050. The three training-unseen corruptions,
+never used for gradient updates, test how far robustness trans-
+fers: horizontal motion blur with a 15-pixel kernel is a close
+relative of the seen blur, whereas JPEG compression at qual-
+ity 10 and Gaussian noise with standard deviation 25/255,
+noise25, differ in kind. Fog, rain, snow and overexposure
+form an extended unseen set, reported in Appendix D. Fol-
+lowing Sec. 3.1, each corruption is applied to every camera
+image a model reads, including all 12 frames of AutoVLA.
+Evaluation Metrics.
+PDMS is reported on a 0–100 scale.
+The drop of a model f under corruption k is the paired
+difference Dk(f) = PDMSclean(f) −PDMSk(f), and
+lower is better;
+¯DS and ¯DT average it over the seen
+set S = {blur4, dim050} and the unseen set T
+=
+{motion, JPEG, noise25}, and the ten-condition mean av-
+erages PDMS over the clean input and all nine corruptions.
+Differences are paired per token, with 95% intervals from
+a bootstrap [12] that resamples the 136 navtest logs 5,000
+times; several IL seeds are first averaged per token. A differ-
+ence is significant when its interval excludes zero, marked
+by an asterisk in tables.
+Evaluation Protocol.
+Beyond the rules of Sec. 3.1, every
+method is evaluated at its final or released checkpoint with
+a fixed evaluation seed; main recipes use two or three IL
+seeds and the final ones a second GRPO seed. Recipes are
+chosen on the development split, navtest serves only for
+evaluation, all decision rules were fixed before the results,
+and an independent second pass recomputes each statistic.
+4.2. Evaluation of Prior Work
+Reproduction.
+As Tab. 1 shows, GWMDriveVLA repro-
+duces the reported results on all three benchmarks. Trained
+in our framework, ReCogDrive-2B reaches 91.03 PDMS
+against the reported 90.80, the nuScenes models stay within
+0.01 m of their L2 errors and the Bench2Drive models within
+0.88 DS, and the released weights of all NAVSIM methods
+reproduce within 0.46 PDMS. Only AutoVLA is not repro-
+duced through training: its supervised checkpoint is not
+released and our supervised stage reaches 77.95 PDMS, so
+we do not run its RL stage. Table 9 and Appendix F give the
+sub-metrics and published NAVSIM scores.
+4
+
+
+Table 1. Reproduction across three driving benchmarks. Paper/Released/Ours: published scores, our evaluation of released weights, and
+training in GWMDriveVLA; bold: best per row; LOC: adapter code lines.
+Method
+Benchmark
+Planner
+Visual input
+Training
+Score
+LOC
+Paper
+Released
+Ours
+ReCogDrive-2B [32]
+NAVSIM
+PDMS↑
+diffusion
+front, 1 frame
+IL + GRPO
+90.80
+90.71
+91.03
+567
+ReCogDrive-8B [32]
+diffusion
+front, 1 frame
+GRPO
+90.40
+–
+90.91
+567
+AutoVLA [67]
+discrete tokens
+3 cams × 4 frames
+SFT only
+89.11
+89.57
+77.95
+1,173
+WAM-Flow [59]
+discrete flow
+front, 1 frame
+–
+90.30
+90.37
+–
+455
+OpenDriveVLA-0.5B [65]
+nuScenes
+L2 (m)↓
+AR tokens
+6 cams + memory
+fine-tune
+0.35
+0.35
+0.34
+904
+UniDriveVLA [33]
+MoT experts
+6 cams + memory
+last 2 stages
+0.54
+–
+0.53
+3,154
+UniDriveVLA [33]
+Bench2Drive
+DS↑
+MoT experts
+6 cams + memory
+–
+78.37
+76.99
+–
+3,154
+DriveMoE [61]
+MoE
+6 cams + 1 history
+2 stages
+74.22
+72.44
+73.84
+1,677
+MindDrive [15]
+lang. + action expert
+6 cams + memory
+IL, 3 stages
+78.04
+–
+74.97
+1,399
+Evaluation Inflation.
+Recent NAVSIM papers also report
+the best of N samples selected with ground truth [31, 67].
+For ReCogDrive, WAM-Flow and DriveBase, our 2B base-
+line of Sec. 4.3, the best of six adds 0.90–1.34 PDMS
+against noise floors of 0.12–0.18 across evaluation seeds.
+For DriveBase+, our final model of Sec. 5, it adds 1.16
+[1.04, 1.29] over the mean of its six samples, while sampling
+seeds differ by at most 0.08 [0.05, 0.20]. Much of this gain
+comes from discontinuities of PDMS: for IL seed 1, the
+1.18% of scenes whose best and worst plans stay within
+1 m yet differ by at least 50 PDMS provide 42% of it, as
+Appendix G details. The inflation exceeds the 0.83 PDMS
+between the best and the fifth-best prior method in Tab. 2,
+reaches 3.00 PDMS as reported for AutoVLA, and uses
+test-set information [60], so comparisons use one sample.
+Robustness of Prior Methods.
+In Tab. 2, the released
+ReCogDrive, WAM-Flow and AutoVLA models lose 1.94
+to 7.18 PDMS on average under seen corruptions and 1.60 to
+4.48 under unseen ones, AutoVLA most. Corruptions also
+reorder the methods: the Kendall τb between the clean and
+the snow ranking is only 0.38, as Appendix H details, so a
+clean score does not predict the ranking under corruption.
+4.3. Deconstructing Driving VLAs
+A reported gain mixes data, inputs, action head and post-
+training, so we change one factor at a time and pair all
+comparisons on the same scenes: augmentation in Sec. 4.3.1,
+the action head and inputs in Sec. 4.3.2, and RL in Sec. 4.3.3.
+Implementation Details.
+We build on the ReCogDrive-2B
+planner, the strongest NAVSIM method with released IL and
+RL weights, whose frozen VLM features can be cached for
+affordable controlled training. Two IL recipes train for 128
+epochs, Base-IL on clean and Aug-IL on corrupted inputs;
+Base-IL has three IL seeds for the ablations, and RL runs
+start from two IL seeds unless noted. On top of either, we
+run standard GRPO and three robustness-aware variants with
+14,530 updates and groups of 8, and Aug-IL with standard
+GRPO is our 2B baseline, DriveBase. As in the official code,
+GRPO includes a behavior-cloning term with coefficient 0.1;
+Appendix A gives all settings.
+4.3.1. Data Augmentation
+Aug-IL trains the IL planner on clean, blur4 and dim050
+inputs in equal proportions. Tab. 6 in Appendix A shows
+that it cuts the seen drop from 2.20 to 0.38 PDMS at the
+same clean score. For IL seed 1, it also cuts the unseen
+drop by a significant 0.61 PDMS, almost entirely through
+motion blur, so augmentation generalizes within the blur
+family rather than to arbitrary degradations. Retraining with
+IL seed 1 shows that dim050 alone leaves the drops under
+blur4 and motion blur 1.96 and 1.08 PDMS higher, while
+blur4 alone keeps the seen robustness but costs 0.41 clean
+PDMS. Augmenting the IL stage thus buys robustness to the
+augmented families at no clean cost.
+4.3.2. Action Head and Inputs
+All ablations start from Base-IL, which reaches 86.827
+PDMS over three IL seeds against 86.36 for the released
+IL weights; each variant changes one factor, with 36 models
+trained and 111 evaluations. As Tab. 3 shows, no variant
+significantly improves on Base-IL, and the action head has
+the largest effect on both clean performance and robustness:
+a regression head and a discrete action vocabulary lose 5.885
+and 13.466 PDMS, and their drop under blur grows by 7.719
+and 23.282 PDMS. Flow matching [39] comes close to dif-
+fusion [20] at 0.303 PDMS lower, and three denoising steps
+change clean PDMS by +0.007 and reduce the blur drop
+by 0.049, neither significantly, while cutting planner latency
+from 80 to 45 ms. Separately, the 8B model after GRPO
+changes clean PDMS by only −0.17 versus 2B but signifi-
+cantly lowers the blur drop by 1.89 PDMS, comparable to
+augmentation; this exploratory comparison changes both
+VLM and IL initialization.
+5
+
+
+Table 2. Robustness on NAVSIM navtest (PDMS). Base-IL/Aug-IL: clean/augmented IL initialization; 8B rows: three denoising steps;
+Scene- and Pair-GRPO: one IL seed, other rows of ours: two. Mean: average of the five corruption scores. Mean drop: clean minus corrupted
+PDMS, averaged over seen or unseen corruptions. Bold/underline: best/second.
+Group
+Method
+Clean↑
+Seen↑
+Unseen↑
+Mean↑
+Mean drop↓
+Blur
+Dim
+Motion JPEG Noise
+Seen Unseen
+Prior
+VLAs
+ReCogDrive-2B (RL) [32]
+90.71
+87.34 90.18
+88.02
+88.81
+89.44
+88.76
+1.94
+1.95
+ReCogDrive-2B (IL)
+86.36
+82.87 85.81
+84.03
+84.25
+85.12
+84.42
+2.02
+1.90
+ReCogDrive-8B (RL)
+90.91
+89.24 90.40
+89.79
+89.77
+90.47
+89.93
+1.09
+0.89
+WAM-Flow [59]
+90.35
+88.22 87.98
+88.60
+88.29
+89.35
+88.49
+2.25
+1.60
+AutoVLA [67]
+89.48
+84.20 80.41
+85.15
+82.87
+86.99
+83.92
+7.18
+4.48
+Qwen-Drive (SFT) [66]
+87.95
+84.20 86.73
+84.72
+82.24
+86.73
+84.92
+2.49
+3.39
+Qwen-Drive (RL)
+90.50
+88.21 89.91
+88.74
+86.54
+89.68
+88.62
+1.44
+2.18
+NoRD (IL) [47]
+76.57
+75.12 75.47
+75.87
+76.35
+76.60
+75.88
+1.27
+0.30
+NoRD (RL)
+85.80
+83.77 84.10
+84.49
+85.18
+85.44
+84.59
+1.87
+0.77
+OneVL [41]
+88.93
+86.98 88.18
+88.49
+88.05
+88.09
+87.96
+1.35
+0.72
+Non-VLA DriveWAM [53]
+90.08
+87.25 89.24
+89.33
+89.60
+88.85
+88.86
+1.84
+0.82
+Base-IL
+GRPO
+91.02
+86.60 90.60
+88.20
+89.69
+89.88
+88.99
+2.42
+1.77
+Scene-GRPO
+90.98
+89.39 90.41
+89.88
+90.24
+90.08
+90.00
+1.08
+0.91
+Pair-GRPO
+90.88
+89.33 90.39
+89.82
+90.16
+89.89
+89.92
+1.02
+0.93
+RA-GRPO
+90.51
+90.20 90.44
+89.73
+89.40
+89.63
+89.88
+0.19
+0.92
+Aug-IL
+IL only
+86.82
+86.29 86.58
+86.10
+85.84
+86.09
+86.18
+0.38
+0.80
+DriveBase (GRPO)
+91.05
+89.65 90.78
+89.80
+89.91
+90.23
+90.07
+0.84
+1.07
+RA-GRPO
+90.89
+90.62 90.78
+90.14
+89.63
+89.81
+90.20
+0.19
+1.03
+DriveBase-8B
+91.24
+90.62 90.82
+90.74
+90.35
+90.59
+90.62
+0.52
+0.68
+Equal-update control
+91.23
+90.70 90.80
+90.75
+90.33
+90.62
+90.64
+0.48
+0.67
+Aug-IL
+8B
+DriveBase+ (Ours)
+91.27
+90.88 91.03
+90.87
+90.43
+90.72
+90.78
+0.31
+0.60
+Table 3. Ablation of the action head, inputs and inference. Each
+row changes one factor of Base-IL; means over three IL seeds.
+Coloured: change from Base-IL before rounding, green better, red
+worse. Drop red.: reduction of the clean-to-blur4 drop. ∗: 95%
+interval excludes 0. Params in M; Lat. in ms; –: not measured.
+Factor
+Variant
+Params Lat.↓
+Clean↑
+Drop red.↑
+Reference Base-IL: diffusion, 5 steps
+34
+80
+86.827
+–
+Head
+flow matching
+34
+78
+86.524 −0.303∗
+−0.134
+MLP regression
+32
+<1
+80.942 −5.885∗
+−7.719∗
+discrete vocabulary
+36
+<1 73.361 −13.466∗−23.282∗
+Inputs
+no navigation command
+34
+–
+86.623 −0.204
++0.200
+no ego state
+34
+–
+86.198 −0.629∗
+−0.609∗
+Inference 3 denoising steps
+34
+45
+86.834 +0.007
++0.049
+Inputs.
+In Tab. 3, removing the ego state costs 0.629
+PDMS and raises the drop under blur by 0.609, whereas
+removing the navigation command costs a non-significant
+0.204, so the ego state is the only input whose removal hurts
+both the clean score and robustness.
+4.3.3. RL Fine-tuning
+Where the RL Gain Comes From.
+In the three 2B ReCog-
+Drive pairs of Fig. 8 in the appendix, RL raises clean PDMS
+significantly, by 4.14 to 4.84. Writing PDMS = 100 G V
+with the gate G = NC · DAC and V = (5 EP + 5 TTC +
+2 C)/12 and splitting the per-token change additively, the
+gain comes mainly from drivable-area compliance and ego
+progress, and gate changes from zero to positive scores ac-
+count for 52% to 57% of it. With the VLM fixed, the gain
+reflects planner adaptation on frozen features.
+Robustness after RL.
+As Fig. 3 shows, RL does not re-
+duce the drop D in general. Within the ReCogDrive family
+it leaves robustness almost unchanged: for the four pairs
+from non-augmented IL models, all intervals but one contain
+zero. Qwen-Drive and NoRD, with released weights, move
+in opposite directions: RL lowers the seen and unseen drops
+of Qwen-Drive by 1.04 and 1.21 PDMS and raises those of
+NoRD by 0.60 and 0.47, although both gain clean score, so a
+clean gain from RL does not predict a robustness gain, also
+under weather, as Appendix D shows. The visual reliance
+R, the PDMS lost when every camera image is replaced by
+uniform gray, rises after RL in all seven pairs in step with
+the drop, with Spearman correlations of 0.83 to 0.94; small
+drops can also come from ignoring the camera [35], as the
+IL model of NoRD shows in Appendix K.
+Metrics Outside the Reward.
+NAVSIM v2 [5] scores the
+same scenes with EPDMS, which adds terms the PDMS
+reward ignores, such as extended comfort, the consistency
+between consecutive plans. In all four IL-to-RL pairs we
+6
+
+
+−1
+0
+1
+Released 2B IL → released RL
+Released 2B IL → our GRPO
+Released 8B IL → our GRPO
+Base-IL → Base-IL + GRPO
+Qwen-Drive SFT → RL
+NoRD IL → RL
+Aug-IL → DriveBase
+ReCogDrive family
+Other families
+Augmented IL
+Seen corruptions
+−1
+0
+1
+Unseen corruptions
+Change in mean drop after RL (PDMS)
+More robust after RL
+Less robust after RL
+Figure 3. Change in robustness from IL to RL. Change in mean
+drop, RL minus IL, with 95% CIs; light bars: CI includes zero.
+score, RL raises drivable-area compliance but lowers ex-
+tended comfort, from above 85 to 27.50 and 21.45 in the
+ReCogDrive family and from 63.69 to 19.67 for Qwen-Drive,
+so EPDMS falls by 3.79 to 6.08 while PDMS rises; NoRD,
+whose comfort drops by only 1.85, is the exception, as Ap-
+pendices J and K detail.
+RL on an Augmented Model.
+From the already robust
+Aug-IL, standard GRPO makes robustness worse: over both
+IL seeds, the seen drop grows significantly by 0.46 PDMS.
+Under blur4, the erosion comes from losses of 0.58 and
+0.28 PDMS in time-to-collision and at-fault collisions, partly
+offset by 0.29 PDMS in progress, so the policy keeps pursu-
+ing progress on degraded inputs at the cost of safety margin.
+Robustness-aware GRPO.
+Letting corrupted inputs enter
+RL, by drawing one condition per scene with Scene-GRPO,
+pairing clean and corrupted rollouts with Pair-GRPO or dis-
+tilling towards the best clean rollout with RA-GRPO, helps
+only from Base-IL, where Scene-GRPO alone also keeps
+the clean score, lowering the seen and unseen drops by 1.11
+and 0.67 PDMS; from Aug-IL, it more than doubles the seen
+drop on the development split, as Appendices L and N detail.
+RL thus improves what its reward measures, and robustness
+is best built before the RL stage.
+5. A Strong Baseline: DriveBase+
+The controlled study fixes the design of DriveBase+: it keeps
+the diffusion head and the IL-stage augmentation, moves to
+the 8B VLM, which lowers the drop after RL, and, since RL
+on frozen features does not build robustness, learns robust-
+ness before RL in the representation itself by adapting the
+VLM under the same augmentation.
+5.1. Pipeline
+DriveBase+ extends DriveBase to an 8B VLM with end-to-
+end adaptation, as in Fig. 1(b). From an 8B IL checkpoint
+Table 4. Adaptation beyond extra training. DriveBase+ minus
+the equal-update control, two IL seeds per GRPO seed. Severe
+drop: blur radius 6 and brightness 0.25. Brackets: paired 95%
+log-bootstrap intervals.
+GRPO seed
+∆Ten↑
+∆Severe drop↓
+1
++0.101 [0.020, 0.179] −0.660 [−0.831, −0.479]
+2
++0.214 [0.132, 0.298] −0.539 [−0.729, −0.352]
+Pooled
++0.157 [0.088, 0.229] −0.600 [−0.759, −0.438]
+trained with the Aug-IL recipe, we jointly update the planner
+and rank-16 LoRA modules [21] in the vision and language
+attention projections for three epochs under the same aug-
+mentation. We then freeze the adapted representation, ex-
+tract features through the unmerged LoRA path, and train the
+planner with standard GRPO for 14,530 updates, with the
+released 8B IL model as behavior-cloning reference. At in-
+ference, one front image, ego state and navigation command
+give a 4-second plan in three steps; with 12.45 M added
+LoRA parameters, this takes 583 ms per frame on one H20
+GPU against 598 ms for ReCogDrive-8B, as Appendix C
+lists. Final results average two IL seeds with evaluation seed
+8101, and Appendix M reports each seed.
+Recipe selection on the development split keeps variants
+within 0.13 clean PDMS of DriveBase that raise the ten-
+condition mean by more than 0.13 and takes the highest
+single-sample mean, as Appendix N details. Two controls
+with the same IL seeds and GRPO stage separate the steps:
+DriveBase-8B without adaptation, and an equal-update con-
+trol that continues IL for three epochs on frozen features.
+5.2. Final Performance
+Accuracy and Robustness.
+In Tab. 2, DriveBase+ reaches
+91.27 clean PDMS and 90.78 mean PDMS across the five pri-
+mary corruptions, the best clean score and the best score un-
+der each of these corruptions among all compared methods.
+Relative to DriveBase, the five-corruption mean rises by 0.71
+and the average drop falls from 0.98 to 0.48 PDMS, a 50.5%
+reduction computed before rounding, and the ten-condition
+mean of 90.08 is higher by 0.48 [0.18, 0.79].
+Against
+ReCogDrive-8B RL, the clean and ten-condition gains are
+0.36 [0.13, 0.60] and 0.67 [0.44, 0.90], as Appendix M de-
+tails, and in the two scenes of Fig. 4, ReCogDrive-8B
+RL plans a collision under blur and motion blur while
+DriveBase+ stays collision-free.
+Where the Gain Comes From.
+The robustness gain holds
+for every training run: on the five-corruption mean, all four
+DriveBase+ runs, from two IL and two GRPO seeds, exceed
+all three DriveBase runs and both GRPO-seed-2 runs of the
+equal-update control, with 90.69 to 90.84 against at most
+90.47. Moving the augmented recipe to the 8B family pro-
+vides the largest share of the gain: DriveBase-8B raises the
+7
+
+
+Clean
+100.00 / 100.00
+Blur 6
+100.00 / 0.00 collision
+Clean
+93.37 / 97.85
+Motion 25
+100.00 / 0.00 collision
+Ground truth
+DriveBase+
+ReCogDrive-8B RL
+Figure 4. DriveBase+ and ReCogDrive-8B RL on two navtest scenes. Plans projected onto the front camera with a bird’s-eye inset;
+scores give the PDMS of both methods, red ellipses mark plan ends that score zero, and Appendix R gives the selection rule.
+Clean only
+Augmented
+0
+1
+2
+3
+PDMS drop
+1.93
+2.27
+1.97
+1.31
++17.2%
+−33.5%
+Interaction −0.99
+Severe seen corruptions
+Clean only
+Augmented
+1.78
+1.82
+1.80
+1.74
+Interaction −0.10
+Severe unseen corruptions
+Frozen VLM
+Adapted VLM
+Figure 5. Adaptation helps only together with augmentation.
+PDMS drop on NAVSIM navtest for the 2×2 of VLM state and
+inputs in three extra IL epochs. GRPO seed 1. Arrows: relative
+change from adapting the VLM; Appendix O lists paired intervals.
+ten-condition mean over DriveBase by 0.37 [0.06, 0.70] and
+lowers the seen drop of ReCogDrive-8B RL, which lacks
+only the augmented IL, by 0.56 [0.30, 0.82]. Adaptation adds
+a further 0.16 [0.09, 0.23] to the ten-condition mean over the
+equal-update control, pooled over two IL and two GRPO
+seeds shown in Tab. 4, and over the same seeds DriveBase+
+leads DriveBase-8B on this mean by 0.13 [0.05, 0.20], with
+positive point differences in both GRPO seeds. The attribu-
+tion and seed are detailed in Appendices O and P.
+Adaptation Needs Augmentation.
+The effect of adapta-
+tion grows with severity: under blur radius 6 and brightness
+0.25, DriveBase+ drops 0.60 [0.44, 0.76] less than the equal-
+update control and 0.60 [0.43, 0.76] less than DriveBase-8B
+over the 2×2 runs, and against DriveBase-8B the gap widens
+from 0.02 PDMS at blur radius 2 to 1.35 [1.02, 1.67] at radius
+8. Two further paths repeat the epochs on clean inputs only.
+As Fig. 5 shows, for GRPO seed 1, adapting on clean inputs
+alone raises this drop by 0.33 [0.13, 0.53] over its frozen
+counterpart, an interaction of −0.99 [−1.24, −0.75] that is
+specific to the augmented families. The gain thus comes
+from letting the representation see the corruptions, not from
+extra training or adaptation as such, nor from ignoring the
+camera: the visual reliance R of DriveBase+ exceeds that of
+the control by 0.57 [0.18, 0.94]. Adding motion blur, JPEG
+compression and noise to the augmentation extends this ef-
+fect: adaptation then lowers the drop under their stronger
+versions by 0.47 [0.20, 0.72] and raises the ten-condition
+mean by 0.28 [0.18, 0.38], while frozen features gain no
+robustness from it, as Appendix O details.
+Behavior across Conditions.
+The largest gains over Drive-
+Base occur under blur and motion blur, 1.23 and 1.06 PDMS,
+and over the seven training-unseen corruptions DriveBase+
+averages 89.66 PDMS, the value in Fig. 2(b). Stronger
+corruptions widen its lead over WAM-Flow, OneVL and
+ReCogDrive-2B RL from 0.56–2.34 PDMS on clean inputs
+to 4.30–5.39 PDMS under blur radius 6 and brightness 0.25,
+while these three change order between conditions. Appen-
+dices J, Q and R give NAVSIM v2 metrics, the severity
+sweep and more examples.
+5.3. Transfer of the Augmentation Recipe
+Beyond diffusion planners and NAVSIM, augmentation on
+AutoVLA, which predicts action tokens from three cameras,
+and OpenDriveVLA on nuScenes cuts the seen drop over
+two seeds by 1.31 PDMS [0.89, 1.74] and 0.53 cm of L2
+[0.17, 0.85], without clean loss, as Appendix S details.
+6. Conclusion
+GWMDriveVLA brings ten driving VLA families and a
+world-action reference under a shared evaluation protocol.
+Our analysis shows that ground-truth sample selection can
+inflate scores more than the differences between methods,
+and that clean accuracy alone does not predict robustness.
+Among the factors tested, action-head design has the largest
+effect; IL-stage augmentation transfers across planners and
+benchmarks, while the effect of RL on robustness varies by
+method. These findings guide DriveBase+, which adapts the
+representation under corruption augmentation before RL. It
+ranks first among the evaluated methods on clean inputs and
+every primary corruption, while halving the mean degrada-
+tion of its 2B predecessor. We will release the framework,
+corruption protocol, and models to support reproducible re-
+search on robust driving VLAs.
+Scope and Outlook.
+Our controlled study focuses on dif-
+fusion planners on NAVSIM. GWMDriveVLA provides the
+infrastructure to extend this analysis to other planner fam-
+ilies, closed-loop driving, and naturally degraded scenes.
+These extensions would test whether robustness gains persist
+when planners interact with other road users. Incorporating
+extended comfort into reward design offers a further direc-
+tion for improving driving behavior beyond the objectives
+captured by the current PDMS reward.
+8
+
+
+LLM Usage Statement
+We used Claude and OpenAI Codex to assist with developing
+and debugging experimental code, organizing and checking
+experiment logs, and searching the literature. The authors
+designed the study, determined the experiments and analyses,
+and wrote the manuscript. Scientific decisions and verifica-
+tion of the reported results remain the authors’ responsibility,
+and the authors take full responsibility for the manuscript.
+References
+[1] Kevin Black, Noah Brown, Danny Driess, Adnan Esmail,
+Michael Equi, Chelsea Finn, Niccolo Fusai, Lachy Groom,
+Karol Hausman, Brian Ichter, et al. π0: A vision-language-
+action flow model for general robot control. arXiv preprint
+arXiv:2410.24164, 2024.
+[2] Xavier Bouthillier, Pierre Delaunay, Mirko Bronzi, et al. Ac-
+counting for variance in machine learning benchmarks. In
+Proceedings of Machine Learning and Systems, 2021.
+[3] Anthony Brohan, Noah Brown, Justice Carbajal, Yevgen
+Chebotar, Xi Chen, Krzysztof Choromanski, Tianli Ding,
+Danny Driess, Avinava Dubey, Chelsea Finn, et al. RT-2:
+Vision-language-action models transfer web knowledge to
+robotic control. arXiv preprint arXiv:2307.15818, 2023.
+[4] Holger Caesar, Varun Bankiti, Alex H. Lang, Sourabh Vora,
+Venice Erin Liong, Qiang Xu, Anush Krishnan, Yu Pan, Gi-
+ancarlo Baldan, and Oscar Beijbom. nuScenes: A multi-
+modal dataset for autonomous driving. In Proceedings of
+the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition, 2020.
+[5] Wei Cao, Marcel Hallgarten, Tianyu Li, Daniel Dauner,
+Xunjiang Gu, Caojun Wang, Yakov Miron, Marco Aiello,
+Hongyang Li, Igor Gilitschenski, et al. Pseudo-simulation
+for autonomous driving. In Conference on Robot Learning,
+2025.
+[6] Kai Chen, Jiaqi Wang, Jiangmiao Pang, Yuhang Cao, Yu
+Xiong, Xiaoxiao Li, Shuyang Sun, Wansen Feng, Ziwei Liu,
+Jiarui Xu, et al. MMDetection: Open MMLab detection
+toolbox and benchmark. arXiv preprint arXiv:1906.07155,
+2019.
+[7] Kashyap Chitta, Aditya Prakash, Bernhard Jaeger, Zehao Yu,
+Katrin Renz, and Andreas Geiger. TransFuser: Imitation
+with transformer-based sensor fusion for autonomous driv-
+ing. IEEE Transactions on Pattern Analysis and Machine
+Intelligence, 45(11):12878–12895, 2023.
+[8] Daniel Dauner, Marcel Hallgarten, Andreas Geiger, and
+Kashyap Chitta. Parting with misconceptions about learning-
+based vehicle motion planning.
+In Conference on Robot
+Learning, 2023.
+[9] Daniel Dauner, Marcel Hallgarten, Tianyu Li, Xinshuo Weng,
+Zhiyu Huang, Zetong Yang, Hongyang Li, Igor Gilitschenski,
+Boris Ivanovic, Marco Pavone, et al. NAVSIM: Data-driven
+non-reactive autonomous vehicle simulation and benchmark-
+ing. In Advances in Neural Information Processing Systems,
+2024.
+[10] Yinpeng Dong, Caixin Kang, Jinlai Zhang, Zijian Zhu, Yikai
+Wang, Xiao Yang, Hang Su, Xingxing Wei, and Jun Zhu.
+Benchmarking robustness of 3D object detection to com-
+mon corruptions in autonomous driving. In Proceedings of
+the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition, 2023.
+[11] Alexey Dosovitskiy, German Ros, Felipe Codevilla, Antonio
+Lopez, and Vladlen Koltun. CARLA: An open urban driving
+simulator. In Conference on Robot Learning, 2017.
+[12] Bradley Efron. Bootstrap methods: Another look at the jack-
+knife. The Annals of Statistics, 7(1):1–26, 1979.
+[13] Chao Fan, Junhao Liang, Chuanfu Shen, Saihui Hou,
+Yongzhen Huang, and Shiqi Yu. OpenGait: Revisiting gait
+recognition towards better practicality. In Proceedings of
+the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition, 2023.
+[14] Haoyu Fu, Diankun Zhang, Zongchuang Zhao, Jianfeng Cui,
+Dingkang Liang, Chong Zhang, Dingyuan Zhang, Hongwei
+Xie, Bing Wang, and Xiang Bai. ORION: A holistic end-
+to-end autonomous driving framework by vision-language
+instructed action generation. In Proceedings of the IEEE/CVF
+International Conference on Computer Vision, 2025.
+[15] Haoyu Fu, Diankun Zhang, Zongchuang Zhao, Jianfeng
+Cui, Hongwei Xie, Bing Wang, Guang Chen, Hangjun Ye,
+Dingkang Liang, and Xiang Bai.
+MindDrive: A vision-
+language-action model for autonomous driving via online
+reinforcement learning. arXiv preprint arXiv:2512.13636,
+2025.
+[16] Xianda Guo, Chenming Zhang, Juntao Lu, Yiqun Duan, Yiqi
+Wang, Tian Yang, Zheng Zhu, and Long Chen. OpenStereo:
+A comprehensive benchmark for stereo matching and strong
+baseline. arXiv preprint arXiv:2312.00343, 2023.
+[17] Peter Henderson, Riashat Islam, Philip Bachman, Joelle
+Pineau, Doina Precup, and David Meger. Deep reinforcement
+learning that matters. In Proceedings of the AAAI Conference
+on Artificial Intelligence, 2018.
+[18] Dan Hendrycks and Thomas Dietterich. Benchmarking neural
+network robustness to common corruptions and perturbations.
+In International Conference on Learning Representations,
+2019.
+[19] Dan Hendrycks, Norman Mu, Ekin D. Cubuk, Barret Zoph,
+Justin Gilmer, and Balaji Lakshminarayanan. AugMix: A
+simple data processing method to improve robustness and
+uncertainty. In International Conference on Learning Repre-
+sentations, 2020.
+[20] Jonathan Ho, Ajay Jain, and Pieter Abbeel. Denoising diffu-
+sion probabilistic models. In Advances in Neural Information
+Processing Systems, 2020.
+[21] Edward J. Hu, Yelong Shen, Phillip Wallis, Zeyuan Allen-
+Zhu, Yuanzhi Li, Shean Wang, Lu Wang, and Weizhu Chen.
+LoRA: Low-rank adaptation of large language models. In
+International Conference on Learning Representations, 2022.
+[22] Shengchao Hu, Li Chen, Penghao Wu, Hongyang Li, Junchi
+Yan, and Dacheng Tao. ST-P3: End-to-end vision-based
+autonomous driving via spatial-temporal feature learning. In
+Proceedings of the European Conference on Computer Vision,
+2022.
+[23] Yihan Hu, Jiazhi Yang, Li Chen, Keyu Li, Chonghao Sima,
+Xizhou Zhu, Siqi Chai, Senyao Du, Tianwei Lin, Wenhai
+9
+
+
+Wang, et al. Planning-oriented autonomous driving. In Pro-
+ceedings of the IEEE/CVF Conference on Computer Vision
+and Pattern Recognition, 2023.
+[24] Jyh-Jing Hwang, Runsheng Xu, Hubert Lin, Wei-Chih Hung,
+Jingwei Ji, Kristy Choi, Di Huang, Tong He, Paul Covington,
+Benjamin Sapp, et al. EMMA: End-to-end multimodal model
+for autonomous driving. Transactions on Machine Learning
+Research, 2025.
+[25] Xiaosong Jia, Zhenjie Yang, Qifeng Li, Zhiyuan Zhang, and
+Junchi Yan. Bench2Drive: Towards multi-ability benchmark-
+ing of closed-loop end-to-end autonomous driving. In Ad-
+vances in Neural Information Processing Systems, Datasets
+and Benchmarks Track, 2024.
+[26] Bo Jiang, Shaoyu Chen, Qing Xu, Bencheng Liao, Jiajie Chen,
+Helong Zhou, Qian Zhang, Wenyu Liu, Chang Huang, and
+Xinggang Wang. VAD: Vectorized scene representation for ef-
+ficient autonomous driving. In Proceedings of the IEEE/CVF
+International Conference on Computer Vision, 2023.
+[27] Wei Jiang, Lu Wang, Tianyuan Zhang, Yuwei Chen, Jian
+Dong, Wei Bao, Zichao Zhang, and Qiang Fu. RobustE2E:
+Exploring the robustness of end-to-end autonomous driving.
+Electronics, 13(16):3299, 2024.
+[28] Maurice G. Kendall. A new measure of rank correlation.
+Biometrika, 30(1/2):81–93, 1938.
+[29] Moo Jin Kim, Karl Pertsch, Siddharth Karamcheti, Ted Xiao,
+Ashwin Balakrishna, Suraj Nair, Rafael Rafailov, Ethan Fos-
+ter, Grace Lam, Pannag Sanketi, et al. OpenVLA: An open-
+source vision-language-action model. In Conference on Robot
+Learning, 2024.
+[30] Lingdong Kong, Youquan Liu, Xin Li, Runnan Chen, Wenwei
+Zhang, Jiawei Ren, Liang Pan, Kai Chen, and Ziwei Liu.
+Robo3D: Towards robust and reliable 3D perception against
+corruptions. In Proceedings of the IEEE/CVF International
+Conference on Computer Vision, 2023.
+[31] Yingyan Li, Shuyao Shang, Weisong Liu, Bing Zhan,
+Haochen Wang, Yuqi Wang, Yuntao Chen, Xiaoman Wang,
+Yasong An, Chufeng Tang, et al. DriveVLA-W0: World
+models amplify data scaling law in autonomous driving. In
+International Conference on Learning Representations, 2026.
+[32] Yongkang Li, Kaixin Xiong, Xiangyu Guo, Fang Li, Sixu
+Yan, Gangwei Xu, Lijun Zhou, Long Chen, Haiyang Sun,
+Bing Wang, et al. ReCogDrive: A reinforced cognitive frame-
+work for end-to-end autonomous driving. In International
+Conference on Learning Representations, 2026.
+[33] Yongkang Li, Lijun Zhou, Sixu Yan, Bencheng Liao, Tianyi
+Yan, Kaixin Xiong, Long Chen, Hongwei Xie, Bing Wang,
+Guang Chen, et al. UniDriveVLA: Unifying understand-
+ing, perception, and action planning for autonomous driving.
+arXiv preprint arXiv:2604.02190, 2026.
+[34] Zhenxin Li, Kailin Li, Shihao Wang, Shiyi Lan, Zhiding Yu,
+Yishen Ji, Zhiqi Li, Ziyue Zhu, Jan Kautz, Zuxuan Wu, et al.
+Hydra-MDP: End-to-end multimodal planning with multi-
+target hydra-distillation. arXiv preprint arXiv:2406.06978,
+2024.
+[35] Zhiqi Li, Zhiding Yu, Shiyi Lan, Jiahan Li, Jan Kautz, Tong
+Lu, and Jose M. Alvarez. Is ego status all you need for open-
+loop end-to-end autonomous driving?
+In Proceedings of
+the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition, 2024.
+[36] Zhenxin Li, Wenhao Yao, Zi Wang, Xinglong Sun, Joshua
+Chen, Nadine Chang, Maying Shen, Zuxuan Wu, Shiyi
+Lan, and Jose M. Alvarez.
+Generalized trajectory scor-
+ing for end-to-end multimodal planning.
+arXiv preprint
+arXiv:2506.06664, 2025.
+[37] Bencheng Liao, Shaoyu Chen, Haoran Yin, Bo Jiang, Cheng
+Wang, Sixu Yan, Xinbang Zhang, Xiangyu Li, Ying Zhang,
+Qian Zhang, et al.
+DiffusionDrive: Truncated diffusion
+model for end-to-end autonomous driving. In Proceedings of
+the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition, 2025.
+[38] Dacheng Liao, Mengshi Qi, Peng Shu, Zhining Zhang, Yuxin
+Lin, Liang Liu, and Huadong Ma. RoboDriveVLM: A novel
+benchmark and baseline towards robust vision-language mod-
+els for autonomous driving. arXiv preprint arXiv:2512.01300,
+2025.
+[39] Yaron Lipman, Ricky T. Q. Chen, Heli Ben-Hamu, Maxi-
+milian Nickel, and Matt Le. Flow matching for generative
+modeling. In International Conference on Learning Repre-
+sentations, 2023.
+[40] Ilya Loshchilov and Frank Hutter. Decoupled weight de-
+cay regularization. In International Conference on Learning
+Representations, 2019.
+[41] Jinghui Lu, Jiayi Guan, Zhijian Huang, Jinlong Li, Guang Li,
+Lingdong Kong, Yingyan Li, Han Wang, Zheng Liu, Yuechen
+Luo, et al. OneVL: One-step latent reasoning and planning
+with vision-language explanation. In Advances in Neural
+Information Processing Systems, 2026. arXiv:2604.18486.
+[42] Yuechen Luo, Fang Li, Shaoqing Xu, Zhiyi Lai, Lei Yang,
+Qimao Chen, Ziang Luo, Zixun Xie, Shengyin Jiang, Ji-
+axin Liu, et al. AdaThinkDrive: Adaptive thinking via rein-
+forcement learning for autonomous driving. arXiv preprint
+arXiv:2509.13769, 2025.
+[43] Yuechen Luo, Fang Li, Shaoqing Xu, Yang Ji, Zehan Zhang,
+Bing Wang, Yuannan Shen, Jianwei Cui, Long Chen, Guang
+Chen, et al. LaST-VLA: Thinking in latent spatio-temporal
+space for vision-language-action in autonomous driving. In
+Advances in Neural Information Processing Systems, 2026.
+[44] Claudio Michaelis, Benjamin Mitzkus, Robert Geirhos, Evge-
+nia Rusak, Oliver Bringmann, Alexander S. Ecker, Matthias
+Bethge, and Wieland Brendel. Benchmarking robustness in
+object detection: Autonomous driving when winter is coming.
+arXiv preprint arXiv:1907.07484, 2019.
+[45] Kevin Musgrave, Serge Belongie, and Ser-Nam Lim. A met-
+ric learning reality check. In Proceedings of the European
+Conference on Computer Vision, 2020.
+[46] Haohua Que and Handong Yao. When does corruption break
+the plan? A degradation-tolerance benchmark for camera-
+only end-to-end driving. In Proceedings of the IEEE/CVF
+Winter Conference on Applications of Computer Vision, 2027.
+[47] Ishaan Rawal, Shubh Gupta, Yihan Hu, and Wei Zhan. NoRD:
+A data-efficient vision-language-action model that drives with-
+out reasoning. In Proceedings of the IEEE/CVF Conference
+on Computer Vision and Pattern Recognition, 2026.
+10
+
+
+[48] Allen Z. Ren, Justin Lidard, Lars L. Ankile, Anthony Sime-
+onov, Pulkit Agrawal, Anirudha Majumdar, Benjamin Burch-
+fiel, Hongkai Dai, and Max Simchowitz. Diffusion policy
+policy optimization. In International Conference on Learning
+Representations, 2025.
+[49] Katrin Renz, Long Chen, Elahe Arani, and Oleg Sinavski.
+SimLingo: Vision-only closed-loop autonomous driving with
+language-action alignment. In Proceedings of the IEEE/CVF
+Conference on Computer Vision and Pattern Recognition,
+2025.
+[50] Hao Shao, Yuxuan Hu, Letian Wang, Guanglu Song, Steven L.
+Waslander, Yu Liu, and Hongsheng Li. LMDrive: Closed-
+loop end-to-end driving with large language models. In Pro-
+ceedings of the IEEE/CVF Conference on Computer Vision
+and Pattern Recognition, 2024.
+[51] Zhihong Shao, Peiyi Wang, Qihao Zhu, Runxin Xu, Junxiao
+Song, Xiao Bi, Haowei Zhang, Mingchuan Zhang, Y. K. Li,
+Y. Wu, et al. DeepSeekMath: Pushing the limits of mathe-
+matical reasoning in open language models. arXiv preprint
+arXiv:2402.03300, 2024.
+[52] Zihao Sheng, Xin Ye, Jingru Luo, Sikai Chen, and Liu Ren.
+ExploreVLA: Dense world modeling and exploration for end-
+to-end autonomous driving. arXiv preprint arXiv:2604.02714,
+2026.
+[53] Chen Shi, Jinrui Xu, Shaoshuai Shi, Kehua Sheng, Bo Zhang,
+and Li Jiang. DriveWAM: Video generative priors enable
+scalable world-action modeling for autonomous driving. In
+Advances in Neural Information Processing Systems, 2026.
+[54] Chonghao Sima, Katrin Renz, Kashyap Chitta, Li Chen,
+Hanxue Zhang, Chengen Xie, Jens Beißwenger, Ping Luo,
+Andreas Geiger, and Hongyang Li. DriveLM: Driving with
+graph visual question answering. In Proceedings of the Euro-
+pean Conference on Computer Vision, 2024.
+[55] Xiaoyu Tian, Junru Gu, Bailin Li, Yicheng Liu, Yang Wang,
+Zhiyong Zhao, Kun Zhan, Peng Jia, Xianpeng Lang, and
+Hang Zhao. DriveVLM: The convergence of autonomous
+driving and large vision-language models. In Conference on
+Robot Learning, 2024.
+[56] Yuxin Wu, Alexander Kirillov, Francisco Massa, Wan-Yen
+Lo, and Ross Girshick. Detectron2. https://github.
+com/facebookresearch/detectron2, 2019.
+[57] Shaoyuan Xie, Lingdong Kong, Yuhao Dong, Chonghao
+Sima, Wenwei Zhang, Qi Alfred Chen, Ziwei Liu, and Liang
+Pan. Are VLMs ready for autonomous driving? An empirical
+study from the reliability, data and metric perspectives. In
+Proceedings of the IEEE/CVF International Conference on
+Computer Vision, 2025.
+[58] Shaoyuan Xie, Lingdong Kong, Wenwei Zhang, Jiawei Ren,
+Liang Pan, Kai Chen, and Ziwei Liu. Benchmarking and im-
+proving bird’s eye view perception robustness in autonomous
+driving. IEEE Transactions on Pattern Analysis and Machine
+Intelligence, 2025.
+[59] Yifang Xu, Jiahao Cui, Zhihao Zhu, Hanlin Shang, Shan
+Luan, Mingwang Xu, Feipeng Cai, Neng Zhang, Yaoyi Li,
+Jia Cai, et al. WAM-Flow: Parallel coarse-to-fine motion
+planning via discrete flow matching for autonomous driving.
+In Proceedings of the IEEE/CVF Conference on Computer
+Vision and Pattern Recognition, 2026.
+[60] Yuguang Yang, Canyu Chen, Zhewen Tan, Yizhi Wang,
+Zichao Feng, Chunyang Liu, Kehua Sheng, Juan Zhang, Lin-
+lin Yang, Baochang Zhang, et al. Teaching vision-language-
+action models what to see and where to look. In Proceedings
+of the European Conference on Computer Vision, 2026.
+[61] Zhenjie Yang, Yilin Chai, Xiaosong Jia, Qifeng Li, Yuqian
+Shao, Xuekai Zhu, Haisheng Su, and Junchi Yan. DriveMoE:
+Mixture-of-experts for vision-language-action model in end-
+to-end autonomous driving. In Proceedings of the IEEE/CVF
+Conference on Computer Vision and Pattern Recognition,
+2026.
+[62] Wenhao Yao, Zhenxin Li, Shiyi Lan, Zi Wang, Xinglong Sun,
+Jose M. Alvarez, and Zuxuan Wu. DriveSuprim: Towards
+precise trajectory selection for end-to-end planning. In Pro-
+ceedings of the AAAI Conference on Artificial Intelligence,
+2026.
+[63] Jiang-Tian Zhai, Ze Feng, Jinhao Du, Yongqiang Mao, Jiang-
+Jiang Liu, Zichang Tan, Yifu Zhang, Xiaoqing Ye, and Jing-
+dong Wang. Rethinking the open-loop evaluation of end-
+to-end autonomous driving in nuScenes.
+arXiv preprint
+arXiv:2305.10430, 2023.
+[64] Zhiyuan Zhang, Zhenghao Jin, Yanlun Peng, Xianda Guo,
+Haoran Liu, Shaofeng Zhang, Xingjun Ma, Zuxuan Wu,
+Junchi Yan, Xiaosong Jia, et al. Bench2Drive-Robust: Bench-
+marking closed-loop autonomous driving under deployment
+perturbations. arXiv preprint arXiv:2605.18059, 2026.
+[65] Xingcheng Zhou, Xuyuan Han, Feng Yang, Yunpu Ma, Volker
+Tresp, and Alois Knoll. OpenDriveVLA: Towards end-to-
+end autonomous driving with large vision language action
+model. In Proceedings of the AAAI Conference on Artificial
+Intelligence, 2026.
+[66] Xin Zhou, Zongchuang Zhao, Zhibo Yang, Mingsheng Li,
+Humen Zhong, Shuai Bai, Du Chu, Ruizhe Chen, Zhaohai
+Li, Jun Tang, et al. Qwen-Drive-1.0: An initial step towards
+a vision-language foundation model for autonomous driving.
+arXiv preprint arXiv:2609.00111, 2026.
+[67] Zewei Zhou, Tianhui Cai, Seth Z. Zhao, Yun Zhang, Zhiyu
+Huang, Bolei Zhou, and Jiaqi Ma.
+AutoVLA: A vision-
+language-action model for end-to-end autonomous driving
+with adaptive reasoning and reinforcement fine-tuning. In
+Advances in Neural Information Processing Systems, 2025.
+11
+
+
+Supplementary Material
+This supplement extends each part of the main paper and keeps its order. It provides the implementation details and the
+integrated model zoo of GWMDriveVLA, the full benchmark and evaluation results behind Sec. 4.2, the detailed controlled
+study of Sec. 4.3, and the complete evaluation, development and attribution of DriveBase+ from Sec. 5, as Tab. 5 lists.
+Tab. 5. Organization of the supplementary material.
+Part
+Main text
+Sections
+I. Implementation and framework
+Secs. 3 and 4.3
+A Implementation details; B Driving VLA timeline; C Model zoo and efficiency
+II. Benchmark and evaluation
+Secs. 4.1 and 4.2
+D Weather and lighting; E Reproduction; F Published results;
+G Evaluation inflation; H Validity of the corruption suite
+III. Controlled study
+Sec. 4.3
+I RL results; J NAVSIM v2; K Visual reliance; L Robustness-aware GRPO
+IV. DriveBase+
+Sec. 5
+M Final evaluation; N Development; O Attribution; P Seeds;
+Q Severity sweep; R Qualitative results; S Transfer
+V. Action-head analyses
+Sec. 4.3.2
+T Sensitivity of the comparison; U Full-precision values of Tab. 3
+Part I. Implementation and Framework
+A. Implementation Details
+This section gives the settings behind every experiment of the main paper.
+Seed Indices.
+All corruptions except the noise are deterministic, and the noise is seeded per token, camera and frame. We
+index the IL seeds as 1, 2 and 3 and the GRPO seeds as 1 and 2. For the 2B study, these indices correspond to random seeds
+17, 23 and 29 for IL and 2027 for GRPO. The 8B adaptation uses IL seeds 1 and 2, the second GRPO seed is 2028, and the
+evaluation seed is 8101. The bootstrap resampling uses seed 20271003 for the main analyses and seed 1 for the comparisons
+across scales and of the mean PDMS under corruption.
+Statistics.
+Unless a table states otherwise, intervals are paired 95% percentile intervals from 5,000 log-level bootstrap
+resamples over the 136 navtest logs with seed 20271003, and results of several seeds are averaged per token before pairing.
+Invalid outputs count as zero PDMS for every method. The intervals are not adjusted for multiple comparisons and describe
+scene sampling for fixed trained models; Appendix P discusses the variation across training seeds.
+Data Augmentation.
+Tab. 6 lists the IL-stage augmentation results of Sec. 4.3.1.
+Tab. 6. Data augmentation at the IL stage. Blur: blur4; Dim: dim050. ∗: significant clean-score change from Both for IL seed 1.
+Mean drop↓
+Training seeds
+Variant
+Blur
+Dim
+Clean↑
+Seen
+Unseen
+2 IL seeds
+Aug-IL
+✓
+✓
+86.82
+0.38
+0.80
+Base-IL
+×
+×
+86.70
+2.20
+–
+IL seed 1
+(all retrained)
+Both
+✓
+✓
+87.09
+0.38
+1.14
+Blur only
+✓
+×
+86.68−0.41∗
+0.38
+1.04
+Dim only
+×
+✓
+86.83
+1.36
+1.36
+GRPO Objective.
+For a scene s with clean features c0, GRPO samples a group of G = 8 denoising chains τ1:G, scores
+each with the PDMS-based reward ri, and maximizes P
+i ˆAi ˜ℓθ(τi | c), where ˆAi = (ri −µ)/σ with µ and σ the mean and
+standard deviation of the group rewards, and ˜ℓθ is the discounted sum over denoising steps of per-coordinate log-likelihoods
+clipped to [−5, 2]. A behavior-cloning term λBCLBC with λBC = 0.1 is added as in ReCogDrive. It maximizes, on clean
+features, the clipped log-likelihood of the actor on denoising chains sampled from a frozen reference policy. For all runs on the
+12
+
+
+2B VLM, including DriveBase and the robustness-aware variants, this reference is the released ReCogDrive-2B IL planner,
+which reads its own front-camera features. The 8B family uses the released 8B IL as its BC reference; the actor is initialized
+from the checkpoint specified by each recipe. The actor and the reference are loaded independently, so initializing the actor
+from Aug-IL or Base-IL does not change the reference.
+The decision rules below define the degradation with the opposite sign, PDMSk−PDMSclean, so a positive ∆¯D corresponds
+to a reduction of the mean drop in the main text. Our controlled experiments start from Base-IL, the ReCogDrive-2B planner
+retrained by imitation inside our framework on cached VLM features with three IL seeds, and from Aug-IL, the same planner
+trained on corrupted inputs, as detailed in Sec. 4.3.1. On top of either, we run standard GRPO and three robustness-aware
+variants, as detailed in Sec. 4.3.3. From Aug-IL, standard GRPO and RA-GRPO are denoted Aug-IL + GRPO and Aug-IL +
+RA-GRPO; Aug-IL + GRPO is the DriveBase recipe. We compare with the released IL and RL weights of ReCogDrive-2B
+and the released weights of WAM-Flow and AutoVLA on NAVSIM, and with the remaining methods of Tab. 1 on their native
+benchmarks. The controlled GRPO runs start from an IL checkpoint and use 14,530 updates with GRPO seed 1, a group size
+G = 8, a discount γ = 0.6 and five denoising steps. We use AdamW [40] with a learning rate of 10−4, betas of 0.9 and 0.95, a
+weight decay of 10−4 and a cosine schedule, and a global batch of 64, formed by a micro-batch of 8 on four GPUs with two
+accumulation steps. Following the official ReCogDrive code, log-likelihoods are clipped per coordinate to [−5, 2], gradients
+are clipped to norm 1.0, and the behavior-cloning coefficient is 0.1, whereas the original paper reports 0.01 and 0.001. The
+training reward weights progress by 10, while the evaluation score uses 5. IL planners are trained for 128 epochs with a global
+batch of 128 in FP32 on frozen VLM features. Aug-IL assigns the three conditions in turn every epoch, at the evaluation
+strengths. A GRPO run takes 90 to 198 GPU-hours on four NVIDIA H20 GPUs, and a Base-IL run 25 to 28 GPU-hours.
+Every model is evaluated at its final checkpoint with a single sampled trajectory. Methods whose papers use another NAVSIM
+version are re-scored with v1.1. Unless marked otherwise, our results average two IL seeds that share one GRPO seed.
+Decision Rules.
+Three decisions use fixed margins. RL criterion: a robustness-aware RL variant works if, relative to
+standard GRPO from the same initialization, the lower 95% bounds of ∆¯DS and ∆¯DT are both above 0 and the lower bound of
+the clean difference is above −0.5 PDMS. Overall criterion: a model is better overall than the reproduced NAVSIM methods
+if its clean PDMS is at least 90.53, the score of ReCogDrive-2B trained in our framework minus a margin of 0.5 PDMS, if it
+degrades less than the least-degraded reproduced method under blur4, −2.13 for WAM-Flow, and under dim050, −0.53
+for ReCogDrive-2B RL, and if it degrades less than every reproduced method on at least two of the three unseen corruptions.
+Final recipe: if Aug-IL + RA-GRPO satisfies the RL criterion against Aug-IL + GRPO, it becomes our recipe; otherwise
+Aug-IL + GRPO does, provided that it satisfies the overall criterion.
+B. Driving VLA Timeline
+GWMDriveVLA covers the main planner paradigms of recent driving VLAs, which the timeline below places in order.
+2025.01
+2025.07
+2026.01
+2026.07
+IL only
+IL + RL
+OpenDriveVLA
+DriveMoE
+UniDriveVLA
+OneVL
+ReCogDrive
+AutoVLA
+AdaThinkDrive
+WAM-Flow
+MindDrive
+NoRD
+LaST-VLA
+ExploreVLA
+DriveTeach-VLA
+Qwen-Drive
+Fig. 6. Timeline of driving VLAs. Top: imitation only. Bottom: with RL fine-tuning. Bold: integrated in GWMDriveVLA.
+C. Model Zoo and Efficiency
+Every integrated method runs with its native network, and DriveBase+ adds only 12.45 M LoRA parameters while running
+faster than ReCogDrive-8B, in 583 ms against 598 ms per frame.
+Tab. 7 lists the size, memory and latency of the integrated methods, all measured on one H20 GPU with a batch size of one,
+20 warm-up and 200 measured samples. Each method runs its native pipeline, so the end-to-end times also differ in input
+loading and preprocessing, and only the planner times of methods with a separable planner are directly comparable. DriveBase
+shares the architecture of ReCogDrive-2B but runs through a dedicated inference backend, so we do not report its end-to-end
+time. DriveBase+ is timed through its released end-to-end entry, which runs the 8B VLM with the 12.45M unmerged LoRA
+parameters (∗) and three denoising steps. It reproduces the evaluated trajectories exactly on 32 clean navtest tokens per IL seed.
+End to end, it takes 583 ms and 17.6 GB, on par with ReCogDrive-8B. WAM-Flow runs on unmodified official code, and the
+13
+
+
+other methods on official code with documented changes. For DriveMoE and MindDrive, part of the parameters cannot be
+assigned to the VLM or the planner, and the planner of UniDriveVLA contains VLM submodules.
+Tab. 7. Model zoo on one H20 GPU. Memory: peak PyTorch allocation. Planner: the native planning call, which includes token generation
+for autoregressive models. –: not separable or not reported.
+Method
+Bench.
+VLM (B) Planner (M) Mem. (GB) Planner (ms) Total (ms)
+ReCogDrive-2B
+NAVSIM
+2.1
+34
+5.5
+85
+598
+DriveBase
+NAVSIM
+2.1
+34
+5.5
+79
+–
+ReCogDrive-8B
+NAVSIM
+7.9
+35
+17.5
+82
+598
+DriveBase+
+NAVSIM
+7.9∗
+35
+17.6
+–
+583
+AutoVLA
+NAVSIM
+3.8
+–
+8.1
+1224
+1499
+WAM-Flow
+NAVSIM
+–
+–
+12.1
+626
+642
+Qwen-Drive
+NAVSIM
+4.5
+1040
+12.6
+260
+2056
+NoRD
+NAVSIM
+4.1
+–
+–
+1130
+1159
+OneVL
+NAVSIM
+4.4
+–
+9.6
+–
+4067
+OpenDriveVLA-0.5B
+nuScenes
+0.6
+–
+2.7
+–
+2036
+UniDriveVLA
+nuScenes, B2D
+–
+3007
+7.6
+937
+1163
+DriveMoE
+B2D
+2.4
+667
+16.0
+393
+510
+MindDrive
+B2D
+–
+15
+5.0
+19
+519
+Part II. Benchmark and Evaluation
+D. Weather and Lighting Corruptions
+Four weather and lighting corruptions, never used for augmentation, extend the evaluation of Sec. 4.2. DriveBase+ keeps
+the best clean score and the best score under overexposure, and its mean drop of 2.36 PDMS is lower than the 2.53 of
+ReCogDrive-8B RL.
+Tab. 8 reports the four extended corruptions, which are excluded from our training augmentation, on the same 12,146 navtest
+tokens. Rankings differ from those of the main protocol: AutoVLA loses 19.02 PDMS on average, mostly under fog and snow,
+and Qwen-Drive RL degrades least. Relative to the IL models, RL changes the mean drop by −0.50 for ReCogDrive-8B,
+−0.39 for Qwen-Drive and +1.43 for NoRD, all with 95% intervals excluding zero, and DriveBase degrades 0.54 PDMS
+more than Aug-IL, again a significant erosion. For the released ReCogDrive-2B, the change of +0.10 is not significant.
+E. Detailed Reproduction Results
+Every stage trained in GWMDriveVLA matches or comes close to its reported result.
+Tab. 9 lists the sub-metrics behind Tab. 1. For AutoVLA, whose supervised checkpoint is not released, we train the
+supervised stage in our framework, which reaches 77.95 PDMS with mixed chain-of-thought supervision on the 11,929 navtest
+tokens with prepared inputs, and evaluate the released RL weights; all other evaluations cover the full 12,146 tokens. For
+MindDrive, we run one of its two PPO rounds. Tab. 2 uses paired re-runs of the released models, which agree with the runs in
+Tab. 1 within 0.09 PDMS.
+F. Comparison with Published Results
+DriveBase+ reaches the level of the strongest published single-sample results on NAVSIM.
+Tab. 10 lists published single-sample results of driving VLAs on NAVSIM navtest, with values taken from the original
+papers. Planners that score a set of trajectory candidates with dedicated modules, such as Hydra-MDP [34], GTRS [36] and
+DriveSuprim [62], form a different family and report higher scores, up to 93.50 PDMS for DriveSuprim. We do not list them,
+because they select among many candidates rather than output a single VLA trajectory.
+G. Evaluation Inflation across Methods
+For the diffusion and flow-matching planners, selecting the best of six samples with ground truth raises PDMS by 0.90 to 1.34,
+far above noise floors of 0.12 to 0.18, which is why all comparisons in the main paper use one sample.
+14
+
+
+Tab. 8. Weather and lighting corruptions on NAVSIM navtest: PDMS per corruption, their mean, and the mean drop from the clean score.
+‡GRPO in GWMDriveVLA from the released IL weights. Bold: best; underline: second.
+Model
+Clean↑
+Fog
+Rain Snow Overexp. Mean↑Drop↓
+ReCogDrive-2B (RL)
+90.71
+88.21 88.63 84.94
+90.12
+87.97
+2.73
+ReCogDrive-2B (IL)
+86.36
+84.20 84.01 80.82
+85.88
+83.73
+2.63
+ReCogDrive-8B (RL)‡
+90.91
+88.70 89.06 85.09
+90.64
+88.37
+2.53
+WAM-Flow
+90.35
+82.57 84.83 78.28
+88.60
+83.57
+6.78
+AutoVLA
+89.48
+59.22 79.75 56.87
+86.00
+70.46
+19.02
+Qwen-Drive (SFT)
+87.95
+85.37 87.45 85.65
+87.81
+86.57
+1.38
+Qwen-Drive (RL)
+90.50
+89.01 90.00 88.72
+90.29
+89.51
+1.00
+NoRD (IL)
+76.57
+71.94 76.84 73.21
+76.01
+74.50
+2.07
+NoRD (RL)
+85.80
+79.87 84.66 79.99
+84.70
+82.31
+3.50
+OneVL
+88.93
+86.19 87.58 86.13
+88.43
+87.08
+1.84
+Base-IL + GRPO
+91.02
+88.39 88.87 85.72
+90.67
+88.41
+2.61
+RA-GRPO
+90.51
+89.23 88.86 86.49
+90.13
+88.68
+1.83
+Aug-IL
+86.82
+85.44 85.11 82.76
+86.49
+84.95
+1.87
+DriveBase
+91.05
+89.06 88.89 86.02
+90.60
+88.64
+2.41
+Aug-IL + RA-GRPO
+90.89
+89.50 89.03 86.76
+90.45
+88.93
+1.95
+DriveBase-8B
+91.24
+89.08 89.19 86.17
+90.93
+88.85
+2.39
+DriveBase+
+91.27
+89.33 89.21 86.02
+91.06
+88.91
+2.36
+Tab. 9. Reproduction results. DS/SR: driving score/success rate; Eff./Comf.: efficiency/comfortness; Abil.: mean multi-ability success.
+(a) NAVSIM
+Method
+Source
+NC
+DAC
+TTC
+EP
+C
+PDMS
+ReCogDrive-2B
+Paper
+97.90
+97.30
+94.90
+87.30
+100.00
+90.80
+Released
+98.19
+97.77
+95.30
+86.03
+100.00
+90.71
+Framework
+98.20
+98.16
+95.17
+86.47
+100.00
+91.03
+ReCogDrive-8B
+Release report
+–
+–
+–
+–
+–
+90.40
+Framework
+98.11
+98.09
+95.35
+86.13
+100.00
+90.91
+WAM-Flow
+Paper
+99.20
+98.30
+97.00
+82.30
+99.70
+90.30
+Released
+99.45
+98.45
+97.14
+82.26
+99.57
+90.37
+AutoVLA
+Paper∗
+98.41
+95.64
+98.04
+81.87
+99.94
+89.11
+Released
+99.40
+95.97
+97.62
+82.73
+99.89
+89.57
+SFT, no CoT†
+95.85
+85.79
+90.19
+70.57
+100.00
+75.75
+SFT, mixed CoT†
+96.22
+87.76
+90.44
+73.21
+99.98
+77.95
+∗Single sample after RL fine-tuning; the paper also reports a best-of-N result. †Framework-trained; 11,929 tokens.
+(b) nuScenes
+L2 (m) ↓
+Col.
+Method
+Source
+1s
+2s
+3s
+Avg
+Avg
+OpenDriveVLA-0.50B
+Paper
+0.15 0.32 0.57 0.35
+0.09
+Released
+0.15 0.32 0.57 0.35 0.12‡
+Fine-tuned
+0.15 0.31 0.55 0.34 0.12‡
+UniDriveVLA
+Paper§
+0.28 0.51 0.82 0.54
+0.17
+Framework 0.27 0.51 0.82 0.53 0.13‡
+‡Collisions with vehicles and pedestrians for OpenDriveVLA and with
+vehicles only for UniDriveVLA; the papers do not specify the classes.
+§Base model, without ego status.
+(c) Bench2Drive
+Method
+Source
+DS
+SR
+Eff.
+Comf. Abil.
+DriveMoE
+Paper
+74.22 48.64 175.96 15.31 47.91
+Released
+72.44 45.00 181.66 18.75 46.34
+Framework
+73.84 49.09 180.57 14.72 51.07
+UniDriveVLA Paper
+78.37 51.82 198.86 11.78 51.53
+Released
+76.99 49.55 195.92 12.63
+–
+MindDrive
+Paper RL
+78.04 55.09
+–
+–
+56.94
+Paper IL
+75.85
+–
+–
+–
+–
+Framework IL 74.97 49.55
+–
+–
+51.20
+15
+
+
+Tab. 10. Published single-sample NAVSIM navtest results. Rows above the rule are reported scores from the cited papers.
+Method
+PDMS↑
+AutoVLA [67]
+89.10
+WAM-Flow [59]
+90.30
+AdaThinkDrive [42]
+90.30
+DriveTeach-VLA [60]
+90.40
+ReCogDrive [32]
+90.80
+LaST-VLA-2B [43]
+91.10
+LaST-VLA-8B [43]
+91.30
+DriveBase
+91.05
+DriveBase+
+91.27
+We evaluate five released or trained models with six evaluation seeds each on all navtest tokens and keep their default
+decoding. The noise floor is the largest difference in mean PDMS among the six seeds, and the inflation is the gain from
+choosing, for every token, the best of the six trajectories with the ground-truth score. Both use 5,000 log-level bootstrap
+resamples, and the maximum in the noise floor is recomputed in every resample. As listed in Tab. 11, the inflation is 6.6 to
+10.1 times the noise floor for all models except AutoVLA. Its default low-temperature decoding barely varies across seeds, and
+its inflation is 2.3 times its noise floor. Selecting the best of ten intermediate checkpoints adds only 0.15 PDMS, close to the
+noise floor of 0.13.
+Tab. 11. Noise floor and ground-truth selection on NAVSIM navtest, with 95% intervals.
+Model
+Noise floor Best of six with ground truth
+ReCogDrive-2B (RL)
+0.18
+[0.11, 0.33]
+1.20
+[1.07, 1.34]
+WAM-Flow
+0.12
+[0.08, 0.27]
+0.90
+[0.74, 1.09]
+AutoVLA
+0.06
+[0.04, 0.14]
+0.15
+[0.11, 0.19]
+DriveWAM, non-VLA
+0.11
+[0.07, 0.26]
+1.00
+[0.86, 1.14]
+DriveBase
+0.13
+[0.08, 0.30]
+1.34
+[1.16, 1.54]
+Discontinuities of PDMS.
+PDMS multiplies the no-collision and drivable-area terms, so a small change of a plan can move
+its score from high to zero. Over the 12,146 navtest scenes, the six samples of DriveBase+ with IL seed 1 differ by at least 50
+PDMS in 153 scenes, 1.26% of navtest. In 143 of them, the best and the worst plan stay within 1 m of each other at all eight
+points, and the median of this distance over the 153 scenes is 0.43 m. The 143 scenes provide 0.48 of the 1.16 PDMS that
+best-of-six selection adds for this IL seed, or 42%. Of the 72,876 samples, 2,400 score zero: 1,241 through a collision and
+1,189 by leaving the drivable area, 30 of them through both. Fig. 7 shows one of the 143 scenes.
+H. Validity of the Corruption Suite
+Corruptions reorder the methods, so the suite measures robustness that clean scores do not reveal.
+Corruptions Reorder Methods.
+We rank the 11 models in the main comparison that have results under all ten conditions by
+their PDMS and compare each corrupted ranking with the clean one. As listed in Tab. 12, the Kendall τb [28] ranges from 0.85
+under noise and overexposure to 0.38 under snow, where 17 of the 55 model pairs change order. AutoVLA falls from sixth to
+last under fog and snow, while OneVL rises from seventh to second under snow. DriveBase, the clean leader in this cohort,
+also leads the mean over the nine corruptions in 77% of the bootstrap replicates. A clean score does not determine the ranking
+under corruption, least of all under weather.
+16
+
+
+Sampling seed 8101
+86.98
+Sampling seed 8102
+87.20
+Sampling seed 8103
+0.00 off-road
+Sampling seed 8104
+0.00 off-road
+Sampling seed 8105
+0.00 off-road
+Sampling seed 8106
+0.00 off-road
+Ground truth
+Fig. 7. Six samples of DriveBase+ on one navtest scene. The best and the worst plan differ by at most 0.46 m; two samples score 86.98
+and 87.20, and the other four score zero because their plans leave the drivable area. Selecting the best sample with the ground truth turns
+such scenes from failures into successes.
+Tab. 12. Ranking stability. Kendall τb between the clean ranking of 11 models and their ranking under each corruption, and the number of
+the 55 model pairs whose order flips.
+Condition
+τb
+Flips
+blur4
+0.78
+6
+dim050
+0.82
+5
+Motion blur
+0.82
+5
+JPEG
+0.71
+8
+noise25
+0.85
+4
+Fog
+0.64
+10
+Rain
+0.60
+11
+Snow
+0.38
+17
+Overexposure
+0.85
+4
+Mean of the nine
+0.78
+6
+Part III. Controlled Study
+I. Detailed RL Results
+These results detail the RL analysis of Sec. 4.3.3 and support its conclusion that robustness is best built before RL.
+Tabs. 13 and 14 list the exact values behind Figs. 3 and 8.
+Stability across RL Seeds.
+For IL seed 1, a second GRPO seed changes Aug-IL + GRPO’s clean score and both mean drops
+by under 0.1 PDMS, none significantly. This is an order of magnitude below the RL and augmentation effects above.
+Tab. 13. Where the RL gain comes from. Additive accounting into PDMS sub-scores. Rel.: released. ∗: 95% interval excludes 0.
+IL →RL
+∆PDMS
+NC
+DAC
+TTC
+EP
+Gate
+Rel. IL →our GRPO
++4.84∗+0.04 +2.70∗+0.33∗+1.77∗57%
+Rel. IL →rel. RL
++4.58∗−0.00 +2.47∗+0.46∗+1.65∗54%
+Base-IL →Base-IL + GRPO +4.14∗−0.04 +2.20∗+0.26∗+1.72∗52%
+17
+
+
+No collision
+Drivable area
+Time to collision
+Ego progress
+0
+1
+2
+3
+Contribution (PDMS)
+2.70
+0.33
+1.77
+2.47
+0.46
+1.65
+2.20
+0.26
+1.72
+Released IL → our GRPO, +4.84
+Released IL → released RL, +4.58
+Base-IL → Base-IL + GRPO, +4.14
+Fig. 8. Where the RL gain comes from. Additive decomposition of clean PDMS gains; totals are shown at the right. NC: no collision;
+DAC: drivable-area compliance; TTC: time to collision; EP: ego progress. Exact values are listed in Tab. 13.
+Tab. 14. Change in the mean drop from IL to RL; a negative change means that RL makes the model more robust. Green and red mark
+significant decreases and increases of the drop, and ∗marks a 95% interval that excludes 0. Rel. stands for released.
+IL →RL
+Seeds ∆Seen drop↓∆Unseen drop↓
+ReCogDrive family, non-augmented IL models
+Rel. 2B IL →rel. RL
+–
+−0.08
++0.05
+Rel. 2B IL →our GRPO
+–
+−0.02
+−0.05
+Rel. 8B IL →our GRPO
+–
+−0.34
+−0.37∗
+Base-IL →Base-IL + GRPO IL 1
++0.14
+−0.18
+Other families, released weights
+Qwen-Drive SFT →RL
+–
+−1.04∗
+−1.21∗
+NoRD IL →RL
+–
++0.60∗
++0.47∗
+Augmented IL model
+Aug-IL →DriveBase
+2 IL
++0.46∗
++0.27
+J. NAVSIM v2 Results
+NAVSIM v2 scores the same predictions with EPDMS and supports the comfort analysis of Sec. 4.3.3.
+We score the clean predictions of the NAVSIM models and controlled variants with the NAVSIM v2 metrics on navtest and
+on the two-stage navhard split, using the official aggregation. Inputs with a navigation command that the frozen processors
+do not accept are excluded for all models, 13 auxiliary inputs on navtest and 14 on navhard. All 12,146 navtest anchors are
+scored, extended comfort uses the 12,104 anchors with a valid previous frame, and 224 of the 225 navhard groups have a
+valid combined score. As shown in Tab. 15, DriveBase matches Base-IL + GRPO in EPDMS on both splits and reaches a
+higher extended comfort on navhard. RL changes the released ReCogDrive-2B by −5.11 EPDMS on navtest, with a 95%
+interval of [−6.13, −4.07], mostly through extended comfort and lane keeping, and by +1.79 on navhard, with an interval of
+[−1.52, 5.55]. For our 8B GRPO, the changes are −6.08, with an interval of [−7.03, −5.10], and −0.86, with [−4.57, 3.08].
+For NoRD, they are +8.21, with [6.92, 9.53], and +9.27, with [5.77, 12.96]. For Qwen-Drive, the change on navtest is −3.79,
+with [−4.29, −3.28]. We do not score Qwen-Drive on navhard, because its synthetic inputs provide a 2 Hz ego history while
+the model reads 10 Hz, and we do not interpolate inputs. OneVL, which has no RL stage, keeps an extended comfort of 85.91
+and reaches 88.85 navtest EPDMS, the highest among the VLA endpoints of the main comparison. The non-VLA DriveWAM
+reference reaches 90.33 EPDMS and 88.33 extended comfort, as Tab. 17 lists. Re-running the diffusion planners with a shared
+initial noise for all tokens, or averaging four sampled trajectories without any ground-truth selection, raises the extended
+comfort of DriveBase by 0.19 [0.11, 0.28] and 0.50 [0.21, 0.81] points at unchanged PDMS, so comfort depends on the learned
+policy rather than on sampling, a natural target for reward design. The main results keep the original inference.
+18
+
+
+Tab. 15. NAVSIM v2 results on clean inputs. EC: extended comfort; LK: lane keeping; both on navtest. Aug-IL, DriveBase, DriveBase+
+and Base-IL + GRPO average two IL seeds. A dash denotes an unreported metric. ‡GRPO in GWMDriveVLA from the released IL weights.
+Model
+EPDMS navtest↑
+EC↑
+LK↑
+EPDMS navhard↑
+ReCogDrive-2B (IL)
+86.39
+86.18
+97.13
+25.55
+ReCogDrive-2B (RL)
+81.28
+27.50
+90.90
+27.34
+ReCogDrive-8B (IL)
+86.74
+85.40
+96.80
+26.11
+ReCogDrive-8B (RL)‡
+80.65
+21.45
+89.46
+25.25
+NoRD (IL)
+76.26
+81.88
+93.27
+18.13
+NoRD (RL)
+84.47
+80.03
+93.23
+27.40
+Qwen-Drive (SFT)
+85.75
+63.69
+97.54
+–
+Qwen-Drive (RL)
+81.96
+19.67
+95.97
+–
+WAM-Flow
+83.55
+32.45
+96.91
+31.85
+AutoVLA
+88.80
+83.22
+98.08
+20.43
+OneVL
+88.85
+85.91
+98.00
+28.44
+Base-IL + GRPO
+81.03
+24.29
+90.28
+26.28
+Aug-IL
+86.81
+86.64
+–
+–
+DriveBase
+81.11
+24.64
+90.20
+26.74
+DriveBase-8B
+81.29
+23.12
+–
+–
+DriveBase+
+81.24
+22.75
+–
+–
+Augmented IL Baseline.
+Tab. 16 adds the NAVSIM v2 scores of Aug-IL, computed from its clean predictions. Before the
+standard GRPO stage that produces DriveBase, Aug-IL reaches 86.81 EPDMS and 86.64 extended comfort over two IL seeds.
+Tab. 16. Aug-IL on NAVSIM v2 navtest. EC: extended comfort. Each row uses 12,146 anchors, with 12,104 valid EC scores. IL seed
+indices 1 and 2 correspond to training seeds 17 and 23.
+Endpoint
+EPDMS
+95% interval
+EC
+95% interval
+Aug-IL, IL seed 1
+86.90
+[85.64, 88.13]
+86.54
+[84.90, 88.20]
+Aug-IL, IL seed 2
+86.73
+[85.48, 87.96]
+86.74
+[85.06, 88.43]
+Aug-IL, two-seed mean
+86.81
+[85.59, 88.03]
+86.64
+[85.01, 88.29]
+K. Additional Visual-Dependence and NAVSIM v2 Results
+Visual reliance supports the RL analysis of Sec. 4.3.3: it rises after RL in every pair, in step with the drop.
+After RL, R increases by 1.4 PDMS for Qwen-Drive, by 2.1 to 8.0 PDMS in the ReCogDrive family and by 17.7 PDMS
+for NoRD. On gray images, the IL model of NoRD loses 18.6 PDMS, against 43.3 to 49.6 for DriveBase and AutoVLA.
+Tab. 17 extends the main comparison with the controlled RL variants, the non-VLA DriveWAM reference and DriveBase+.
+The paired-token aggregation and original log-bootstrap draws are unchanged. Scene-GRPO and Pair-GRPO each use one IL
+seed; RA-GRPO and Aug-IL + RA-GRPO average two.
+L. Robustness-aware GRPO: Components and Pairwise Results
+The robustness-aware variants of Sec. 4.3.3 improve robustness from Base-IL, and their behavior from Aug-IL supports
+learning robustness before RL.
+Robustness-aware GRPO.
+Let ck denote the features of the same scene under corruption k. We compare four arms that
+differ only in how corrupted inputs enter RL, with the same number of rollouts per scene. Standard GRPO uses clean inputs
+only. Scene-GRPO draws one condition per scene, choosing clean, blur4 or dim050 with probabilities 0.5, 0.25 and
+0.25, and uses it for all rollouts of the group. Pair-GRPO uses paired groups: each scene draws k from {blur4, dim050},
+the first G/2 rollouts use c0 and the others use ck, and advantages are standardized over all G rollouts. RA-GRPO adds to
+Pair-GRPO the distillation term Ldistill = −λd ˜ℓθ(x⋆| ck), where x⋆is the highest-reward clean chain of the group. The term
+is used only if this reward is positive and exceeds the mean reward of the corrupted rollouts. We treat x⋆as a constant, set
+λd = λBC = 0.1 and apply the same clipping. Clipping affects only 0.12% of the coordinates of Ldistill.
+19
+
+
+Tab. 17. Additional navtest endpoints. R: clean minus gray PDMS. EC: extended comfort. Intervals are 95% log-bootstrap intervals.
+Endpoint
+R [95% interval]
+EPDMS [95% interval]
+EC [95% interval]
+Scene-GRPO
+42.67
+[40.80, 44.51]
+83.34
+[82.57, 84.15]
+36.56
+[32.78, 40.60]
+Pair-GRPO
+45.63
+[43.66, 47.52]
+83.33
+[82.44, 84.23]
+38.01
+[34.15, 42.20]
+RA-GRPO
+44.22
+[42.35, 46.17]
+79.19
+[78.09, 80.28]
+12.17
+[10.77, 13.65]
+Aug-IL + RA-GRPO
+45.08
+[43.26, 46.85]
+79.85
+[78.77, 80.93]
+15.21
+[13.55, 17.10]
+DriveWAM (non-VLA)
+35.56
+[33.46, 37.75]
+90.33
+[89.49, 91.18]
+88.33
+[86.72, 89.88]
+DriveBase-8B
+38.36
+[36.45, 40.28]
+81.29
+[80.37, 82.19]
+23.12
+[20.46, 25.91]
+DriveBase+
+38.30
+[36.41, 40.24]
+81.24
+[80.31, 82.16]
+22.75
+[20.30, 25.39]
+Robustness-Aware Variants from Base-IL.
+As listed in Tab. 19, RA-GRPO from Base-IL reduces the seen and unseen
+drops by 2.23 and 0.85 PDMS. It also lowers the clean PDMS significantly by 0.51, so it trades clean performance for
+robustness under the RL criterion. From Aug-IL, its main effect is to undo the erosion described above. Over both IL seeds, it
+improves the seen degradation by 0.65 PDMS over Aug-IL + GRPO but leaves the unseen degradation and the clean score
+unchanged. Its robustness is statistically indistinguishable from that of Aug-IL itself. In this augmented-IL comparison,
+RA-GRPO mainly preserves the robustness learned during imitation.
+Tab. 18 separates the arms. Exposing RL to corrupted inputs in Scene-GRPO improves robustness by +1.61 on seen and
++0.94 on unseen corruptions, with a clean change of −0.12 whose interval contains zero. Paired groups in Pair-GRPO are
+indistinguishable from Scene-GRPO. Distillation in RA-GRPO adds the largest seen-corruption robustness, +2.41, at a clean
+change of −0.48. Over both IL seeds, Scene-GRPO meets all three conditions of the RL criterion, with seen +1.11 [0.43, 1.75],
+unseen +0.67 [0.14, 1.16], clean −0.14 [−0.42, 0.13]. RA-GRPO trades part of the clean score for this robustness, as listed
+in Tab. 19. Exposing RL to corrupted inputs improves robustness without a significant clean cost, and distillation adds
+seen-corruption robustness at a clean cost.
+Tab. 18. Ablation of the components of robustness-aware GRPO from Base-IL with IL seed 1, as differences from GRPO. Red.: reduction
+of the mean drop. Green/red: improvement/degradation. ∗: 95% interval excludes 0.
+Arm
+Corrupt.
+Paired
+Distill.
+∆Clean↑
+Seen red.↑
+Unseen red.↑
+RA-GRPO
+✓
+✓
+✓
+−0.48∗
++2.41∗
++0.91∗
+Pair-GRPO
+✓
+✓
+×
+−0.22
++1.67∗
++0.93∗
+Scene-GRPO
+✓
+×
+×
+−0.12
++1.61∗
++0.94∗
+GRPO
+×
+×
+×
+–
+–
+–
+Tab. 19. Robustness-aware vs. standard GRPO, 2 initializations, 2 IL seeds; red.: mean-drop reduction. ∗: 95% interval excludes 0.
+Comparison
+Seen red.↑
+Unseen red.↑
+∆Clean
+Base-IL: Scene-GRPO vs. GRPO
++1.11∗
++0.67∗
+−0.14
+Base-IL: RA-GRPO vs. GRPO
++2.23∗
++0.85∗
+−0.51∗
+Aug-IL: RA-GRPO vs. GRPO
++0.65∗
++0.04
+−0.17
+Aug-IL + RA-GRPO vs. Aug-IL
++0.19
+−0.22
+–
+Part IV. DriveBase+
+M. DriveBase+ Final Evaluation
+Both IL seeds of DriveBase+ exceed ReCogDrive-8B RL on clean inputs, with 91.30 and 91.24 against 90.91, and their mean
+leads every compared method under each primary corruption, as in Tab. 2.
+20
+
+
+We evaluate two IL seeds with three denoising steps and sampling seed 8101 on all 12,146 tokens from 136 logs. Scores
+are averaged across IL seeds per token, with 5,000 log-bootstrap replicates. Extended comfort uses the 12,104 tokens with
+valid previous-frame predictions for both seeds.
+(a) Joint IL with augmentation
+(b) Planner-only GRPO
+Transfer LoRA + planner
+Clean
+Blur4
+Dim050
+VLM
+8B Backbone · Frozen
+LoRA · Trainable
+Diffusion planner
+Trainable
+Imitation
+loss
+Expert
+supervision
+Clean input
+Adapted VLM
+Diffusion planner
+Trainable
+Clean PDMS
+reward
+8B Backbone · Frozen
+Fig. 9. DriveBase+ adapts the representation during IL and optimizes the planner with GRPO. Ego state and navigation command
+condition the planner in both stages.
+Tab. 20. DriveBase+ on NAVSIM navtest. Means and intervals use the paired two-IL-seed aggregation.
+Condition / metric
+IL seed 1
+IL seed 2
+Mean
+95% interval
+Clean
+91.30
+91.24
+91.27
+[90.51, 92.02]
+Blur
+91.03
+90.74
+90.88
+[90.08, 91.71]
+Dim
+91.12
+90.93
+91.03
+[90.23, 91.81]
+Motion blur
+90.90
+90.83
+90.87
+[90.06, 91.69]
+JPEG
+90.46
+90.40
+90.43
+[89.56, 91.32]
+Noise
+90.72
+90.73
+90.72
+[89.92, 91.52]
+Fog
+89.67
+88.99
+89.33
+[88.39, 90.32]
+Rain
+89.32
+89.10
+89.21
+[88.28, 90.19]
+Snow
+86.74
+85.31
+86.02
+[84.84, 87.23]
+Overexposure
+91.08
+91.03
+91.06
+[90.26, 91.86]
+Gray
+51.40
+54.54
+52.97
+[50.67, 55.24]
+Ten-condition mean
+90.23
+89.93
+90.08
+[89.23, 90.94]
+Visual reliance R
+39.90
+36.70
+38.30
+[36.41, 40.24]
+EPDMS
+81.22
+81.26
+81.24
+[80.31, 82.16]
+Extended comfort
+22.47
+23.03
+22.75
+[20.30, 25.39]
+Tab. 21. Paired final comparisons. Difference: DriveBase+ minus the reference endpoint. DriveBase-8B and the equal-update control in
+Appendix O share DriveBase+’s 8B family, both IL seeds and three-step inference; the other references are the endpoints of Tab. 2.
+Reference
+∆Clean
+95% interval
+∆Ten-condition mean
+95% interval
+DriveBase-8B
++0.03
+[-0.09, 0.16]
++0.11
+[0.02, 0.19]
+Equal-update control
++0.04
+[-0.08, 0.15]
++0.10
+[0.02, 0.18]
+DriveBase
++0.22
+[-0.10, 0.53]
++0.48
+[0.18, 0.79]
+ReCogDrive-8B RL
++0.36
+[0.13, 0.60]
++0.67
+[0.44, 0.90]
+WAM-Flow
++0.92
+[0.39, 1.42]
++3.37
+[2.80, 3.96]
+AutoVLA
++1.79
+[0.91, 2.68]
++10.99
+[10.17, 11.81]
+Adaptation Details.
+Fig. 9 shows the two stages. Joint IL uses rank-16 LoRA with scaling 32 and zero dropout in the vision
+and language attention projections, with the planner initialized from the augmented 8B IL checkpoint. The three-epoch stage
+uses 2,181 optimizer updates, global batch 128, AdamW with learning rate 10−4, betas (0.9, 0.95), weight decay 10−4 and
+gradient clipping at norm 1. The VLM and LoRA computations use BF16 and the planner uses FP32. The LoRA modules
+21
+
+
+Clean
+Blur
+Dim
+Motion
+JPEG
+Noise
+Fog
+Rain
+Snow
+Overexp.
+10-cond. mean
+Clean
+Blur
+Dim
+Motion
+JPEG
+Noise
+Fog
+Rain
+Snow
+Overexp.
+10-cond. mean
+DriveBase-8B
+0.0
+0.5
+Equal-update control
+0.0
+0.3
+DriveBase
+0
+1
+ReCogDrive-8B RL
+0
+1
+2
+WAM-Flow
+0
+5
+AutoVLA
+0
+20
+DriveBase+ minus reference (PDMS)
+Fig. 10. Paired gains of DriveBase+ on NAVSIM navtest, relative to references in Tab. 21. Points/bars: estimates/paired 95% log-bootstrap
+intervals; orange: ten-condition mean. Intervals are positive for all conditions against WAM-Flow and AutoVLA, and eight of ten against
+ReCogDrive-8B RL. DriveBase-8B spans the full additional stage; equal-update control compares adaptation at matched updates.
+remain unmerged when extracting the actor features for GRPO and evaluation. The BC reference retains the released 8B IL
+model and its native features.
+Sampling Diagnostic.
+For each token, the inflation from ground-truth selection is the maximum score across evaluation
+seeds 8101–8106 minus their mean. After averaging the two IL seeds, it is 1.16 PDMS with a 95% interval of [1.04, 1.29]. The
+largest absolute mean difference among the 15 pairs of evaluation seeds is 0.08 with an interval of [0.05, 0.20]; the maximum
+is recomputed within every bootstrap replicate. Fig. 11 shows both quantities.
+0.00
+0.25
+0.50
+0.75
+1.00
+1.25
+1.50
+PDMS difference
+Best of six, selected with ground truth
+Largest gap between sampling seeds
+1.16
+0.08
+Fig. 11. Ground-truth selection inflates DriveBase+ scores. Best-of-six minus the per-token six-sample mean, versus the maximum mean
+difference among 15 seed pairs. Error bars: 95% intervals.
+N. Development of DriveBase+
+A selection rule fixed on the held-out development split leads from DriveBase to DriveBase+.
+We first tested five variants of DriveBase on the held-out development split, four of the RL stage and one of the IL
+augmentation. A variant replaces DriveBase only if its clean PDMS is at most 0.13 lower and its mean PDMS over the clean
+input and the nine corruptions is more than 0.13 higher. Corrupted-input RL feeds corrupted inputs to RL as Scene-GRPO
+does, and Stronger BC raises λBC from 0.1 to 0.5. Both combines the two. Self-anchored replaces the frozen BC reference,
+the released IL planner, by Aug-IL itself. Broader aug. adds the photometric operations of AugMix [19], which exclude
+our test corruptions, to the IL augmentation of Aug-IL. All variants start from IL seed 1 of Aug-IL and use GRPO seed 1. A
+control run of DriveBase uses the same GRPO seed as the variants.
+22
+
+
+As Tab. 22 lists, none of these early variants improves robustness and the clean score together on the frozen 2B representation,
+which motivates the later candidates that change the representation itself.
+Room on a Frozen Representation.
+The ten-condition mean equals the clean score minus 0.9 times the mean drop over the
+nine corruptions. With a mean drop of only 1.28 PDMS for DriveBase, even perfect robustness adds at most 1.15 PDMS, so
+a variant must gain robustness without a clean cost, which adapting the representation achieves. Subsequent development
+evaluates an 8B family recipe, LoRA adaptation and a change to the ego-progress reward weight. The 8B recipe changes both
+the representation and the published IL reference used for behavior cloning. Its comparison with the 2B recipe measures a
+change of model family.
+Tab. 22. Candidate variants of DriveBase on the development split with three denoising steps. Mean: over the clean input and the nine
+corruptions. Subscripts: change from DriveBase.
+Variant
+Clean↑
+Mean↑
+Seen drop↓Unseen drop↓Weather drop↓
+DriveBase
+92.97
+91.82
+0.61
+0.97
+1.84
+DriveBase, same seed
+93.02+0.05
+91.87+0.04
+0.70
+0.95
+1.83
+RL on corrupted inputs
+93.00+0.03
+91.51−0.31
+1.52
+1.36
+1.95
+λBC = 0.5
+92.19−0.78
+91.03−0.79
+0.56
+0.86
+1.97
+Both
+92.00−0.97
+90.73−1.09
+1.09
+0.79
+2.06
+Self-anchored BC
+92.70−0.27
+91.69−0.13
+0.44
+0.81
+1.68
+Broader aug.
+92.71−0.26
+91.80−0.02
+0.31
+0.67
+1.62
+Later Candidate Recipes.
+The same point-estimate eligibility rule is applied to the later candidates. DriveBase scores 92.97
+clean PDMS and 91.82 on the ten-condition mean of the development split. Eligible candidates must reach at least 92.84 clean
+PDMS and exceed 91.95 on that mean. The ordinary 8B recipe, 2B LoRA recipe, reduced progress-weight variant and 8B
+LoRA recipe all pass. We select the highest mean, the 8B adapted recipe named DriveBase+. The selected recipe has clean
+Tab. 23. Recipe selection on the development split. Three denoising steps and one sampled trajectory; values on the development split. ∆:
+difference from DriveBase.
+Recipe
+Main change from DriveBase
+Ten-condition mean
+∆
+DriveBase
+Original 2B augmentation + GRPO
+91.82
+–
+2B adapted recipe
+Joint vision/language LoRA IL
+92.07
++0.24
+Progress-weight variant
+Reward weight 10 to 5
+92.09
++0.27
+DriveBase-8B
+8B representation and 8B BC reference
+92.29
++0.47
+DriveBase+
+8B recipe with joint LoRA adaptation
+92.35
++0.52
+PDMS 92.98. Against DriveBase, its clean difference is +0.01 with interval [−0.40, 0.40], and its ten-condition difference is
++0.52 with [0.24, 0.83]. Candidates are ranked by point estimate; the intervals give the uncertainty of the development-set
+contrasts. The original 8B and 2B recipes also differ in their BC references. Appendix O compares both 8B recipes and an
+equal-update control at both training stages and on navtest.
+O. Attribution of DriveBase+
+These analyses support Sec. 5.2: the gain of DriveBase+ comes from adapting the representation under augmentation.
+DriveBase+ differs from DriveBase in its VLM family, in three further IL epochs and in adapting the representation during
+those epochs. Three paths separate these steps. All start from the augmented 8B IL checkpoints of IL seeds 1 and 2 and
+share the standard GRPO stage of 14,530 updates, whose BC reference is the released 8B IL model with its original features.
+DriveBase-8B applies GRPO directly. The equal-update control first continues IL for the three epochs and 2,181 updates of
+DriveBase+, with the same data, augmentation, optimizer and schedule, but keeps the VLM frozen and the LoRA increments
+at zero, so its GRPO actor reads the original 8B features. DriveBase+ adapts the vision and language attention projections
+during these epochs. DriveBase-8B was a recipe-selection candidate, as listed in Tab. 23; the control was not included.
+On navtest, both controls follow the final protocol of DriveBase+ without the six-sample diagnostic, with the same features,
+tokens, conditions and bootstrap draws as DriveBase-8B, as listed in Tabs. 24 and 25. Against DriveBase-8B, DriveBase+
+23
+
+
+raises the ten-condition mean by 0.11 [0.02, 0.19] at an unchanged clean score, +0.03 [−0.09, 0.16]. The gain is positive
+for both IL seeds, +0.16 [0.05, 0.27] and +0.06 [−0.06, 0.17], and is largest under blur4, dim050 and fog, as shown in
+Fig. 10, so the seen drop falls by 0.21 [0.04, 0.36] while the training-unseen and weather drops change by less than 0.10.
+Across the 2×2 IL/GRPO-seed runs, the gain is 0.13 [0.05, 0.20] and its interval excludes zero for each IL seed, as detailed in
+Appendix P.
+The equal-update control separates the two parts of this stage. Three further IL epochs on frozen features leave the 8B
+recipe nearly unchanged: against DriveBase-8B, the control moves the ten-condition mean by +0.01 [−0.04, 0.05], the clean
+score by −0.01 [−0.09, 0.08] and every drop by less than 0.04 PDMS, with +0.01 in each IL seed. DriveBase+ exceeds
+the control by 0.10 [0.02, 0.18] on the ten-condition mean and by 0.15 [0.04, 0.25] on the five-corruption mean, and its seen
+drop is 0.17 [0.00, 0.32] lower. The per-seed gains are +0.15 [0.05, 0.26] and +0.05 [−0.05, 0.15], both positive, at a clean
+difference of +0.04 [−0.08, 0.15]. Of the gain of 0.11 PDMS that the additional stage brings on the ten-condition mean, 0.10
+comes from adapting the representation. A second GRPO seed shifts DriveBase+ and DriveBase-8B alike and leaves this gain
+in place, as Appendix P shows. The contrasts above use GRPO seed 1; Tab. 37 gives the comparison over two IL and two
+GRPO seeds, and the severity extrapolation below separates the two parts of the stage. The control’s camera reliance R is
+lower by 0.63 [0.24, 1.01] than DriveBase-8B and by 0.57 [0.18, 0.94] than DriveBase+, without corresponding changes in
+corruption drops.
+On the development split, we evaluate five paths at their IL and GRPO endpoints. In addition to the three paths above,
+clean-input adaptation and clean frozen repeat the three additional IL epochs on clean inputs with the VLM adapted and
+frozen, respectively; these are the clean-input paths of the factorial below. All GRPO endpoints use GRPO seed 1. The
+protocol follows recipe selection: 4,000 tokens from 119 logs, clean inputs and nine corruptions, three denoising steps and
+evaluation seed 8101. Scores average both IL seeds per token, with 5,000 log-bootstrap draws and seed 1. Because the GRPO
+endpoints for IL seed 1 took part in recipe selection, the development split describes the training stages, and the conclusions
+rest on navtest. Tabs. 26 and 27 list development endpoints and paired contrasts.
+Tab. 24. Attribution endpoints on NAVSIM navtest, two IL seeds, GRPO seed 1, three denoising steps. Mean: five primary corruptions.
+R: clean minus gray PDMS.
+Endpoint
+Clean↑
+Mean↑
+Ten-condition↑
+Seen drop↓
+Unseen drop↓
+R
+EPDMS↑
+DriveBase-8B
+91.24
+90.62
+89.97
+0.52
+0.68
+38.36
+81.29
+Equal-update control
+91.23
+90.64
+89.98
+0.48
+0.67
+37.73
+81.22
+DriveBase+
+91.27
+90.78
+90.08
+0.31
+0.60
+38.30
+81.24
+Tab. 25. Paired attribution contrasts on NAVSIM navtest. Left minus right, two IL seeds and GRPO seed 1, with paired 95% log-
+bootstrap intervals; drop differences are negative when the left path degrades less. The last two columns give the per-seed differences of the
+ten-condition mean. All three contrasts use navtest, 12,146 tokens from 136 logs.
+Contrast
+∆Clean
+∆Ten-condition
+∆Mean
+∆Seen drop ∆Unseen drop
+IL seed 1
+IL seed 2
+DriveBase+ −DriveBase-8B
++0.03
+[−0.09, 0.16]
++0.11
+[0.02, 0.19]
++0.16
+[0.05, 0.27]
+−0.21
+[−0.36, −0.04]
+−0.08
+[−0.22, 0.05]
++0.16
+[0.05, 0.27]
++0.06
+[−0.06, 0.17]
+DriveBase+ −control
++0.04
+[−0.08, 0.15]
++0.10
+[0.02, 0.18]
++0.15
+[0.04, 0.25]
+−0.17
+[−0.32, 0.00]
+−0.07
+[−0.21, 0.07]
++0.15
+[0.05, 0.26]
++0.05
+[−0.05, 0.15]
+Control −DriveBase-8B
+−0.01
+[−0.09, 0.08]
++0.01
+[−0.04, 0.05]
++0.02
+[−0.04, 0.07]
+−0.04
+[−0.14, 0.06]
+−0.01
+[−0.11, 0.08]
++0.01
+[−0.06, 0.08]
++0.01
+[−0.06, 0.07]
+On the development split, GRPO raises the ten-condition mean of all five paths by 3.13 to 5.93 PDMS. For the original
+three paths, the seen drop changes by −0.27 [−0.59, 0.07], +0.17 [−0.19, 0.54] and −0.06 [−0.46, 0.36] for DriveBase-8B,
+the control and DriveBase+, whereas GRPO from Aug-IL at 2B increases it significantly on navtest, as detailed in Sec. 4.3.3.
+The interaction for the seen drop is −0.24 [−0.63, 0.16]. The three original GRPO endpoints span at most 0.03 PDMS on the
+ten-condition mean; DriveBase+ exceeds the control by +0.02 [−0.06, 0.10] (+0.10 and −0.05 per IL seed).
+The two clean-input paths show a similar stage pattern: GRPO raises the ten-condition mean from 86.45 to 92.14 for
+clean-input adaptation and from 86.61 to 92.19 for clean frozen, gains of +5.69 [4.80, 6.76] and +5.59 [4.74, 6.63]. At
+the GRPO endpoint, DriveBase+ exceeds clean-input adaptation by +0.077 [−0.016, 0.170] and clean frozen by +0.022
+[−0.073, 0.109] on the ten-condition mean of the development split.
+24
+
+
+Tab. 26. Five 8B paths across training stages on the development split. Two IL seeds, GRPO seed 1. Mean: clean and nine corruptions.
+Drops: clean minus PDMS over two seen, three training-unseen and four weather corruptions. ‡Includes the recipe-selection run of IL seed
+1.
+Path
+Endpoint
+Clean↑
+Mean↑
+Seen drop↓
+Unseen drop↓
+Weather drop↓
+DriveBase-8B
+IL
+90.36
+89.05
+0.53
+0.67
+2.50
+GRPO‡
+93.03
+92.19
+0.27
+0.38
+1.69
+Equal-update control
+IL
+87.61
+86.70
+0.01
+0.42
+1.96
+GRPO
+93.03
+92.19
+0.18
+0.38
+1.71
+DriveBase+
+IL
+87.25
+86.28
+0.17
+0.72
+1.80
+GRPO‡
+92.97
+92.22
+0.11
+0.30
+1.61
+Clean-input adaptation
+IL
+87.67
+86.45
+0.52
+0.86
+2.15
+GRPO
+93.05
+92.14
+0.38
+0.40
+1.78
+Clean frozen
+IL
+87.72
+86.61
+0.32
+0.63
+2.15
+GRPO
+93.04
+92.19
+0.23
+0.39
+1.71
+Tab. 27. Additional attribution contrasts on the development split. Two-IL-seed differences with 95% log-bootstrap intervals; the last two
+columns give the per-seed differences of the ten-condition mean. ∗(DriveBase+ GRPO −DriveBase+ IL) −(control GRPO −control IL).
+†The analogous stage interaction for clean-input adaptation minus clean frozen.
+Contrast
+∆Clean
+∆Mean
+∆Seen drop
+IL seed 1 IL seed 2
+Control −DriveBase-8B, IL endpoint
+−2.75
+[−3.42, −2.14]
+−2.35
+[−2.88, −1.88]
+−0.53
+[−0.86, −0.21]
+−2.51
+−2.19
+Control −DriveBase-8B, GRPO endpoint
+0.00
+[−0.13, 0.12]
++0.01
+[−0.07, 0.08]
+−0.09
+[−0.24, 0.06]
+−0.04
++0.05
+DriveBase+ −control, IL endpoint
+−0.36
+[−0.87, 0.10]
+−0.42
+[−0.90, 0.03]
++0.16
+[−0.14, 0.45]
+−0.95
++0.11
+DriveBase+ −control, GRPO endpoint
+−0.06
+[−0.27, 0.13]
++0.02
+[−0.06, 0.10]
+−0.07
+[−0.34, 0.17]
++0.10
+−0.05
+Clean-input adaptation −clean frozen, IL endpoint
+−0.05
+[−0.36, 0.25]
+−0.16
+[−0.34, 0.01]
++0.20
+[−0.12, 0.57]
++0.40
+−0.72
+Clean-input adaptation −clean frozen, GRPO endpoint
++0.01
+[−0.17, 0.16]
+−0.06
+[−0.14, 0.02]
++0.16
+[−0.05, 0.37]
+−0.01
+−0.10
+DriveBase+ −clean-input adaptation, GRPO endpoint
+−0.08
+[−0.28, 0.11]
++0.08
+[−0.02, 0.17]
+−0.272
+[−0.534, −0.001]
++0.13
++0.03
+DriveBase+ −clean frozen, GRPO endpoint
+−0.07
+[−0.29, 0.13]
++0.02
+[−0.07, 0.11]
+−0.12
+[−0.36, 0.10]
++0.11
+−0.07
+GRPO −IL, DriveBase-8B
++2.67
+[2.00, 3.35]
++3.13
+[2.61, 3.71]
+−0.27
+[−0.59, 0.07]
++3.10
++3.17
+GRPO −IL, control
++5.41
+[4.64, 6.34]
++5.49
+[4.74, 6.35]
++0.17
+[−0.19, 0.54]
++5.58
++5.41
+GRPO −IL, DriveBase+
++5.72
+[4.66, 6.90]
++5.93
+[4.91, 7.15]
+−0.06
+[−0.46, 0.36]
++6.62
++5.25
+GRPO −IL, clean-input adaptation
++5.38
+[4.49, 6.45]
++5.69
+[4.80, 6.76]
+−0.14
+[−0.54, 0.25]
++5.65
++5.73
+GRPO −IL, clean frozen
++5.32
+[4.44, 6.38]
++5.59
+[4.74, 6.63]
+−0.10
+[−0.50, 0.33]
++6.07
++5.11
+Interaction∗
++0.30
+[−0.22, 0.85]
++0.44
+[0.00, 0.93]
+−0.24
+[−0.63, 0.16]
++1.04
+−0.16
+Clean-input interaction†
++0.06
+[−0.28, 0.38]
++0.10
+[−0.08, 0.30]
+−0.05
+[−0.46, 0.34]
+−0.41
++0.62
+25
+
+
+Severity Extrapolation.
+We evaluate the 8B paths, ReCogDrive-8B RL and DriveBase under seven further corruptions on
+navtest, as listed in Tab. 28: Gaussian blur with radius 2 and 6, brightness scaled by 0.75 and 0.25, motion blur with a 25-pixel
+kernel, JPEG quality 5 and noise with σ = 50/255. The primary contrast holds. Against the equal-update control, DriveBase+
+lowers the mean drop under the two severe seen corruptions, radius 6 and factor 0.25, by 0.66 [0.48, 0.83] PDMS, with 0.72
+[0.45, 0.99] and 0.60 [0.35, 0.86] for the two IL seeds. This is four times its reduction of 0.17 at the training severities, and
+under radius 6 alone its drop is 1.34 against 2.32 PDMS. The additional training alone has no such effect: under every new
+condition, the drops of the control and DriveBase-8B differ by less than 0.08 PDMS, with intervals that contain zero. Under
+the three severe unseen corruptions, the difference is −0.06 [−0.21, 0.09]. Adapting the representation extends the robustness
+learned from augmentation beyond the training strengths, within the trained corruption families. Relative to DriveBase,
+DriveBase+ lowers the severe seen and unseen drops from 3.43 and 2.78 to 1.31 and 1.74 PDMS.
+Tab. 28. Severity extrapolation on NAVSIM navtest. PDMS drop relative to clean inputs; lower is better. Seen: mean over blur radius 6 and
+brightness 0.25. Unseen: mean over the three severe unseen corruptions. Training strengths are blur radius 4 and brightness 0.5. †Original
+setting with five denoising steps. ReCogDrive-8B RL: released weights, one endpoint; other rows average two IL seeds. DriveBase+ −
+control on Seen: −0.66 [−0.83, −0.48]; on Unseen: −0.06 [−0.21, 0.09].
+Endpoint
+blur 2 blur 6 dim 0.75 dim 0.25 motion 25 JPEG 5 noise 50 Seen Unseen
+DriveBase†
+0.06
+5.32
+0.03
+1.54
+2.90
+3.43
+2.01
+3.43
+2.78
+ReCogDrive-8B RL
+0.25
+4.41
+0.12
+2.09
+2.67
+3.39
+1.53
+3.25
+2.53
+DriveBase-8B
+0.11
+2.29
+0.07
+1.58
+1.43
+2.66
+1.35
+1.93
+1.82
+Equal-update control
+0.15
+2.32
+0.08
+1.62
+1.43
+2.59
+1.37
+1.97
+1.80
+DriveBase+
+0.09
+1.34
+-0.06
+1.29
+1.28
+2.61
+1.32
+1.31
+1.74
+Finer Strengths and a Second GRPO Seed.
+Five further strengths of the seen corruptions, blur radius 3, 5 and 8 and
+brightness factors 0.375 and 0.125, trace the same pattern, as shown in Fig. 12 and Tab. 29. Against DriveBase-8B, the
+drop difference of DriveBase+ is −0.02 at radius 2 and −0.13 [−0.29, 0.05] at radius 3, and widens to −0.65 [−0.88, −0.41]
+at radius 5, −0.95 at radius 6 and −1.35 [−1.67, −1.02] at radius 8. For brightness, it is −0.13 and −0.10 at factors 0.75
+and 0.375 and grows to −0.29 at 0.25 and −0.59 [−0.82, −0.35] at 0.125. Against the equal-update control, the five new
+differences are close to those against DriveBase-8B, from −0.17 [−0.33, 0.00] at factor 0.375 to −1.18 [−1.51, −0.86] at
+radius 8. The advantage under the severe seen corruptions also holds for a second GRPO seed. That seed changes the
+severe seen drop of DriveBase+ by +0.06 [−0.10, 0.22], and with both recipes averaged over two IL and two GRPO seeds,
+DriveBase+ drops 0.60 [0.43, 0.76] less than DriveBase-8B, with 0.62 [0.41, 0.82] and 0.58 [0.34, 0.81] for the two IL seeds.
+2
+3
+4
+5
+6
+8
+Gaussian blur radius (px)
+−1.5
+−1.0
+−0.5
+0.0
+Drop difference (PDMS)
+training
+vs. DriveBase-8B
+vs. equal-update control
+0.75
+0.5
+0.375
+0.25
+0.125
+Brightness factor
+training
+Fig. 12. The advantage of DriveBase+ grows with corruption strength. Difference in PDMS drop, DriveBase+ minus reference, under
+Gaussian blur and dimming on NAVSIM navtest; negative values favour DriveBase+. Bars: paired 95% log-bootstrap intervals; two IL seeds,
+GRPO seed 1. Dashed lines: training strengths, summarized in Tab. 25. The equal-update control is shown at the five further strengths.
+Adaptation with and without Augmentation.
+A 2×2 design separates adaptation from the augmentation used during it.
+Two further paths repeat the three additional epochs on clean inputs only. One adapts the VLM as DriveBase+ does, and the
+other keeps it frozen as the equal-update control does. Both share the IL seeds, the GRPO stage and the evaluation protocol of
+26
+
+
+Tab. 29. Further strengths of the seen corruptions on NAVSIM navtest. Difference in PDMS drop, DriveBase+ minus reference, with
+paired 95% log-bootstrap intervals; negative values favour DriveBase+. Two IL seeds, GRPO seed 1.
+Strength
+vs. DriveBase-8B
+vs. equal-update control
+Blur radius 3
+−0.13
+[−0.29, 0.05]
+−0.20
+[−0.35, −0.03]
+Blur radius 5
+−0.65
+[−0.88, −0.41]
+−0.63
+[−0.87, −0.39]
+Blur radius 8
+−1.35
+[−1.67, −1.02]
+−1.18
+[−1.51, −0.86]
+Brightness 0.375
+−0.10
+[−0.26, 0.07]
+−0.17
+[−0.33, 0.00]
+Brightness 0.125
+−0.59
+[−0.82, −0.35]
+−0.56
+[−0.79, −0.35]
+the other paths. The interaction is the effect of adaptation under augmentation minus its effect on clean inputs, as listed in
+Tabs. 30 and 31. At the training strengths, the seen drop shows the predicted interaction of −0.30 [−0.48, −0.11]. On the
+ten-condition mean, the interaction of +0.07 [0.00, 0.14] has the predicted sign, with an interval that reaches zero. Adaptation
+lowers the seen drop by 0.17 [0.00, 0.32] under augmentation and raises it by 0.13 [−0.01, 0.28] on clean inputs. For frozen
+features, the inputs of the additional epochs make no difference: the two frozen paths differ by less than 0.04 PDMS on the
+ten-condition mean and on every mean drop.
+Under the severe seen corruptions, the pattern sharpens. Adaptation on clean inputs raises the drop by 0.33 [0.13, 0.53]
+over the clean frozen path, adaptation under augmentation lowers it by 0.66 [0.48, 0.83], and the interaction is −0.99
+[−1.24, −0.75], with −1.04 [−1.37, −0.69] and −0.95 [−1.28, −0.64] for the two IL seeds. Against clean-input adaptation,
+DriveBase+ lowers the severe seen drop by 0.96 [0.71, 1.20]. Under the severe unseen corruptions, the interaction is −0.10
+[−0.29, 0.09], with −0.29 [−0.55, −0.01] and +0.09 [−0.18, 0.34] for the two IL seeds, so the benefit is specific to the trained
+families. The training-unseen and weather drops change by less than 0.09 PDMS in every contrast. Adaptation on clean inputs
+also lowers the visual reliance R by 1.15 [0.76, 1.55] relative to the clean frozen path, while DriveBase+ relies on the camera
+1.96 [1.53, 2.39] more than the clean-adapted path. All four paths keep the same clean PDMS and EPDMS.
+Tab. 30. Four paths of the adaptation-stage factorial on NAVSIM navtest, with two IL seeds, GRPO seed 1 and three denoising steps.
+Rows specify VLM state and inputs for the three additional IL epochs. Ten: clean plus nine corruptions. Severe seen: blur radius 6 and
+brightness 0.25. Severe unseen: motion blur 25, JPEG 5 and noise 50. R: clean minus gray PDMS. †Equal-update control. ‡DriveBase+.
+VLM, inputs
+Clean↑
+Ten↑
+Seen drop↓
+Unseen drop↓
+Severe seen↓
+Severe unseen↓
+R
+EC↑
+Frozen, clean
+91.24
+89.99
+0.52
+0.68
+1.93
+1.78
+37.49
+23.32
+Frozen, augmented†
+91.23
+89.98
+0.48
+0.67
+1.97
+1.80
+37.73
+23.02
+Adapted, clean
+91.29
+90.02
+0.65
+0.63
+2.27
+1.82
+36.34
+22.98
+Adapted, augmented‡
+91.27
+90.08
+0.31
+0.60
+1.31
+1.74
+38.30
+22.75
+Factorial Replication with GRPO Seed 2.
+With IL seed 1 and GRPO seed 2, adaptation changes the severe-seen drop
+by +0.488 [0.245, 0.727] on clean inputs and by −0.421 [−0.657, −0.186] under augmentation, so the interaction of Tab. 31,
+augmented minus clean adaptation effects, is −0.910 [−1.214, −0.602]. Across the balanced 2×2 IL/GRPO-seed design, the
+interaction is −0.953 [−1.174, −0.728] on the severe-seen drop and +0.080 [0.016, 0.146] on the ten-condition mean, versus −0.99
+[−1.24, −0.75] on severe seen for GRPO seed 1 in main-paper Sec. 5.2.
+Broader Augmentation.
+An extension adds motion blur, JPEG quality 10 and noise 25, three corruptions of the evaluation
+suite, to the augmentation of the three additional IL epochs, once for DriveBase+ and once for the equal-update control on
+frozen features; both are followed by the same GRPO stage with seed 1, for IL seeds 1 and 2. Over both IL seeds, adaptation
+under the broader augmentation lowers the drop under the stronger motion blur 25, JPEG quality 5 and noise 50 by 0.46
+[0.28, 0.64] relative to the frozen path, the drop under the severe seen corruptions by 0.65 [0.43, 0.87] and the weather drop by
+0.23 [0.10, 0.37], although weather is not augmented. It raises the ten-condition mean by 0.24 [0.16, 0.33] at an unchanged
+clean score, +0.02 [−0.11, 0.15]; with IL seed 1 alone, the corresponding reductions are 0.47 and 0.27 and the gain is 0.28,
+27
+
+
+Tab. 31. Paired contrasts of the adaptation-stage factorial on NAVSIM navtest. Adaptation contrasts are adapted minus frozen,
+augmentation contrasts are augmented minus clean, and the interaction is the first row minus the second. Paired 95% log-bootstrap intervals
+over two IL seeds with GRPO seed 1; drop differences are negative when the first path degrades less. ∗Difference of the family means; no
+paired interval was computed for this contrast.
+Contrast
+∆Ten
+∆Seen drop
+∆Severe seen
+∆Severe unseen
+∆R
+Adaptation under augmentation
++0.10
+[0.02, 0.18]
+−0.17
+[−0.32, 0.00]
+−0.66
+[−0.83, −0.48]
+−0.06
+[−0.21, 0.09]
++0.57
+[0.18, 0.94]
+Adaptation on clean inputs
++0.03
+[−0.04, 0.10]
++0.13
+[−0.01, 0.28]
++0.33
+[0.13, 0.53]
++0.04
+[−0.14, 0.21]
+−1.15
+[−1.55, −0.76]
+Augmentation with adaptation
++0.06
+[−0.01, 0.14]
+−0.33
+[−0.51, −0.16]
+−0.96
+[−1.20, −0.71]
+−0.09
+[−0.26, 0.09]
++1.96
+[1.53, 2.39]
+Augmentation without adaptation
+0.00
+[−0.05, 0.04]
+−0.04
+[−0.13, 0.06]
++0.04∗
++0.01∗
++0.24
+[−0.14, 0.62]
+Interaction
++0.07
+[0.00, 0.14]
+−0.30
+[−0.48, −0.11]
+−0.99
+[−1.24, −0.75]
+−0.10
+[−0.29, 0.09]
++1.72
+[1.10, 2.34]
+as listed in Tab. 32. On frozen features, the same augmentation gains no robustness under these corruptions: over both IL
+seeds, its drop there changes by −0.05 [−0.16, 0.06] against the equal-update control, and its ten-condition mean by +0.05
+[−0.01, 0.10]. Against DriveBase+ with its original augmentation, the broader version raises the ten-condition mean by 0.19
+[0.11, 0.27] over both IL seeds, lowers the drop under the stronger motion blur, JPEG and noise by 0.45 [0.26, 0.63] and the
+weather drop by 0.31 [0.15, 0.47], and raises extended comfort by 0.62 [0.22, 1.00], all at the same clean score. Before RL,
+at the end of the three additional IL epochs, adaptation under the broader augmentation already lowers the drop under the
+stronger corruptions by 0.24 [0.01, 0.45] over both IL seeds.
+Tab. 32. Broader augmentation in the additional IL epochs on NAVSIM navtest, IL seed 1 and GRPO seed 1. Broader augmentation
+adds motion blur, JPEG quality 10 and noise 25 to blur4 and dim050. Drops are clean minus corrupted PDMS; Unseen drop: motion
+blur, JPEG quality 10 and noise 25, outside the original augmentation; Sev. seen: blur radius 6 and brightness 0.25; Sev. unseen: motion blur
+25, JPEG quality 5 and noise 50; Weather: fog, rain, snow and overexposure. Paired 95% log-bootstrap intervals.
+(a) Clean, Ten-cond., Seen drop, and Unseen drop
+Contrast
+Clean
+Ten-cond.
+Seen drop
+Unseen drop
+Adapted −frozen, broader aug.
+0.00
+[−0.18, 0.21]
++0.28
+[0.18, 0.38]
+−0.22
+[−0.45, 0.03]
+−0.41
+[−0.63, −0.20]
+Broader −original aug., frozen
++0.05
+[−0.07, 0.18]
++0.03
+[−0.05, 0.11]
++0.08
+[−0.07, 0.23]
++0.08
+[−0.06, 0.22]
+Broader −original aug., DriveBase+
++0.06
+[−0.10, 0.21]
++0.16
+[0.07, 0.25]
++0.19
+[−0.02, 0.39]
+−0.21
+[−0.38, −0.03]
+(b) Sev. seen, Sev. unseen, Weather, and EC
+Contrast
+Sev. seen
+Sev. unseen
+Weather
+EC
+Adapted −frozen, broader aug.
+−0.56
+[−0.88, −0.26]
+−0.47
+[−0.72, −0.20]
+−0.27
+[−0.47, −0.07]
+−0.38
+[−1.03, 0.25]
+Broader −original aug., frozen
+−0.02
+[−0.18, 0.13]
+−0.06
+[−0.20, 0.09]
+−0.05
+[−0.20, 0.11]
++1.11
+[0.51, 1.71]
+Broader −original aug., DriveBase+
++0.14
+[−0.09, 0.37]
+−0.28
+[−0.51, −0.06]
+−0.20
+[−0.41, 0.00]
++0.69
+[0.12, 1.25]
+Representation Stability.
+We measure, for every navtest token, how far the planner input features move when the image is
+corrupted, for the original 8B VLM, the clean-input adaptation and DriveBase+, under the nine corruptions and twelve further
+strengths. As listed in Tab. 33, adaptation under augmentation makes the features move less under the augmented families, by
+3.7% for blur and 5.1% for dimming averaged over all strengths, while clean-input adaptation reduces the change by 2.4%
+for blur and leaves dimming unchanged; in both families, the features of DriveBase+ move less than those of clean-input
+adaptation. The reduction for blur stays nearly constant across radii, and the one for dimming peaks at factor 0.25. The
+28
+
+
+per-condition intervals agree with these averages: in cosine distance times 100, DriveBase+ moves less than the original VLM
+at every blur and dimming strength, with all intervals excluding zero, and its advantage over clean-input adaptation grows with
+strength in both families, from 0.07 [0.04, 0.10] at blur radius 2 to 0.78 [0.74, 0.82] at radius 8 and from 0.15 [0.14, 0.17] at
+brightness 0.75 to 2.16 [2.11, 2.22] at 0.25.
+Tab. 33. Representation stability under corruption on NAVSIM navtest: cosine distance between the planner input features of the clean
+and of the corrupted image, ×100, averaged over 12,146 tokens and over the listed strengths; lower is more stable. Adapted features average
+two IL seeds; ∆: relative change from the original 8B VLM in %. Per-condition 95% intervals are given in the text.
+Original
+Clean-input adaptation
+DriveBase+
+Corruptions
+8B VLM
+Distance
+∆
+Distance
+∆
+Blur, radius 2–8
+37.30
+36.40
+−2.4
+35.91
+−3.7
+Dimming, factor 0.75–0.125
+27.32
+27.36
++0.1
+25.93
+−5.1
+Motion blur 15, 25
+37.61
+36.70
+−2.4
+36.58
+−2.7
+JPEG quality 10, 5
+45.39
+43.80
+−3.5
+45.35
+−0.1
+Noise 25, 50
+40.63
+39.30
+−3.3
+40.39
+−0.6
+Fog, rain, snow, overexp.
+33.87
+33.30
+−1.7
+33.39
+−1.4
+P. Additional IL and GRPO Seeds
+The main comparisons keep their sign across IL and GRPO seeds.
+We add IL seed 3 for Base-IL and Aug-IL and run the same GRPO on each, which gives three IL seeds for Base-IL +
+GRPO, Aug-IL and DriveBase. As listed in Tab. 34, the main comparisons hold. Averaged over the three IL seeds, DriveBase
+keeps the clean score of Base-IL + GRPO, with a difference of +0.06 PDMS and an interval of [−0.13, 0.24]. It reduces the
+seen and unseen drops by 1.52 and 0.72 PDMS, with intervals of [1.24, 1.83] and [0.47, 0.98]. RL from Aug-IL again erodes
+the seen robustness, by 0.47 PDMS with an interval of [0.14, 0.75], and the overall criterion holds for each IL seed and for
+their mean. The intervals reflect the sampling of driving logs and not the variance across further training runs.
+Tab. 34. Three IL seeds on NAVSIM navtest. Mean drop over the seen and unseen corruptions, and mean PDMS over the five corruptions.
+Model
+IL seed
+Clean↑
+Seen drop↓
+Unseen drop↓
+Mean↑
+Base-IL + GRPO
+1
+91.10
+2.70
+1.85
+88.91
+2
+90.95
+2.15
+1.68
+89.08
+3
+91.28
+2.32
+1.94
+89.18
+mean
+91.11
+2.39
+1.83
+89.06
+Aug-IL
+1
+86.92
+0.50
+1.00
+86.12
+2
+86.71
+0.26
+0.61
+86.24
+3
+87.03
+0.43
+1.02
+86.24
+mean
+86.89
+0.40
+0.88
+86.20
+DriveBase
+1
+91.18
+0.97
+1.04
+90.17
+2
+90.93
+0.72
+1.10
+89.98
+3
+91.39
+0.92
+1.17
+90.32
+mean
+91.17
+0.87
+1.10
+90.16
+Variation across Seeds.
+The log-bootstrap intervals condition on the trained models and do not contain training variation.
+Across the three IL seeds of Tab. 34, the standard deviation of the clean PDMS is 0.16 to 0.23 and that of the five-corruption
+mean 0.07 to 0.17. Changing only the GRPO seed moves the ten-condition mean on the development split by 0.04, as detailed
+in Appendix N, and the evaluation sampling seed moves the navtest mean by at most 0.06 to 0.18, as listed in Tab. 11, compared
+with 0.90 to 1.34 PDMS gained by selecting the best of six samples with ground truth. These magnitudes set the resolution of
+NAVSIM comparisons, so alongside each interval we report whether a difference holds in every IL seed.
+For DriveBase+ and DriveBase-8B, we trained a second GRPO seed for both IL seeds and evaluated all eight runs on
+navtest with the final protocol, as listed in Tabs. 35 and 36. Scores are averaged per token over the IL seeds and then over
+29
+
+
+the GRPO seeds. For DriveBase+, the second seed changes the ten-condition mean by −0.10 [−0.20, 0.00], by the same
+amount for both IL seeds, while the clean score, the seen drop and the unseen drop change by −0.05 [−0.19, 0.08], +0.05
+[−0.09, 0.19] and +0.03 [−0.09, 0.16]. Extended comfort rises by 2.26 [1.46, 3.08] and R by 1.12 [0.69, 1.58]. DriveBase-8B
+moves in the same direction, by −0.14 [−0.23, −0.05] on the ten-condition mean and by +2.29 [1.60, 3.04] in extended
+comfort. A second GRPO seed shifts both recipes alike, so their paired difference is stable even though the shift of each recipe
+is as large as the adaptation gain at the training severities, as detailed in Appendix O.
+Over the 2×2 runs, DriveBase+ exceeds DriveBase-8B by 0.13 [0.05, 0.20] on the ten-condition mean and by 0.19
+[0.10, 0.28] on the five-corruption mean, and its seen drop is 0.17 [0.03, 0.29] lower. The ten-condition gain is 0.11 [0.02, 0.19]
+with the first GRPO seed and 0.15 [0.07, 0.22] with the second. Averaged over the GRPO seeds, it is 0.15 [0.05, 0.25] for
+IL seed 1 and 0.11 [0.02, 0.20] for IL seed 2, as listed in Tab. 25. The difference is positive in all four single runs, with
+intervals above zero in three of them. DriveBase+ keeps the clean score, +0.07 [−0.03, 0.17], and relies more on the camera,
+with R higher by 0.32 [0.11, 0.54]. Over the 2×2 runs, DriveBase+ averages 91.24 clean, 90.74 five-corruption and 90.03
+ten-condition PDMS, against 91.17, 90.55 and 89.90 for DriveBase-8B. The main table uses GRPO seed 1.
+Tab. 35. Two GRPO seeds of DriveBase+ and DriveBase-8B on NAVSIM navtest. Mean: five primary corruptions. Ten: clean input and
+nine corruptions. EC uses the 12,104 tokens valid in all eight runs.
+IL seed
+GRPO seed
+Clean↑
+Mean↑
+Ten↑
+Seen drop↓
+Unseen drop↓
+EPDMS↑
+EC↑
+DriveBase-8B
+1
+1
+91.30
+90.64
+90.08
+0.58
+0.71
+81.36
+22.74
+2
+1
+91.18
+90.60
+89.87
+0.46
+0.66
+81.22
+23.50
+1
+2
+91.15
+90.49
+90.00
+0.48
+0.79
+81.45
+25.65
+2
+2
+91.07
+90.47
+89.67
+0.50
+0.66
+81.31
+25.17
+2×2 mean
+91.17
+90.55
+89.90
+0.51
+0.70
+81.33
+24.26
+DriveBase+
+1
+1
+91.30
+90.84
+90.23
+0.23
+0.61
+81.22
+22.47
+2
+1
+91.24
+90.73
+89.93
+0.40
+0.59
+81.26
+23.03
+1
+2
+91.22
+90.70
+90.13
+0.32
+0.65
+81.38
+24.71
+2
+2
+91.22
+90.69
+89.83
+0.41
+0.61
+81.47
+25.31
+2×2 mean
+91.24
+90.74
+90.03
+0.34
+0.61
+81.33
+23.88
+Tab. 36. Paired GRPO-seed contrasts on NAVSIM navtest. Left minus right with paired 95% log-bootstrap intervals on navtest. Scores
+are averaged per token over the two IL seeds, and over the two GRPO seeds in the 2×2 row; drop differences are negative when the left side
+degrades less. The GRPO seed 1 row repeats the first contrast of Tab. 25.
+∆Clean
+∆Mean
+∆Ten
+∆Seen drop
+∆Unseen drop
+∆EPDMS
+∆EC
+DriveBase+ −DriveBase-8B
+GRPO seed 1
++0.03
+[−0.09, 0.16]
++0.16
+[0.05, 0.27]
++0.11
+[0.02, 0.19]
+−0.21
+[−0.36, −0.04]
+−0.08
+[−0.22, 0.05]
+−0.05
+[−0.17, 0.08]
+−0.36
+[−0.81, 0.10]
+GRPO seed 2
++0.11
+[−0.01, 0.24]
++0.22
+[0.13, 0.31]
++0.15
+[0.07, 0.22]
+−0.13
+[−0.28, 0.03]
+−0.09
+[−0.23, 0.04]
++0.04
+[−0.09, 0.19]
+−0.40
+[−0.81, 0.03]
+2×2
++0.07
+[−0.03, 0.17]
++0.19
+[0.10, 0.28]
++0.13
+[0.05, 0.20]
+−0.17
+[−0.29, −0.03]
+−0.09
+[−0.20, 0.02]
+0.00
+[−0.10, 0.11]
+−0.38
+[−0.70, −0.04]
+GRPO seed 2 −GRPO seed 1
+DriveBase-8B
+−0.13
+[−0.27, 0.00]
+−0.15
+[−0.25, −0.05]
+−0.14
+[−0.23, −0.05]
+−0.03
+[−0.16, 0.11]
++0.04
+[−0.09, 0.17]
++0.09
+[−0.10, 0.28]
++2.29
+[1.60, 3.04]
+DriveBase+
+−0.05
+[−0.19, 0.08]
+−0.09
+[−0.20, 0.02]
+−0.10
+[−0.20, 0.00]
++0.05
+[−0.09, 0.19]
++0.03
+[−0.09, 0.16]
++0.18
+[0.01, 0.36]
++2.26
+[1.46, 3.08]
+Equal-update Control across GRPO Seeds.
+Tab. 37 repeats main-paper Tab. 4. Averaging IL seeds 1 and 2 per to-
+ken, then both GRPO seeds, DriveBase+ gains +0.157 [0.088, 0.229] in ten-condition mean and reduces severe-seen drop by
+0.600 [0.438, 0.759]; both contrasts exclude zero for each GRPO seed. Main-paper Tab. 2 uses GRPO seed 1.
+30
+
+
+Tab. 37. DriveBase+ minus equal-update control, 2×2 IL/GRPO seeds. Ten: clean plus nine corruptions. Severe seen: clean minus
+mean PDMS at blur radius 6 and brightness 0.25. Paired 95% log-bootstrap intervals; negative drop contrasts favour DriveBase+.
+GRPO seeds
+∆Ten-condition
+∆Severe-seen drop
+1
++0.101
+[0.020, 0.179]
+−0.660
+[−0.831, −0.479]
+2
++0.214
+[0.132, 0.298]
+−0.539
+[−0.729, −0.352]
+1 and 2, pooled
++0.157
+[0.088, 0.229]
+−0.600
+[−0.759, −0.438]
+Controls with GRPO Seed 2.
+Tab. 38 reports the control endpoints with GRPO seed 2, including clean-input adaptation and
+its frozen counterpart for both IL seeds. Their five-corruption means range from 90.39 to 90.59, below the 90.69 to 90.84
+of the four DriveBase+ runs in Tab. 35. With IL seed 2, clean-input adaptation raises the severe-seen drop over its frozen
+counterpart by +0.258 [−0.003, 0.518], while it adds +0.229 [0.112, 0.350] to the ten-condition mean, so clean-input adaptation
+costs robustness only under strong corruptions of the augmented families.
+Tab. 38. Control endpoints with GRPO seed 2 on NAVSIM navtest. Mean: five primary corruptions. Ten: clean input and nine corruptions.
+Severe drops use the conditions of Tab. 30. Point estimates over 12,146 tokens.
+Endpoint
+IL seed
+Clean↑
+Mean↑
+Ten↑
+Severe seen↓
+Severe unseen↓
+Equal-update control
+1
+91.08
+90.47
+89.96
+1.86
+1.92
+Equal-update control
+2
+91.06
+90.41
+89.58
+1.97
+1.93
+Clean frozen
+1
+91.19
+90.47
+89.95
+2.00
+2.09
+Clean frozen
+2
+91.06
+90.39
+89.58
+2.10
+1.97
+Clean-input adaptation
+1
+91.20
+90.46
+89.97
+2.49
+2.20
+Clean-input adaptation
+2
+91.29
+90.59
+89.81
+2.36
+1.99
+Q. Severity Sweep
+Stronger corruptions widen the lead of DriveBase+ over other model families, as Sec. 5.2 states.
+Fig. 13 extends the two seen corruptions to three severities each: Gaussian blur with radius 2, 4 and 6 pixels, and brightness
+scaled by 0.75, 0.5 and 0.25. Degradation grows with severity for every model, and the ordering of the models is largely stable.
+The three models that saw corrupted inputs during training, Aug-IL + GRPO, Base-IL + RA-GRPO and Aug-IL + RA-GRPO,
+degrade least at all other severities. There are two exceptions. Under the mildest dimming, factor 0.75, Base-IL + GRPO loses
+0.08 PDMS against 0.10 for Aug-IL + GRPO and 0.13 for Aug-IL + RA-GRPO. Under the strongest dimming, the released
+ReCogDrive-2B loses 2.24 PDMS against 1.99 for Base-IL + GRPO. Aug-IL was trained only at radius 4 and factor 0.5. Yet
+at radius 6, Aug-IL + GRPO loses 5.45 PDMS, against 12.38 for Base-IL + GRPO and 10.04 for the released ReCogDrive-2B,
+and at factor 0.25 it loses 1.56, against 1.99 and 2.24. The robustness from augmentation extends beyond the training strengths.
+Appendix O evaluates the 8B paths at these and further strengths, with DriveBase averaged over two IL seeds.
+2
+4
+6
+0
+5
+10
+Gaussian blur radius (px)
+PDMS drop
+Base-IL + GRPO
+Base-IL + RA-GRPO
+Aug-IL + GRPO
+Aug-IL + RA-GRPO
+ReCogDrive-2B (RL)
+0.25
+0.5
+0.75
+0
+1
+2
+3
+Brightness factor
+PDMS drop
+Fig. 13. Severity sweep on NAVSIM navtest for IL seed 1. Aug-IL was trained at radius 4 and factor 0.5 only. Error bars: 95% log-clustered
+intervals, symmetrized to the larger side.
+31
+
+
+Severe Corruptions across Methods.
+Tab. 39 evaluates WAM-Flow, OneVL and ReCogDrive-2B RL under the five severe
+corruptions of Appendix O, each with its released weights. On clean inputs, DriveBase+ leads them by 0.56 to 2.34 PDMS.
+Under blur radius 6 and brightness 0.25, its lead grows to 4.30 to 5.39 PDMS, and under the three severe unseen corruptions to
+2.79 to 3.44 PDMS; all these intervals lie above zero for both IL seeds. The three methods also change order. ReCogDrive-2B
+RL ranks first of the three on clean inputs and last under blur radius 6, whereas WAM-Flow ranks last under brightness 0.25,
+so the clean ranking does not carry over to strong corruptions.
+Tab. 39. Released methods under severe corruptions on NAVSIM navtest. PDMS of each method with its released weights and the
+inference settings of Tab. 2. Severe seen: blur radius 6 and brightness 0.25. Severe unseen: motion blur 25, JPEG quality 5 and noise 50. ∆:
+DriveBase+ minus the method, with paired 95% log-bootstrap intervals; DriveBase+ averages two IL seeds.
+Method
+Clean
+Blur 6
+Dim 0.25
+Motion 25
+JPEG 5
+Noise 50
+∆Severe seen
+∆Severe unseen
+WAM-Flow
+90.35
+86.77
+82.85
+86.56
+85.97
+87.71
++5.15
+[4.43, 5.87]
++2.79
+[2.10, 3.50]
+OneVL
+88.93
+84.98
+86.33
+87.55
+85.92
+84.82
++4.30
+[3.58, 4.98]
++3.44
+[2.74, 4.08]
+ReCogDrive-2B RL
+90.71
+80.66
+88.47
+84.94
+85.78
+87.76
++5.39
+[4.65, 6.16]
++3.37
+[2.74, 3.99]
+DriveBase+
+91.27
+89.93
+89.98
+89.99
+88.66
+89.95
+–
+–
+Fewer Zero Scores.
+The higher severe-corruption PDMS is accompanied by fewer zero scores. In Tab. 40, DriveBase+
+reduces the PDMS-zero rate relative to ReCogDrive-8B RL by 3.11 percentage points under blur radius 6 and by 1.05 points
+under brightness 0.25; both paired intervals exclude zero. Zero PDMS flags composite-score failure, not its cause.
+Tab. 40. Severe-seen PDMS-zero rates on 12,146 NAVSIM navtest tokens. Rates in %; ∆in percentage points: DriveBase+ minus
+ReCogDrive-8B RL. 95% log-bootstrap intervals; DriveBase+ averages IL-seed zero-score indicators per token, then aggregates.
+Condition
+ReCogDrive-8B RL (%)
+DriveBase+ (%)
+∆(pp)
+Blur radius 6
+7.80
+[6.67, 8.94]
+4.69
+[3.94, 5.49]
+−3.11
+[−3.85, −2.39]
+Brightness 0.25
+5.67
+[4.72, 6.69]
+4.63
+[3.92, 5.35]
+−1.05
+[−1.51, −0.58]
+R. Qualitative Results
+The examples follow fixed selection rules and show DriveBase+ keeping collision-free plans where ReCogDrive-8B RL
+collides.
+Robust Planning across Corruptions.
+Fig. 14 compares DriveBase+ with ReCogDrive-8B RL on three scenes chosen
+by a fixed rule: both IL seeds of DriveBase+ score at least 90 on the clean input and under the four corruptions, while
+ReCogDrive-8B RL scores at least 90 on the clean input and at most 50 under at least two corruptions, with a plan at least 2 m
+away wherever it fails. The two scenes of Fig. 4 come from this set. In all six failures shown, ReCogDrive-8B RL plans a
+collision, while DriveBase+ keeps a collision-free plan within the drivable area.
+Severity.
+Fig. 15 follows one scene across blur strengths. The equal-update control declines from 94.42 PDMS on the clean
+input to 86.37 at radius 5 and leaves the drivable area at radius 6 and 8, while DriveBase+ stays between 91.45 and 94.91. The
+scene follows a fixed rule: both models score at least 90 on the clean input and at radius 2, DriveBase+ at least 90 at every
+strength, and the control at most 50 at radius 6 and 8.
+Adaptation and Augmentation.
+Fig. 16 shows the four paths of Fig. 5 on one scene under blur radius 6. On this scene, both
+IL seeds of DriveBase+ score at least 90 and those of the three other paths at most 50, with all three plans at least 2 m from
+that of DriveBase+. All three cut the corner of the turn and leave the drivable area, while DriveBase+ follows the turn with
+94.82 PDMS.
+32
+
+
+Clean
+Blur 6
+Dim 0.25
+Motion 25
+Snow
+93.37 / 97.85
+100.00 / 58.33
+94.71 / 97.80
+100.00 / 0.00 collision
+95.77 / 0.00 collision
+100.00 / 100.00
+100.00 / 0.00 collision
+100.00 / 100.00
+100.00 / 100.00
+100.00 / 0.00 collision
+97.30 / 97.33
+98.61 / 0.00 collision
+95.57 / 96.11
+95.76 / 0.00 collision
+97.78 / 97.30
+Ground truth
+DriveBase+
+ReCogDrive-8B RL
+Fig. 14. DriveBase+ and ReCogDrive-8B RL across corruptions. Plans projected onto the front camera, with a bird’s-eye inset; scores
+are the PDMS of DriveBase+ and ReCogDrive-8B RL, each with its Tab. 2 inference settings; labels name the term that zeros the score.
+Clean
+Blur 2
+Blur 3
+Blur 4
+Blur 5
+Blur 6
+Blur 8
+Control
+94.42
+95.23
+94.71
+91.96
+86.37
+0.00 off-road
+0.00 off-road
+DriveBase+
+93.92
+94.86
+94.91
+94.13
+92.69
+91.72
+91.45
+Ground truth
+DriveBase+
+Equal-update control
+Fig. 15. One scene across blur strengths. Top: the equal-update control; bottom: DriveBase+. The control fails from radius 6 on, where
+DriveBase+ keeps following the lane.
+S. Transfer of the Augmentation Recipe
+The augmentation transfers to two other planners and benchmarks, as Sec. 5.3 states.
+AutoVLA on NAVSIM.
+We train AutoVLA in GWMDriveVLA with supervised training without chain-of-thought for 2,690
+updates, with and without the blur4 and dim050 augmentation of Aug-IL, for two training seeds. All models start from
+the released base model, and the lower clean score than that of the released AutoVLA reflects the absence of reasoning and
+RL. Tab. 41 averages the two seeds per token. Augmentation leaves the clean score unchanged, with a difference of +0.13
+PDMS and an interval of [−0.46, 0.70]. It lowers the seen drop by 1.31 PDMS and the unseen drop by 0.37 PDMS, both with
+intervals that exclude zero.
+Tab. 41. Augmentation for AutoVLA on NAVSIM navtest, scores averaged over two training seeds; ∆: with minus without augmentation.
+Model
+Clean blur4 dim050 motion JPEG
+noise
+Seen drop Unseen drop
+SFT
+76.65
+75.44
+73.80
+76.06
+74.95
+76.38
+2.03
+0.85
+SFT + aug. 76.79
+76.12
+76.01
+76.52
+75.69
+76.69
+0.72
+0.49
+∆aug.
++0.13 +0.68
++2.21
++0.46 +0.74 +0.31
+−1.31
+−0.37
+OpenDriveVLA on nuScenes.
+We fine-tune OpenDriveVLA-0.5B from its released weights for one epoch with two seeds,
+with and without the augmentation, and evaluate the average L2 error under the ST-P3 protocol on all 6,019 validation samples.
+Tab. 42 averages the two seeds per sample and resamples the 150 scenes. Augmentation lowers the increase of L2 under the
+33
+
+
+Clean only
+Augmented
+Frozen VLM
+0.00 off-road
+Equal-update control
+0.00 off-road
+Adapted VLM
+0.00 collision/off-road
+DriveBase+
+94.82
+Ground truth
+DriveBase+
+Other paths
+Fig. 16. The four paths of the adaptation 2×2 under blur radius 6. Rows: VLM frozen or adapted in the three additional IL epochs;
+columns: clean or augmented inputs in those epochs.
+seen corruptions by 0.53 cm, with an interval of [0.17, 0.85], mostly under blur4, without a significant change on clean
+inputs. On real night scenes of the validation set, the augmented model has a lower L2 for both seeds.
+Tab. 42. OpenDriveVLA augmentation on nuScenes; mean L2 (cm), lower is better; ∆: fine-tuned with minus without augmentation.
+Model
+Clean blur4 dim050 motion JPEG
+noise
+Seen incr.
+Released weights
+34.80
+36.40
+35.40
+35.70
+35.70
+35.70
+1.10
+Fine-tuned
+33.30
+34.90
+33.70
+33.70
+33.70
+33.90
+1.00
+Fine-tuned + aug. 33.20
+34.00
+33.40
+33.40
+33.50
+33.60
+0.50
+∆aug.
+−0.10 −0.90
+−0.30
+−0.30 −0.20 −0.30
+−0.53
+Part V. Action-Head Analyses
+T. Sensitivity of the Action-Head Comparison
+The ranking of action heads in Tab. 3 holds when the alternative heads are retuned.
+Tuning of the Alternative Heads.
+We retrain the regression head and the discrete vocabulary of Tab. 3 with IL seed 1 under
+four further settings on the same cached features and schedule for 128 epochs: the MLP head with a learning rate of 3 × 10−4,
+and vocabularies of 1,024, 4,096 and 8,192 actions with learning rates of 10−4 or 3 × 10−4. As Tab. 43 lists, no setting closes
+the gap. Against Base-IL with the same seed, clean PDMS stays 6.79 to 15.38 lower and the drop under blur4 7.53 to 23.22
+higher, all with intervals that exclude zero. The largest gain over the original head, +2.29 clean PDMS for the 1,024-action
+vocabulary, still leaves it 11.48 behind Base-IL. The ranking of the action heads does not come from their tuning. Intervals
+reflect evaluation uncertainty for one training seed.
+Visual Context of the Planner.
+Replacing the sequence of VLM hidden states by its average at inference lowers Base-IL to
+between 64.18 and 64.26 PDMS under every condition we test, clean inputs, blur4, blur radius 6, brightness 0.25, motion
+blur 25, JPEG quality 5 and noise 50, a loss of 22.77 [21.34, 24.14] PDMS on clean inputs. The planner draws its visual
+information from the token sequence, and the corruptions act through it.
+34
+
+
+Tab. 43. Retuned alternative action heads on NAVSIM navtest, IL seed 1. Drop: clean minus blur4 PDMS. ∆: paired change with 95%
+interval against Base-IL with the same seed, which reaches 86.96 clean PDMS and a drop of 4.42, or against the original head of Tab. 3.
+Against Base-IL
+Against original head
+Setting
+Clean blur4
+Drop
+∆Clean
+∆Drop
+∆Clean
+MLP, lr 3 × 10−4
+80.17
+68.22
+11.95
+−6.79
+[−8.02, −5.55]
++7.53
+[5.58, 9.40]
+−0.55
+[−1.22, 0.17]
+Vocabulary 1,024, lr 10−4
+75.48
+61.54
+13.94
+−11.48
+[−12.79, −10.13]
++9.52
+[8.11, 10.90]
++2.29
+[1.38, 3.23]
+Vocabulary 4,096, lr 3 × 10−4
+72.34
+49.87
+22.47
+−14.62
+[−16.06, −13.17]
++18.05
+[15.45, 20.70]
+−0.85
+[−1.60, −0.13]
+Vocabulary 8,192, lr 10−4
+71.58
+43.95
+27.64
+−15.38
+[−16.99, −13.66]
++23.22
+[20.39, 25.86]
+−1.61
+[−2.48, −0.71]
+U. Full-Precision Values of the Ablation
+Tab. 3 of the main paper rounds scores to two decimals and computes every change before rounding, so a printed change can
+differ by 0.01 from the difference of two printed scores. Tab. 44 lists the same results with three decimals together with the
+95% intervals behind its significance marks, from the log-level bootstrap with 5,000 resamples and seed 20271003. Removing
+the navigation command is the closest case, with an interval that ends at 0.001.
+Tab. 44. Full-precision values of Tab. 3, means over three IL seeds on NAVSIM navtest. ∆Clean: paired change from Base-IL. Drop red.:
+reduction of the clean-to-blur4 drop.
+Variant
+Clean
+∆Clean
+95% interval
+Drop red.
+95% interval
+Base-IL: diffusion, 5 steps
+86.827
+–
+–
+–
+–
+flow matching
+86.524
+−0.303
+[−0.553, −0.063]
+−0.134
+[−0.438, 0.170]
+MLP regression
+80.942
+−5.885
+[−6.935, −4.848]
+−7.719
+[−9.269, −6.125]
+discrete vocabulary
+73.361
+−13.466
+[−14.866, −12.013]
+−23.282
+[−25.387, −21.117]
+no navigation command
+86.623
+−0.204
+[−0.426, 0.001]
++0.200
+[−0.084, 0.482]
+no ego state
+86.198
+−0.629
+[−0.913, −0.362]
+−0.609
+[−0.967, −0.246]
+3 denoising steps
+86.834
++0.007
+[−0.123, 0.146]
++0.049
+[−0.143, 0.229]
+35

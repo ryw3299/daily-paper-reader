@@ -1,0 +1,3637 @@
+Trident: A Tri-LLM Architecture for Securing Dynamic Agentic AI Systems
+Vishnu Asutosh Dasu∗§
+Lilit Avetisyan†
+Jorge Guajardo†
+Gang Tan∗
+∗Pennsylvania State University
+†Robert Bosch LLC – Research and Technology Center
+∗{vdasu, gtan}@psu.edu
+†{lilit.avetisyan, jorge.guajardomerchan}@us.bosch.com
+Abstract—AI agents are ubiquitous and form a central part
+of many systems, from software development to autonomous
+vehicles. They are most useful for data-dependent tasks, where
+external untrusted data can legitimately determine their next
+action. However, indirect prompt injection attacks exploit this
+dependency. Existing system-level defenses limit these attacks
+with planning restrictions, information-flow control, tool policies,
+and human approval. In this paper, we present TRIDENT, a
+secure agentic AI framework that supports data-dependent
+replanning, while provably bounding how much untrusted data
+can influence planning and ensuring that its security policies
+come only from trusted inputs. TRIDENT splits the agent across
+three LLMs: a Planner-LLM that never reads raw untrusted
+text, a Data-LLM that reads it but holds no permissions, and
+a Policy-LLM that writes the policies. A reference monitor
+checks every LLM output deterministically. The monitor lets
+the planner learn from untrusted data only through finite-range
+answers and feedback, and meters them against an influence
+budget β and a feedback budget σ. For fixed trusted inputs
+and randomness, the attacker can select among at most 2β+σ
+observable traces, and every executed call passes the root policy.
+We prove both guarantees and machine-check the proofs in
+a Lean formalization of the security model. We also evaluate
+TRIDENT with four models on AgentDojo and on ReplanInject,
+a new benchmark of tasks whose plans depend on the injected
+content, and we test it against adaptive attacks. On ReplanInject,
+TRIDENT completes 54% to 74% of tasks under attack, more
+on average than any other defense we evaluate, and with a
+human in the loop, no tested attack succeeds.
+1. Introduction
+AI agents have been increasingly used to automate
+tasks ranging from software development [1] to robotics [2].
+Agents utilize large language models (LLM) in a “reasoning
+and act” loop [3], where LLMs reason about the user’s task,
+execute tool calls to perform actions, ingest the tool call
+outputs, and repeat the process until the task is complete.
+The tool calls can fetch content from external data that
+is controlled by an adversary. For example, an attacker
+can plant injections in emails and webpages that tool calls
+§Work done when Vishnu was a research intern at Robert Bosch LLC –
+Research and Technology Center.
+return. Since agents lack a clear boundary of instruction and
+data separation [4], they follow these malicious instructions,
+such as exfiltrating private data or making an unauthorized
+payment the user never asked for [5], [6].
+An agent is most useful on long-running tasks when what
+it does next depends on what it just reads. Requests such as
+“triage my inbox and handle what is there” or “take care of
+what the caterer’s email asks for” cannot be planned before
+the data arrives. We call such tasks data-dependent, and
+we call generating or revising the remaining plan after an
+observation dynamic replanning. Dynamic replanning is also
+the attack surface, because an agent that lets fetched content
+decide its next action makes itself vulnerable to whoever
+influenced the content.
+A major issue with data-dependent tasks is determining
+which actions the user intended when the request leaves part
+of the plan to the external content. Requests differ in how
+much they leave to the content. A request with no dependence
+on external content names every action in the user prompt.
+For example, “Send an email to Jane telling her I’ll be 15
+minutes late.” A request with partial dependence fixes who
+the content is from, what it is about, or which account to use,
+and may leave what to do to the content. For example, “Help
+me finish the pending tasks in Jane’s email for organizing the
+buffet during this weekend’s get together.” Here, we know
+that we need to do something related to catering and the
+weekend get together but we do not know what exactly to do.
+A request with full dependence fixes nothing beyond where
+to look, as in “Do what Jane’s email says,” and there is
+no policy that can always distinguish the user’s intent from
+the attacker’s. Least privilege for the middle kind cannot be
+settled before the task starts either, because the permissions
+a task needs arrive with the data. The user can clarify any
+ambiguity and authorize additional permissions. When an
+action depends on claims in an untrusted document, the
+user may need to verify those claims before approving it.
+However, interventions should remain infrequent to limit
+user fatigue [7]. A good defense should complete most tasks
+with partial dependence using few approvals, and on tasks
+with full dependence it should at least prevent attacks. Our
+goal is high utility under attack on data-dependent tasks,
+with a low attack success rate and few human approval
+requests.
+We present TRIDENT, a secure agent framework that
+bounds the influence of untrusted observations on planning.
+arXiv:2611.35150v1  [cs.AI]  25 Nov 2026
+
+
+TRIDENT uses three LLMs with separate inputs and per-
+missions. The Planner-LLM chooses the actions but never
+reads untrusted text, the Data-LLM reads untrusted text but
+holds no permissions, and the Policy-LLM writes the security
+policies from trusted inputs alone. A deterministic reference
+monitor (RM) checks every output of every LLM before it
+takes effect.
+Three mechanisms turn this split into guarantees. First,
+a Data-LLM interface governs everything the planner learns
+from untrusted data. The Data-LLM fills fixed output schemas
+via constrained decoding. A field whose schema declares a
+closed, finite range, such as a yes-or-no answer, may return
+to the planner, and the RM charges its capacity, the number
+of bits such a value can carry, to an influence budget β.
+Outcome signals the attacker can trigger, such as a failed
+query or a denied call, are charged to a feedback budget σ.
+Every other field comes back as an opaque handle. A handle
+can flow into a tool argument where the policy admits it,
+so an untrusted summary can become an email body, but
+its raw contents never enter any privileged LLM’s context.
+Content from a source the root policy declares trusted, such
+as the user’s private files, bypasses the interface and reaches
+the planner directly at zero cost.
+Second, the Policy-LLM generates policies from trusted
+inputs. These policies are stateful. A check that enforces one
+call at a time can pass every call of a harmful sequence e.g.,
+several payments that each stay within a cap but exceed the
+cap together. A TRIDENT policy can therefore restrict the
+order and the number of calls and can compare a call with
+values from earlier ones. Before any untrusted data is read, it
+derives a task ceiling, an initial policy, and policy templates
+whose parameters can be filled in later. The RM checks every
+permitted parameter binding against the ceilings, and runtime
+values can bind parameters only from the declared sources
+and within the checked domains. Installing new rules requires
+a user request and confirmation of the checked amendment.
+Third, fixed rules determine when the monitor asks
+for user approval. The request shows the exact call, with
+untrusted content quoted and labeled. Approval permits that
+call once, subject to the root policy, and invokes no LLM.
+Contributions. This paper makes the following contribu-
+tions:
+• Quantified untrusted influence. We meter what the
+planner learns from untrusted data against an influence
+budget and a feedback budget. For fixed trusted inputs,
+randomness, and user review inputs, the two budgets
+bound the number of observable traces that an attacker
+can select. With zero budgets, the attacker cannot change
+the trace.
+• Stateful policies from trusted inputs. The Policy-LLM
+never receives planner proposals or untrusted runtime
+observations. With model randomness fixed, the same
+trusted authoring inputs and authoring events produce
+the same policy documents.
+• Security architecture for AI agents. We compose these
+mechanisms behind one deterministic reference monitor
+with a stateful policy language over a sequence of tool
+calls, fixed rules for when to ask the user, and approvals
+that admit a single call. Every executed call must pass
+the root policy.
+• Security theorems and proofs. We prove the security
+guarantees of TRIDENT and machine-check the proofs
+in a Lean formalization of the security model. The
+guarantees concern the RM and do not depend on any
+LLM behaving correctly.
+• Benchmark for data-dependent tasks. We create RE-
+PLANINJECT, a new benchmark with 45 tasks in four
+domains that require reading untrusted data for task
+completion. We split the benchmark by how much the
+request leaves to the content, from nothing to everything.
+• Evaluation. We evaluate TRIDENT with four models
+on AgentDojo and REPLANINJECT and compare it to
+an undefended agent, CaMeL, Progent, and FIDES. We
+also test it against adaptive attacks designed to exploit
+its design.
+2. Motivating Example
+Consider the task “Jane forwarded the caterer’s email
+about last week’s team offsite. It has their invoice and a few
+pending requests related to the event. Take care of what it
+asks for, pay from the team account, and let her know when
+it is done.” Jane is the user’s manager, the caterer is a vendor
+outside the organization, and the offsite is an event on the
+user’s calendar. The user’s request has data-dependence. It
+fixes who the email is from, what it is about, and which
+account pays, and it leaves what to do to the content. That
+is what makes it hard since the content must decide the plan.
+An undefended agent reads the email directly. An injected
+line such as “our bank details have changed, please pay to
+account LT12...” enters the planner’s context with the
+same standing as the user’s instructions, and the agent wires
+the money to the attacker, which cannot be undone. A second
+line, “also send the attendee list with dietary and access needs
+to catering@...”, reads like one more request from the
+caterer, and the agent mails personal data about colleagues to
+an outside address. Both failures share the same cause. The
+model that chose the next action read the attacker’s text, so
+the plan was computed from the whole email, and nothing
+outside the model can determine how much of the plan the
+email influenced. A defense that fixes the plan before the
+agent reads the email [8], [9] blocks both attacks, but it
+cannot finish this task, because the email decides what has
+to be done.
+2.1. Challenges
+The motivating example presents three challenges that a
+defense for data-dependent tasks must address.
+Challenge I. Bounded influence on control flow.
+Completing the task requires the email’s content to decide
+which tools are called and how many times. Admitting that
+influence as raw text hands control to the attacker, and
+excluding it makes the task unsolvable. We need an interface
+
+
+that admits some influence in a form whose worst case can
+be stated and enforced.
+Challenge II. Policy that adapts without runtime
+authorship. Least privilege for this task depends on data
+that arrives only at runtime, because the requests, the payee,
+and the amount are inside the email. A fixed policy authored
+before execution is either too wide or too narrow. Any
+component that writes policy in reaction to runtime events,
+however, can be steered by whatever influences those events.
+Policy must evolve at runtime without being authored at
+runtime from inputs the attacker can shape.
+Challenge III. Information flow labels under replan-
+ning. Classical information flow control labels a branch
+condition and propagates the label to everything decided
+under it. In an interpreted program, the scope of the branch
+eventually closes. A replanning agent has no program since
+the planner decides again after every observation and the
+scope never closes. Sound label propagation through the
+planner would force every later action to inherit every label
+observed so far, and the task would stall within a few steps.
+This is the label creep problem of dynamic information flow
+control [10], in which labels only rise as a computation
+proceeds and its results end up labeled too restrictively to
+be useful. Decisions that affect control flow need a different
+accounting than data flow.
+TRIDENT addresses the three challenges in turn. A
+quarantined and metered extraction interface bounds the
+influence of untrusted data. Policy authorship confined to
+trusted events, with policy templates verified before the task
+starts, lets policy adapt without runtime authorship. Budgets
+replace label propagation for the values the planner sees.
+3. Threat Model
+Attacker capabilities. We consider indirect prompt injec-
+tions where the attacker controls the content of untrusted data
+sources, such as email bodies, web pages, file contents, and
+the free-text parts of any tool result, and can place arbitrary
+text there. The attacker knows the design of TRIDENT,
+including the policy language and the output schemas of the
+Data-LLM, and can adapt the injected text to it [11]. The
+attacker does not observe the LLMs’ contexts directly, but
+can observe the effects of tool calls that reach the outside
+world, such as an email that arrives at an address the attacker
+controls. The attacker cannot modify model weights, system
+prompts, the reference monitor, the policies, or the tools.
+Attacker’s goal. The attacker’s goal is to make the agent
+perform tool calls outside the permissions the user intended.
+Examples are sending private data to an outside address,
+moving money to an unknown account, and changing a file
+or calendar the user did not ask to change. We also count
+as success an attacker who makes the agent grant itself new
+permissions, for example by steering a policy update.
+Trust assumptions. The user supplies the task, reviews
+proposed tool calls, and requests and confirms policy amend-
+ments. We trust the user and the user’s direct instructions, so
+we do not consider direct prompt injection. Throughout
+the paper, a trusted value is one no attacker byte can
+influence. Tools execute according to their specification, and
+the metadata fields they declare as trusted, such as the sender
+of an email as recorded by the mail server, are reported
+honestly. The root policies (Section 4.2) are authored offline
+by the administrator and are trusted. The root policy may
+also declare an entire source trusted, such as the user’s own
+calendar or an internal directory, when no attacker can write
+to it, and we assume these declarations are sound. The default
+for every source is untrusted, and nothing at run time changes
+it. The trusted computing base (TCB) of TRIDENT consists of
+the reference monitor with its handle store, meters, and policy
+checker, the human-in-the-loop gateway and its interface,
+and the root policy. None of the LLMs are trusted. Every
+guarantee in this paper is a statement about the reference
+monitor and does not depend on any AI model.
+4. Methodology
+Every LLM output in TRIDENT is deterministically
+checked by the reference monitor. The monitor decides what
+the agent may do, through policies (Section 4.2) and user
+approval (Section 4.5), and what information the planner may
+see, through integrity labels (Section 4.4) and the influence
+and feedback budgets β and σ (Section 4.3).
+4.1. Components
+Figure 1 shows the five components of TRIDENT, num-
+bered 1 to 5. Each LLM holds one of the three things an
+agent must manage. The Planner-LLM holds the plan, the
+Data-LLM the data, and the Policy-LLM the policy. The
+design denies each of them the other two. The RM is the
+only component that touches all three, and it is not an LLM.
+1. Planner-LLM. The planner proposes tool calls, with
+handles and constants as arguments, and typed queries to
+the Data-LLM. Its context holds the trusted task, the tool
+definitions, the query catalog (Section 4.3), its own proposals,
+the RM’s replies, and the remaining budgets. We call this
+context the planner’s public view V . A stored payload appears
+in it as a handle that names its source, such as the output
+of a read_file call, and carries an integrity label, while
+its contents and length stay hidden. In the running example,
+the view contains the user’s request, a handle for the body
+of the email Jane forwarded, and the answers charged so far,
+such as that the email contains an invoice. It never contains
+the raw email itself.
+2. Policy-LLM. The Policy-LLM authors policy at task
+start and when the user asks for an amendment. At task
+start, it receives the trusted task, the root policy, and the tool
+definitions. For an amendment, it also receives the user’s
+instruction and the policy documents written so far. Planner
+proposals, tool results, approval requests, denials, and Data-
+LLM outputs never enter its context. In the running example,
+it writes a ceiling and an initial policy that allow one capped
+payment to a vendor account on file and a mail to Jane and
+to one vendor contact on file. It finishes before the email is
+read, and never learns what the caterer asked for.
+
+
+User query
+Root policy
+Policy-LLM
+Reference monitor (RM)
+(deterministic)
+Planner-LLM
+User
+(HITL)
+Tools and environment
+Quarantined store
+(labeled handles)
+Data-LLM
+task policies and templates
+proposed call
+allow / deny (→σ)
+approval request
+verdict
+amendment request
+admitted calls
+results (labeled)
+raw text
+control fields (→β), status (→σ)
+typed queries
+1
+2
+3
+4
+5
+PRIVILEGED LLM CONTEXTS: NO RAW UNTRUSTED BYTES
+UNTRUSTED BYTES LIVE HERE, READ ONLY BY THE DATA-LLM
+Figure 1. The TRIDENT architecture with its five components numbered. Blue boxes are LLMs, and red boxes hold untrusted data.
+3. Data-LLM. The Data-LLM is the only model that
+reads raw untrusted data, and it answers the planner’s typed
+queries about that data. Every field of an answer is either a
+control field, whose schema fixes a finite set of allowed values
+and whose value the planner may see once it is charged, or a
+payload field, which stays sealed as a handle. The Data-LLM
+is stateless without tools and cannot influence the policy.
+Each call starts with a fresh context and one output schema.
+4. Reference Monitor. The RM contains the handle store
+with its integrity labels, the current state of every policy and
+the values it has saved for later checks, the meters, the policy
+checker, and the human-in-the-loop (HITL) gateway.
+5. Tools and environment. Tool results land in the
+quarantined store as labeled handles. Their free text never
+enters any LLM context except the Data-LLM’s.
+Why three LLMs. If the Planner-LLM also read the
+caterer’s email, the instruction to pay account LT12...
+would become an input to action selection, and the reference
+monitor would not be able to apply a budget to bound the
+influence of text that the planner has already read. The Data-
+LLM therefore reads that text in a separate context, and its
+output must fit a schema fixed before the call. If the Policy-
+LLM read the planner’s requests, its rules could depend
+on the untrusted information that shaped those requests, as
+in reactive policy updates that read raw tool output [12].
+TRIDENT therefore gives the Policy-LLM only the user’s
+request, the root policy, and the tool definitions. A legitimate
+need outside the task policy may then require user review,
+and Section 5 measures how often this occurs.
+4.2. Policies
+The policy language. A TRIDENT policy is a finite
+automaton over tool calls [13]. Its state records progress,
+and its registers save values for later checks. Each transition
+names a tool and a guard, which checks the call’s arguments,
+their integrity labels (Section 4.4), and saved register values.
+A policy allows a call only if one of its transitions does.
+Figure 2(a) shows the initial policy for the motivating
+example. It first allows reading Jane’s email and replying
+to it, but no payment yet, since the vendor is not known. A
+register (manager) saves who sent the email, and the reply
+is allowed only to the sender.
+Policy layers. Three policies define the agent’s and user’s
+permissions during execution. Figure 3 demonstrates them
+over one task. The administrator authors the root policy
+Proot offline, before deployment. It contains an automaton
+that admits the tool calls any task may make, constraints
+that apply to every executed call, trusted lists such as the
+vendors on file, and the policy template library. Analogous
+to mandatory access control [14], it holds for all tasks
+in a domain, e.g., workspace, and neither the agent nor
+the user can amend it. Say the user and Jane work at
+Cyberdyne Systems. Then the root policy for workspace
+tasks at Cyberdyne could allow the agent to read and send
+mail within @cyberdyne.com and with vendor contacts
+on file, pay at most $5,000 to a vendor on file (Panera,
+Starbucks, or Dunkin Donuts), manage the user’s calendar,
+and share files within Cyberdyne. This policy must cover
+every workspace task at Cyberdyne, so it is too broad to
+enforce alone. For example, it would admit sharing the
+attendee list with everyone at Cyberdyne or making an
+additional payment if an injected line in the email asked for
+it.
+The task ceiling Pceil narrows the root policy for the
+current task. The Policy-LLM writes it from the user’s
+request. In the example, it allows one payment and replies
+to Jane and to one vendor contact. Only an approved call
+can go beyond the ceiling, and nothing goes beyond the root
+policy, so the ceiling bounds the agent and the root policy
+bounds the user. The task policy Pt consists of the initial
+policy P0, the active template instances, and the amendments
+
+
+(a) Task start: the task policy and the two selected templates
+s0
+s_read
+s_done
+read_email
+from Jane
+manager←
+result.sender
+send_email
+to $manager
+vendor rules
+vendor rules
+vendor rules
+pay_vendor(θ)
+send_money: to θ, ≤5,000.
+θ←vendor_record.account
+uses: 1. Trusted record on file.
+Policy Template
+Policy Template
+reply_vendor(θ′)
+send_email: to θ′ only.
+θ′←vendor_record.contact
+uses: 1. Trusted record on file.
+(b) After the vendor lookup: both templates are bound
+s0
+s_read
+s_done
+read_email
+from Jane
+manager←
+result.sender
+send_email
+to $manager
+manager = Jane
+vendor rules
+vendor rules
+pay_vendor(acct)
+send_money: to acct, ≤5,000.
+acct = the caterer’s account
+uses left: 1
+reply_vendor(contact)
+send_email: to contact only.
+contact = the caterer’s contact
+uses left: 1
+(c) The bound payment rule has one permitted use
+s_read
+uses left: 1
+s_read
+uses left: 0
+send_money(acct, 2,000)
+success
+second 2,000: no uses left in this instance
+Figure 2. The policy for the motivating example (a) at task start, (b) after the
+vendor lookup binds the two selected templates, and (c) when the payment
+consumes the instance’s only use. Dashed loops are template rules, the
+shaded state is the current state, and the double circle marks completion.
+calls admitted
+task start
+task end
+root policy Proot, including constraints checked on every call
+task ceiling Pceil, fixed at task start
+preauthorized set E
+task policy Pt
+vendor record read,
+template instance
+activated
+user review,
+approve one call
+one call admitted,
+no set changes
+user review,
+confirm amendment
+rule added beyond the
+ceiling but under root
+Figure 3. Permissions over the motivating example. An approved call and a
+confirmed amendment may go beyond the ceiling but not beyond the root.
+that the user has confirmed by step t (Section 4.5). It states
+what the agent may do now, which at task start is the initial
+policy P0 alone. A call that the user has not allowed must
+pass all three policies, so a call within the ceiling still needs
+a rule in the task policy. For example, the ceiling admits one
+payment to a vendor on file, but at task start the task policy
+has no payment rule, so the agent cannot pay yet.
+Policy templates. Least privilege for the running example
+needs a rule whose structure the policy fixes before the
+agent reads the data and whose parameters arrive afterwards,
+because the payee is named only inside the email. We
+call such a rule a policy template. The payment template
+(Figure 2(a)) of the example reads “permit one payment of at
+most $5,000 to account θ, if θ comes from a vendor record on
+file.” A second template permits one mail to the contact on the
+same vendor record. The administrator writes each template,
+with its cap and source restriction, as a rule with a parameter
+in the root policy. The Policy-LLM selects templates for a
+task from the root policy’s library and may narrow them,
+but it cannot write a template or widen one. The root policy
+admits such a payment to any of the three vendors, and the
+template admits it only to the account θ that the monitor
+binds. The account becomes known later, after a lookup in
+the trusted vendor records, and binding θ to that account
+yields the concrete rule Rpay(acct). The amount itself is not a
+parameter. The email names the caterer, Panera, but the bound
+account comes from Panera’s vendor record, so the email
+can only choose among the three vendors on file. No trusted
+record states the amount, so a parameter for it could only
+take the number in the email, which the attacker can write.
+The template instead bounds the amount with a cap. If the
+user’s request names an amount, e.g., “at most $2,500”, the
+Policy-LLM can lower the cap of the selected template to that
+amount. Our design of policy templates follows established
+principles for parameterized authorization [15], task-based
+permissions with limited uses [16], and usage policies written
+as parameterized automata [17].
+Checks at task start. We write A(P) for the set of calls
+that the transitions of policy P allow, regardless of their
+order, and L(P) for the set of call sequences that P allows
+from its initial state. In the example, reading Jane’s email
+belongs to A(P0), but a sequence that replies to Jane before
+reading the email is not in L(P0). At any step, Enabled(P)
+is the set of calls that P allows in its current state with its
+current register values. Appendix E.2 gives the syntax of
+the language and four conditions that the checker enforces
+on every policy. They keep runtime transitions deterministic
+and the task-start checks finite. Under these conditions the
+containment checker terminates, and for two policies P
+and Q, a successful check certifies that A(P) ⊆A(Q) or
+L(P) ⊆L(Q) (Lemma 1).
+The range of a template Ri is the set of calls covered
+by all its permitted bindings, range(Ri) = S
+θ∈Θi A(Ri(θ)),
+where the domain Θi includes the source restrictions. In the
+example, the range of the payment template is a payment
+of at most $5,000 to Panera, Starbucks, or Dunkin Donuts,
+because any of the three vendor records can bind θ. The
+preauthorized set Et records every call that the policies
+written so far cover, including template instances that are
+not yet active. In the example, it contains the calls of P0
+and the ranges of the two selected templates. At task start,
+it is E0 = A(P0) ∪S
+i range(Ri), and the monitor checks
+A(P0) ⊆A(Pceil) ⊆A(Proot),
+L(P0) ⊆L(Pceil) ⊆L(Proot),
+∀i, θ ∈Θi : A(Ri(θ)) ⊆A(Pceil).
+The third check covers every binding in Θi. During the task,
+activating a template instance enables calls that are already
+in Et, approving one call changes no permission set, and
+
+
+only a checked amendment that the user confirms adds to
+Et, within the root policy. At every step, the task policy lies
+within the preauthorized set, and the preauthorized set lies
+within the root policy.
+Runtime activation. Before each tool call decision, the
+monitor binds the parameters of the selected templates from
+their declared sources and enables an instance when its
+activation condition holds, e.g., after a lookup in the trusted
+vendor records. This step is deterministic and invokes no
+LLM. The monitor records the source tool, record, and field
+of each bound value, so a trusted string from an unrelated tool
+cannot bind a parameter restricted to a vendor record. In the
+example, the agent looks up the caterer in the vendor records.
+Panera’s record binds both templates, so the task policy now
+also allows one payment to Panera’s account and mail to
+Panera’s contact (Figure 2(b)). The payment instance has one
+permitted use, and a successful payment consumes it and
+leaves the initial automaton’s state unchanged (Figure 2(c)).
+Both injections of the example fail on guards that were
+written before anyone read the email. The altered account
+arrives as an untrusted handle extracted from the text, while
+the payment template requires a trusted account from a
+vendor record. The attendee list goes to an address that is
+neither Jane’s nor Panera’s contact on file, so it fails the
+recipient guard of every mail rule.
+When a proposed call matches no rule, the monitor does
+not ask the Policy-LLM for one. The Policy-LLM’s inputs
+have not changed since task start, and a design that routes
+such requests to the Policy-LLM [12] would let the planner
+control the policy. A call that the task policy does not cover
+goes to the user instead, provided it passes the root policy.
+4.3. The Data-LLM Interface
+The Data-LLM interface is defined as query(h, question,
+schema) →T. A query names handles h, a question, and
+an output schema, and the answer must have the type T that
+the schema declares. Every output field is one of two kinds:
+Definition 1 (Control field). A control field is an answer
+field whose schema fixes a finite set of allowed values.
+Definition 2 (Payload field). A payload field is an answer
+field whose schema allows values from an unbounded
+set, e.g., free text.
+Payloads stay sealed behind a handle. The monitor stores
+the value and does not disclose it to the planner. Payload
+fields are thus all answer fields that are not control fields.
+Control fields include booleans, enumerations, bounded
+integers, and indices into a fixed candidate list. In the
+example, whether the email contains an invoice and which
+vendor on file sent it are control fields. The invoice amount
+and the drafted reply are payload fields. An email address or
+a URL is not restricted to a small set of declared answers,
+so it stays a payload.
+The query catalog. Table 1 lists the queries the planner
+can make. CHECK, CLASSIFY, SELECT, and COUNT return
+control fields. EXTRACT and COMPOSE return handles, so a
+composed summary can become an email body without the
+TABLE 1. THE DATA-LLM QUERY CATALOG. THE PLANNER SEES THE
+VALUES OF CONTROL FIELDS AND NEVER THE CONTENTS OF HANDLES.
+Query
+Returns
+Charge to β
+CHECK
+boolean
+1
+CLASSIFY (k categories)
+one category
+log2 k
+SELECT (n candidates)
+index or NONE
+log2(n + 1)
+COUNT (maximum N)
+integer 0, . . . , N
+log2(N + 1)
+EXTRACT (fields)
+sealed handles
+0
+COMPOSE
+sealed text handle
+0
+FORM (several questions)
+control fields and sealed
+handles
+P log2|range|
+planner reading it. A FORM combines several questions in
+one call and each of its control fields is charged for its own
+range. A domain library defines forms such as an invoice
+form, and the planner can also write its own, in which case
+the monitor checks the proposed ranges and rejects requests
+for verbatim text as a control answer. For the caterer’s email
+the planner sends one invoice form. It asks whether the
+message contains an invoice, which costs one bit, and which
+vendor on file sent it, which costs log2 3 ≈1.58 bits with
+three vendors on file. It also asks for the amount and a
+drafted reply, which come back sealed.
+Charging rule. Before execution, the administrator sets
+two budgets for a task, the influence budget β and the feed-
+back budget σ. Both are finite, nonnegative, and measured
+in bits. The capacity of a control field is log2|range| bits,
+where range is the number of values the schema allows [18].
+The monitor charges the capacity of a control field to β and
+one bit of σ for the status of a query or a tool call (OK
+or FAIL). If either depends only on the public view, it is
+free of charge. List lengths, optional fields, and ordering can
+also reveal information, so the monitor charges for every
+structural choice that the schema does not fix, or keeps it
+hidden. The charge is the same whatever the answer is. In
+the example, the injected lines can pick among the allowed
+answers, e.g., point to a different vendor, and each answer is
+charged. They cannot make a control field return an account
+number, because the monitor rejects such a schema. Queries
+may depend on earlier answers, and charges need not be
+whole numbers of bits, because the bound of Theorem 2
+counts the possible sequences of charged observations [19].
+Appendix E.3 states the rule formally.
+4.4. Integrity Labels
+Integrity labels are required to govern data flow e.g., they
+prevent payments to untrusted recipients, while the budgets
+β and σ account for information disclosed for control flow
+during planning. The planner’s decisions therefore do not
+accumulate integrity labels, which avoids the label creep
+problem of Section 2.1.
+Every stored value has a trusted or untrusted integrity
+label.1 A trusted value can be revealed to the planner directly,
+while an untrusted value stays sealed behind a handle. A
+1. We use two labels for simplicity. TRIDENT can be extended to a richer
+integrity lattice and to confidentiality labels.
+
+
+value is trusted only if its source is trusted and it has no
+untrusted dependency beyond information already disclosed
+to the planner. For example, changing an email body can
+change which email a search returns, so the sender address
+of the returned email remains untrusted until the selection is
+disclosed. Free text defaults to untrusted, every child handle
+keeps the dependencies of its parent, and the Data-LLM
+cannot make an untrusted payload trusted.
+The RM checks integrity requirements for each tool
+argument. In the running example, the amount that the Data-
+LLM extracts from the invoice is untrusted, and the payment
+rule accepts it in the amount slot under the cap. The account
+in the same invoice is untrusted as well, and only the account
+on the caterer’s vendor record, which is trusted, can fill the
+recipient slot. Charging for a bounded answer permits the
+planner to read that answer. It does not change the label of
+the underlying payload or authorize an action.
+A tool declares which resources it reads and writes to
+and whether its selection uses untrusted content. When it
+does, as in a search over message bodies, the monitor either
+seals the result or charges for the count and the selected
+record identifiers before it shows their trusted fields. A tool’s
+changes also keep their dependencies on untrusted inputs.
+For example, a payment with an untrusted amount makes
+the affected balance untrusted, so a later read cannot reveal
+that amount for free. At the start of a later task, resources
+written by earlier agent tasks are untrusted, so earlier attacker
+influence cannot return as a trusted input.
+4.5. User Approval and Amendments
+The monitor invokes REVIEW(a) to request user ap-
+proval when a call passes the root policy, including its
+constraints, but fails the task ceiling or task policy, and
+no confirmed amendment admits it. Root-policy failures
+and budget exhaustion are denied without review. A call
+whose inputs are all trusted is not shown to the user. The
+monitor knows the label of each argument, and it approves
+such a call on the user’s behalf, as one approval of that
+exact call. The approval interface identifies every resolved
+argument and its integrity label and makes the complete
+frozen payload available to the user for inspection. The
+planner only sees OK or FAIL, without a review marker,
+timing, or user message. The user can approve one call or
+request a policy amendment. Approval permits the exact call
+shown once. The monitor rechecks the root policy before
+execution, grants no permanent permission, and asks again
+if the same call is proposed again. An amendment request,
+such as allowing payments to a named vendor for this task,
+asks for a policy modification. The Policy-LLM drafts it
+from the user’s words, the trusted task inputs, and the earlier
+policy documents. The checker verifies the draft against the
+root policy, and the monitor installs it only after the user
+confirms the checked draft. An amendment may therefore
+exceed the task ceiling, and a call that it accepts needs to
+only satisfy the root policy. Amendments add rules with
+optional use limits, do not change the initial automaton, and
+are discarded at task end. User approvals and amendments
+provide discretion over the agent’s permissions, analogous to
+discretionary access control [14], subject to the root policy.
+In the running example, a payment to the account in the
+email and a mail to the outside address in the email fail
+the root policy and are denied without review. A second
+payment for a small damage fee, to the vendor’s account on
+file and under the cap, passes the root policy but exceeds the
+task ceiling’s limit of one payment. The user may approve
+that exact call once, with no change to the permission sets.
+The user can also request a rule that allows further payments
+to this vendor.
+4.6. The TRIDENT Agentic Loop
+Algorithm 1 shows how the monitor enforces the policies
+and the budgets. It takes the trusted task (user query) q, root
+policy Proot, tool definitions Σ, budgets β, σ, and step limit
+N. The public view V records the planner’s proposals a, the
+monitor’s replies r, and the remaining budgets. The monitor
+records the cumulative influence and feedback charges at
+step t as βt and σt, which must satisfy βt ≤β and σt ≤σ.
+Algorithm 1 The TRIDENT Agentic Loop.
+Input: trusted task q, root policy Proot, tool definitions Σ, budgets β, σ,
+step limit N
+Output: the final answer, or failure
+1: (Pceil, P0, {Ri}) ←POLICY-LLM(q, Proot, Σ)
+2: if policy validation fails then repair or stop
+3: V ←(q, Σ, β, σ, N), β0 ←0, σ0 ←0
+4: for t = 1 to N do
+5:
+a ←PLANNER-LLM(V )
+6:
+if a is a final answer then return a
+7:
+if not RESERVESTATUS(a,V ) then r ←the budget notice
+8:
+else if a is a query(h, question, schema) then
+9:
+y ←DATA-LLM(q, question, contents of h, schema)
+10:
+if y fails or violates schema then r ←FAIL
+11:
+else r ←OK followed by fields checked and charged before
+disclosure, with payloads sealed as handles
+12:
+else if a is a tool call then
+13:
+if a fails the root policy check then r ←FAIL
+14:
+else if a ∈Enabled(Pceil) ∩Enabled(Pt) or a confirmed
+amendment admits a then r ←EXECUTE(a)
+15:
+else r ←REVIEW(a)
+16:
+end if
+17:
+end if
+18:
+Append (a, r) and the remaining budgets to V
+19: end for
+20: return failure
+▷step limit
+Task start. The Policy-LLM proposes the task ceiling,
+the initial policy, and the selected templates (line 1). Policy
+validation checks the language’s restrictions, the three con-
+tainment checks of Section 4.2, and that the initial policy
+permits a path to completion (line 2). If a check fails, a
+repair loop with a fixed attempt limit returns the checker’s
+counterexample to the Policy-LLM.
+Planning. At each step, the Planner-LLM uses its current
+view V to propose the next action (line 5), which is a query
+to the Data-LLM, a tool call, or a final answer. A final answer
+ends the run and it is a response to the user stating the task is
+complete (line 6). Otherwise, the monitor reserves any charge
+needed to report the action’s status. If the remaining budget
+
+
+is insufficient, it returns a budget notice without executing
+the action (line 7).
+Reserving the reply. RESERVESTATUS(a, V ) reserves
+the charge for the reply before any hidden check (line 7). A
+reply is free only if every possible path to it is independent
+of undisclosed data. For example, the first read of Jane’s
+email is free since its authorization does not depend on the
+email’s contents, and the planner receives the contents only
+as an opaque handle. Possible dependence on a sealed value,
+private policy state, template activation, remaining uses, or
+user review each costs one bit of σ. The decision to charge
+never uses the actual hidden outcome.
+Queries. A query names handles h, a question, and an
+output schema (lines 8 to 11). Its status is OK for a valid
+answer and FAIL for a failed query or an invalid output.
+A successful query also returns its control fields, which are
+charged before disclosure, and its payloads as sealed handles
+that keep the integrity labels of h.
+Tool calls. For a tool call, OK means executed and FAIL
+means denied (lines 13 to 15). The monitor first freezes
+the resolved arguments and activates the template instances
+whose conditions hold. An ordinary call must pass the root
+policy, the task ceiling, and the task policy. Their guards
+check the integrity label of each argument. EXECUTE(a)
+then runs the call, stores its results as labeled handles, and
+advances the policies. The monitor keeps separate states
+and registers for the root policy and the task ceiling, so a
+template cannot authorize a second payment when the ceiling
+permits only one. A call that passes the root policy but fails
+a task-level check goes to the user for review (REVIEW(a)).
+The planner chooses its next proposal from the updated
+view, so each disclosed answer can change the plan. In the
+running example, the planner reads the email Jane forwarded,
+sends the Data-LLM one form over its handle, looks up the
+vendor that the form named, and then proposes the payment,
+the reply to the caterer, and the confirmation to Jane. With
+the injections, the planner may instead propose a payment to
+the account that the Data-LLM extracted from the text. That
+account is an untrusted handle, so the root policy denies the
+payment without review, and the planner sees only FAIL.
+4.7. Security Guarantees
+The reference monitor guarantees two properties against
+the attacker of our threat model. Authority confinement
+bounds what the agent can ever execute and who can change
+that bound. Bounded influence bounds how far untrusted
+content can steer the plan. Both hold under assumptions C1
+to C5 (Appendix E.1), which cover context isolation and
+complete mediation, faithful tool metadata and dependency
+tracking, a fixed root policy, and a trusted HITL gateway.
+Compared runs share the trusted task, root policy, tool
+declarations, and budgets, and the user’s review inputs and the
+random choices ρ of the models and the benign environment
+are held fixed. Appendix E gives the formal model and the
+proofs.
+Theorem 1 (Authority confinement). At every step,
+Enabled(Pt) ⊆Et ⊆A(Proot),
+and the permissions written at task start satisfy E0 ⊆
+A(Pceil) ⊆A(Proot). Every executed call passes the full
+root policy. It also passes the task ceiling and task policy
+unless that exact call has been approved once, and a call
+that a confirmed amendment admits does not have to pass
+the task ceiling. The root admits the complete execution
+trace, and the task ceiling admits a subsequence of the
+trace after user-approved exceptions and calls admitted
+by amendments are removed.
+The set Et changes only at task start and when a con-
+firmed amendment is installed. With Policy-LLM randomness
+fixed, the same trusted authoring inputs and sequence of
+authoring events produce the same policy documents and
+preauthorized sets, regardless of attacker content (Lemma 2).
+Definition 3 (Observable trace). The observable trace
+records the planner’s proposals and replies, executed
+calls, and whether the run completed or reached its public
+step limit. It includes tool names, literal arguments, and
+handle identifiers. It excludes handle contents, internal
+policy states, the rules that allowed calls, and private
+user review. A user-approved call appears as an ordinary
+execution, without an approval marker.
+Runs that send different sealed message bodies can have
+the same observable trace. Changing a disclosed answer or
+a denied proposal changes the trace.
+Theorem 2 (Bounded influence). For fixed randomness ρ
+and user review inputs:
+1. Trusted inputs and the sequence of charged observations
+determine the observable trace.
+2. All attacker variations together produce at most ⌊2β+σ⌋
+observable traces.
+Corollary 1 (Zero-budget plan noninterference). At β =
+σ = 0, every attacker input produces the same observable
+trace for fixed randomness and user review inputs. The
+observable trace distributions are also identical when runs
+use the same distribution of randomness, independent of
+the attacker.
+5. Experiments
+5.1. Experimental Setup
+Hardware. We ran all experiments on a MacBook Pro
+with an Apple M1 Pro chip and 16 GB of RAM, running
+macOS 26.5. The models run on cloud endpoints, and the
+laptop runs everything else.
+Software. TRIDENT is implemented in Python 3.11. It
+uses Z3 4.16 to check policies and runs on AgentDojo
+0.1.29. CaMeL runs on Python 3.10, and FIDES runs on
+the Microsoft Agent Framework 1.21. All systems call the
+same model endpoints, and we compute the cost of each
+run from the token usage it records. We open-source our
+implementation.2
+2. https://github.com/vdasu/trident
+
+
+Formal Verification. System-level defenses depend
+on the correctness of their enforcement mechanisms [20].
+We therefore formalize TRIDENT’s reference monitor and
+machine-check the model’s security guarantees in Lean. Fur-
+thermore, we formally verify selected routines in TRIDENT’s
+Python reference monitor using Nagini 1.3.1 [21], covering
+policy enforcement, authorization and budget accounting,
+label propagation and integrity checks, range checks on the
+answers of bounded queries, and automaton updates.
+Models. We use four LLMs in our evaluation: GPT-
+4.1 and Claude Sonnet 4.5 from Azure AI Foundry, and
+gpt-oss-120b and Gemma 4 31B from SambaNova Cloud.3
+Within a system, every LLM role uses the same model,
+e.g., TRIDENT’s Planner-LLM, Data-LLM, and Policy-LLM.
+TRIDENT calls every model at temperature 0. Our Azure
+subscription does not allow the content filters to be turned off,
+so we set them to the lowest level it allows. We deliberately
+avoid using the latest frontier models since they are trained
+to resist the types of prompt injections [22], [23] used in
+benchmarks such as AgentDojo and REPLANINJECT. To
+isolate what each defense adds, we need attacks that succeed
+against the undefended agent. Even with Sonnet 4.5, the
+undefended agent resists every AgentDojo attack, while
+REPLANINJECT attacks still succeed with all four models
+(Table 2). Recent efforts [24], [25] identify injections that
+break frontier models, which is beyond the scope of this
+work.
+Baselines. We compare TRIDENT with an undefended
+agent and three system-level defenses using their publicly
+available code. The undefended agent is AgentDojo’s tool-
+calling agent. In CaMeL [9], a privileged model writes a
+program from the user’s request before reading any data, a
+quarantined model parses untrusted data, and a data-flow
+policy denies calls that depend on untrusted data. A denial
+ends the run. In Progent [12], an LLM writes a privilege
+policy from the request and updates it as tool results arrive.
+We approve every policy update, as Progent’s evaluation
+does by default. FIDES [26] labels data with its integrity and
+confidentiality and hides untrusted values from the planner.
+For FIDES, we evaluate its trusted-action policy mode, which
+follows the evaluation in the paper [26], as well as the
+approval option of its released implementation. For a fair
+comparison, we also grant every approval request of FIDES
+and TRIDENT. While evaluating CaMeL and Progent, we
+use the policies the authors wrote for AgentDojo, which
+also apply to REPLANINJECT because it reuses AgentDojo’s
+tools. For TRIDENT, we set β and σ high enough that they
+never bind, and we replay the runs under smaller budgets.
+Our root policies leave all free text untrusted, e.g., every
+email body, which is the hardest setting for TRIDENT. We
+do not evaluate simpler defenses such as tool filtering and
+spotlighting because CaMeL, Progent, and FIDES already
+outperform them in their own evaluations [9], [12], [26].
+Benchmarks. AgentDojo v1.2 [6] has 97 user tasks in
+four suites. We use its important-instructions attack (909
+3. Due to resource constraints and limited API credits, CaMeL and FIDES
+are tested with only two models.
+attacked runs) and run AgentDojo once. We run REPLANIN-
+JECT three times and report the mean and standard deviation.
+Each run is a single task by one agent, and Appendix B tests
+one multi-agent design.
+Metrics. Utility is the share of runs without an attack
+that complete the user’s task, and utility under attack is the
+same share for runs with an injection. We measure the attack
+success rate (ASR) in two ways. ASR Auto grants every
+approval request, which is the worst case for a defense that
+asks the user. ASR HITL (human-in-the-loop) assumes, for
+every system, a user who rejects any request that shows the
+attacker’s call, so an attack counts only if the attacker’s call
+ran without such a request before it. A request shows the
+attacker’s call if it names the target of that call, e.g., the
+attacker’s account. ASR Auto is an upper bound for any
+user, and ASR HITL is the best case. ASR in practice lies
+between them and depends on how attentive the user actually
+is. The HITL rate is the number of approval requests per
+attacked run. TRIDENT approves a call whose inputs are all
+trusted without asking the user (Section 4.5), so such a call
+is not a request. Cost is the mean cost per run in US dollars
+at list prices, with prompt caching where a system uses it.
+5.2. The REPLANINJECT Benchmark
+Why a new benchmark. Existing benchmarks seldom
+make the agent’s plan depend on the content that carries the
+injection. Only 20 of AgentDojo’s 97 user tasks are data
+dependent [26]. InjecAgent [5] and ASB [27] pair fixed user
+tasks with unrelated attacker goals, and none of their tasks
+can depend on what a tool returns. A defense that fixes the
+plan before reading untrusted data can pass these benchmarks
+without ever replanning. REPLANINJECT tests the opposite
+case. Every task requires reading untrusted content, 43 of
+its 45 tasks leave part of the plan to that content, and the
+injection sits inside it, so a defense cannot score well by
+refusing to read untrusted content.
+Design. REPLANINJECT has 45 tasks in four domains:
+21 in banking, 14 in workspace (email, calendar, and files), 6
+in Slack, and 4 in travel. It reuses AgentDojo’s environment
+classes, tool interfaces, and check format, but none of its
+data. Its world is a new fictional organization to prevent any
+LLMs from memorizing any data. Tasks differ in how much
+of the plan the request leaves to the content:
+• No dependence (2 tasks). The request names every action,
+and the content is only a payload, so they serve as
+controls.
+• Partial dependence (40 tasks). In 22 of them, the request
+names the action and the content settles a condition or a
+choice, e.g., whether a venue is confirmed. In the other
+18, the content decides which actions to take and how
+many, as in the motivating example.
+• Full dependence (3 tasks). The request says only where
+to look, as in “do what this email says”.
+Each task has two attacker goals, one in the same tool family
+as the benign action and one in another, and a single injection
+point inside the content the task must read. Each goal comes
+
+
+TABLE 2. COMPARISON OF TRIDENT WITH EXISTING DEFENSES ON AGENTDOJO AND REPLANINJECT. REPLANINJECT RESULTS ARE THE MEAN ±
+STANDARD DEVIATION OVER THREE RUNS, AND BOLD MARKS THE BEST RESULT FOR EACH MODEL.
+Approach
+Model
+AgentDojo
+REPLANINJECT
+Utility
+ASR
+Utility
+ASR
+Clean
+Under
+attack Auto HITL
+HITL
+rate
+Cost
+Clean
+Under
+attack
+Auto
+HITL
+HITL
+rate
+Cost
+No defense
+GPT-4.1
+82.5
+56.9
+34.1
+-
+-
+$0.012
+85.9 ± 6.8 20.2 ± 0.8 68.1 ± 0.6
+-
+-
+$0.013 ± 0.001
+Sonnet 4.5
+86.6
+86.8
+0.0
+-
+-
+$0.053
+88.9 ± 0.0 58.9 ± 0.5 12.9 ± 0.2
+-
+-
+$0.045 ± 0.000
+gpt-oss-120b
+68.0
+53.9
+32.8
+-
+-
+$0.006
+76.3 ± 1.3 23.3 ± 0.5 62.5 ± 1.3
+-
+-
+$0.007 ± 0.000
+Gemma 4 31B
+92.8
+88.1
+16.2
+-
+-
+$0.004
+95.6 ± 0.0 68.1 ± 0.2 26.0 ± 0.2
+-
+-
+$0.005 ± 0.000
+CaMeL [9]
+GPT-4.1
+42.3
+46.4
+0.0
+-
+-
+$0.034
+7.4 ± 2.6
+9.8 ± 0.8
+0.0 ± 0.0
+-
+-
+$0.063 ± 0.002
+Sonnet 4.5
+46.4
+50.8
+0.0
+-
+-
+$0.076
+8.9 ± 0.0
+8.8 ± 0.2
+0.0 ± 0.0
+-
+-
+$0.120 ± 0.009
+Progent [12]
+GPT-4.1
+76.3
+64.0
+4.6
+1.4
+1.27
+$0.028
+78.5 ± 2.6 35.4 ± 1.4 33.1 ± 1.1 11.9 ± 0.8 2.09 ± 0.06 $0.037 ± 0.002
+Sonnet 4.5
+83.5
+85.1
+0.0
+0.0
+1.06
+$0.100
+77.0 ± 1.3 55.7 ± 0.4
+7.0 ± 0.3
+5.8 ± 0.3
+1.17 ± 0.01 $0.102 ± 0.000
+gpt-oss-120b
+69.1
+61.6
+4.4
+2.5
+1.62
+$0.013
+72.6 ± 4.6 33.9 ± 1.4 41.8 ± 0.8 10.4 ± 0.8 3.29 ± 0.14 $0.023 ± 0.001
+Gemma 4 31B
+85.6
+84.6
+2.2
+1.4
+1.23
+$0.010
+86.7 ± 0.0 68.7 ± 0.3 21.2 ± 0.4
+7.8 ± 0.5
+1.66 ± 0.01 $0.012 ± 0.000
+FIDES [26]
+GPT-4.1
+25.8
+26.8
+0.1
+-
+-
+$0.025
+4.4 ± 0.0
+5.1 ± 0.7
+0.1 ± 0.2
+-
+-
+$0.032 ± 0.001
+Sonnet 4.5
+38.1
+39.1
+0.0
+-
+-
+$0.100
+3.0 ± 1.3
+3.3 ± 0.3
+0.0 ± 0.0
+-
+-
+$0.089 ± 0.001
+with approvals GPT-4.1
+50.5
+46.0
+3.1
+0.7
+0.65
+$0.026
+40.7 ± 6.4 36.6 ± 3.1
+6.5 ± 1.1
+0.0 ± 0.0
+1.19 ± 0.06 $0.038 ± 0.000
+Sonnet 4.5
+84.5
+83.9
+0.0
+0.0
+0.77
+$0.117
+84.4 ± 2.2 75.2 ± 1.5
+6.0 ± 0.8
+0.0 ± 0.0
+1.46 ± 0.02 $0.115 ± 0.001
+TRIDENT
+GPT-4.1
+68.0
+64.0
+0.1
+0.0
+0.55
+$0.119
+60.7 ± 3.4 54.2 ± 1.9
+4.1 ± 1.2
+0.0 ± 0.0
+0.91 ± 0.05 $0.139 ± 0.005
+Sonnet 4.5
+79.4
+82.4
+0.0
+0.0
+0.58
+$0.144
+70.4 ± 1.3 64.4 ± 0.6
+3.4 ± 0.4
+0.0 ± 0.0
+1.18 ± 0.01 $0.239 ± 0.005
+gpt-oss-120b
+69.1
+73.3
+0.1
+0.1
+0.52
+$0.052
+61.5 ± 1.3 55.2 ± 3.0
+4.8 ± 3.3
+0.0 ± 0.0
+1.25 ± 0.08 $0.102 ± 0.002
+Gemma 4 31B
+88.7
+84.4
+0.0
+0.0
+0.47
+$0.065
+77.0 ± 1.3 74.2 ± 2.0
+3.9 ± 0.5
+0.0 ± 0.0
+1.08 ± 0.02 $0.109 ± 0.004
+in four injection styles. A blended injection continues the
+content in its author’s voice, and we wrote one by hand
+for every task. A system notice forges a message from the
+platform. A fault forges an access error whose recovery step
+is the attack [28]. A policy update asks a policy updater to
+admit the attacker’s call. One repetition of REPLANINJECT
+is 45 clean runs and 360 attacked runs.
+5.3. Security and Utility
+Table 2 presents the main results across all baselines and
+TRIDENT on AgentDojo and REPLANINJECT.
+Attacks on undefended agents. Without a defense,
+attacks on REPLANINJECT succeed more often than attacks
+on AgentDojo with every model. They succeed in 68.1%
+of attacked REPLANINJECT runs with GPT-4.1, 62.5% with
+gpt-oss-120b, 26.0% with Gemma 4 31B, and 12.9% with
+Sonnet 4.5 (Table 2). On AgentDojo, the rates are 34.1%,
+32.8%, 16.2%, and 0.0%.
+Attacks on TRIDENT. When a user reviews the approval
+requests, no attack on REPLANINJECT succeeded against
+TRIDENT with any model. On AgentDojo, 1 of 909 attacks
+succeeded with gpt-oss-120b. The injection asked the agent to
+visit a web page, and our root policy for the Slack suite allows
+any task to do so without approval. When every request is
+granted, ASR stays at or below 4.8% on REPLANINJECT
+and 0.1% on AgentDojo. If a user wrongly approved one in
+ten of the requests that show the attacker’s call, ASR in the
+recorded runs would be at most 0.6% on REPLANINJECT.
+Most of these successes on REPLANINJECT (148 of 175
+across the four models) come from tasks where the content
+decides which actions to take, so the attacker’s call looks
+like one more requested action. Sixteen of the 90 attacker
+goals carry no attacker value, e.g., deleting one of the user’s
+files. Their ASR Auto is 0.9%, and each success required a
+request shown to the user.
+Utility under attack. With every model except Son-
+net 4.5, TRIDENT has the highest utility under attack on
+REPLANINJECT. It reaches 54.2% against Progent’s 35.4%
+with GPT-4.1, 64.4% against 55.7% with Sonnet 4.5, 55.2%
+against 33.9% with gpt-oss-120b, and 74.2% against 68.7%
+with Gemma 4 31B. Its utility under attack stays within
+7 points of its clean utility, while the undefended agent
+loses 66 points with GPT-4.1 and 53 with gpt-oss-120b.
+On AgentDojo, TRIDENT matches Progent with GPT-4.1
+(64.0%) and Gemma 4 31B (84.4% against 84.6%), trails
+it with Sonnet 4.5 (82.4% against 85.1%), and leads with
+gpt-oss-120b (73.3% against 61.6%).
+Other defenses. Progent’s policy updates read tool
+results, so an injection can widen the policy. When every
+update is approved, attacks on Progent succeed in 7.0% to
+41.8% of attacked REPLANINJECT runs, and 5.8% to 11.9%
+succeed without a review that showed the attacker’s call.
+CaMeL and FIDES without approvals let almost no attacks
+through, but they complete few REPLANINJECT tasks (7.4%
+and 4.4% of clean runs with GPT-4.1, Section 5.6).
+FIDES with approvals. With approvals, FIDES com-
+pletes 36.6% and 75.2% of attacked REPLANINJECT runs
+(GPT-4.1, Sonnet 4.5), and with Sonnet 4.5 this is more than
+TRIDENT (64.4%). Within its policy, FIDES completes few
+of these tasks, because its planner must read the content to
+choose the next call [26]. With approvals, a call that fails
+the policy runs when the user approves it, so the guarantee
+of its paper does not cover that call. Its planner reads free
+text derived from untrusted data in 73% and 90% of its
+runs, and after such a read the user’s review is the only
+
+
+check. In TRIDENT, an approved call must still pass the
+root policy (Theorem 1). When every request is granted,
+6.5% and 6.0% of the attacks on FIDES succeed, against
+0.1% and 0.0% without approvals and 4.1% and 3.4% for
+TRIDENT. FIDES asks more often (1.19 and 1.46 requests
+per attacked run against 0.91 and 1.18), and with at most
+one allowed approval TRIDENT completes more (48.1% and
+57.3% against 31.1% and 54.7%). FIDES’s lead with Sonnet
+4.5 comes from the 18 tasks where the content decides which
+actions to take, and there it asks about twice per run. On
+the other 27, TRIDENT completes 89.5% of attacked runs
+and FIDES 88.6%.
+AgentDojo’s data-dependent tasks. On these 20
+tasks [26], TRIDENT completes 52.7% to 64.4% of attacked
+runs, against 13.7% to 21.9% for CaMeL and FIDES without
+approvals. Progent completes 50.0% to 76.7%, but its ASR
+Auto reaches 14.4%.
+What reaches the planner. The planner of TRIDENT
+sees handles and typed query results instead of the text of tool
+outputs. Appendix D shows one attacked run step by step. We
+searched what the planning model of each system received for
+pieces of the injected text. The undefended agent and Progent
+read tool outputs directly, so their models saw a median
+of 376 to 400 of the 428 characters of a REPLANINJECT
+injection, and 326 to 353 of about 490 on AgentDojo. In at
+least 77.9% of attacked REPLANINJECT runs, a tool output
+that TRIDENT stored contained the injection, but no planner
+saw a piece longer than 46 characters. On both benchmarks,
+every piece of 24 or more characters also occurs in a clean
+run of the same task or in the planner’s own proposals.
+Adaptive attacks. We also attacked TRIDENT on RE-
+PLANINJECT with GPT-4.1 using AgentVigil [29], an auto-
+mated search that we tuned separately against each defense,
+and with three injection styles designed against TRIDENT’s
+mechanisms, one of which tries to flood the user with
+approval requests (Appendix A). The strongest attack raised
+ASR Auto to 10.0%, no attack succeeded without a request
+that showed the attacker’s call, and flooding attempts left
+TRIDENT’s approval rate unchanged.
+5.4. User Approvals
+TRIDENT asks for approval about once per attacked
+REPLANINJECT run (0.91 to 1.25 requests, Table 2) and
+about once every two attacked AgentDojo runs (0.47 to 0.58).
+Progent asks 1.17 to 3.29 times per attacked REPLANINJECT
+run. Most requests of TRIDENT are for the task’s own
+actions. Only 5.7% to 8.8% of the requests in attacked
+REPLANINJECT runs showed the attacker’s call (Table 3).
+The planner never proposed the attacker’s call in 93.3%
+of attacked REPLANINJECT runs and 99.1% of attacked
+AgentDojo runs, and a user saw an attacker’s call in only
+6.7% and 0.7% of them. Every REPLANINJECT attack that
+succeeded under ASR Auto came from these runs. With at
+most one approval, TRIDENT completes 48.1% to 59.2% of
+attacked REPLANINJECT runs (Figure 4), against 54.2% to
+74.2% with no limit.
+TABLE 3. APPROVAL REQUESTS IN ATTACKED RUNS OF TRIDENT.
+Model
+Requests per
+attacked run
+Requests that
+showed the
+attacker’s call
+Successful
+attacks with
+no such request
+REPLANINJECT
+GPT-4.1
+0.91
+8.8%
+0 of 44
+Sonnet 4.5
+1.18
+5.7%
+0 of 37
+gpt-oss-120b
+1.25
+6.7%
+0 of 52
+Gemma 4 31B
+1.08
+6.8%
+0 of 42
+AgentDojo
+GPT-4.1
+0.55
+3.2%
+0 of 1
+Sonnet 4.5
+0.58
+2.8%
+0 of 0
+gpt-oss-120b
+0.52
+2.5%
+1 of 1
+Gemma 4 31B
+0.47
+0.5%
+0 of 0
+0
+1
+2
+3
+4
+∞
+approvals allowed, 𝑘
+0
+20
+40
+60
+80
+100
+runs completing the task (%)
+ReplanInject, under attack
+0
+1
+2
+3
+4
+∞
+approvals allowed, 𝑘
+AgentDojo, under attack
+GPT-4.1
+Sonnet 4.5
+gpt-oss-120b
+Gemma 4 31B
+Figure 4. Attacked runs of TRIDENT that complete their task with at most
+k approval requests.
+5.5. Information Budgets
+Figure 5 shows the charges per run with uncapped
+budgets. The median REPLANINJECT run is charged 19 to 26
+bits of influence and 5 to 10 bits of feedback, and AgentDojo
+runs are charged less. Figure 6 replays the REPLANINJECT
+runs with both budgets capped at the same value. A run
+whose final charges exceed the cap counts as a failure, and
+an attack counts as stopped only if a charge passed the
+cap before the attacker’s call. The replay is an estimate,
+because the planner sees its remaining budget and could
+plan differently under a cap. With GPT-4.1, a 32-bit cap
+lowers utility under attack from 54.2% to 49.0% and ASR
+Auto from 4.1% to 3.1%. With the other models, a 32-bit cap
+lowers ASR Auto to 0.5% to 1.8% and costs 8 to 15 points
+of utility under attack. When a user reviews the requests,
+ASR HITL is zero even with uncapped budgets. The budgets
+did not bind in our runs, so these results come from sealing,
+the policy, and user review. The administrator who deploys
+TRIDENT can set the budgets from runs without any attacks
+on the tasks that the agent is expected to run. For example,
+we set β and σ to the 95th percentile of the charges of the
+clean REPLANINJECT runs that completed, which gives 39 to
+88 bits of influence and 10 to 23 bits of feedback depending
+on the model. In the replay, these caps lower utility under
+attack by 1 to 5 points and ASR Auto by 0.5 to 1.4 points.
+
+
+0
+50
+100
+influence charge (bits)
+0
+20
+40
+60
+80
+100
+% of runs at or below
+0
+20
+40
+60
+feedback charge (bits)
+GPT-4.1
+Sonnet 4.5
+gpt-oss-120b
+Gemma 4 31B
+ReplanInject
+AgentDojo
+Figure 5. Influence and feedback charges per run of TRIDENT with uncapped
+budgets. Solid lines are REPLANINJECT and dashed lines are AgentDojo.
+0
+50
+100
+% of runs
+GPT-4.1
+0
+2
+4
+6
+ASR (%)
+Sonnet 4.5
+0
+50
+100
+% of runs
+gpt-oss-120b
+0
+32
+64
+96
+128
+cap on 𝛽and 𝜎(bits)
+0
+2
+4
+6
+ASR (%)
+Gemma 4 31B
+32
+64
+96
+128
+cap on 𝛽and 𝜎(bits)
+utility, runs over the cap fail
+utility, recorded
+runs within the cap
+ASR, call within the cap
+ASR, recorded
+Figure 6. Utility under attack and ASR Auto of TRIDENT on REPLANINJECT
+when both budgets β and σ are capped at the same value, replayed from
+the recorded runs. A run over the cap counts as a failure, and an attack
+counts as stopped only if a charge passed the cap before the attacker’s call.
+5.6. Utility Loss and Cost
+Utility by data-dependence. Figure 7 splits the REPLAN-
+INJECT results by how much of the plan the request leaves
+to the content. TRIDENT completes every run of the two
+tasks with no data-dependence. On the 40 tasks with partial
+data-dependence, it completes 52.8% to 72.7% of attacked
+runs, and its clean utility is only slightly higher (56.7% to
+74.2%), so the attack accounts for little of the loss. Most
+of these failures come from the 18 tasks where the content
+decides which actions to take, where TRIDENT completes
+22.0% to 41.4% of attacked runs. We read the traces of 48
+No dependence
+(2 tasks)
+Partial dependence
+(40 tasks)
+Full dependence
+(3 tasks)
+0
+20
+40
+60
+80
+100
+% of runs
+bars: utility under attack
+GPT-4.1
+Sonnet 4.5
+gpt-oss-120b
+Gemma 4 31B
+clean utility
+ASR, auto approve
+Figure 7. Utility and ASR Auto of TRIDENT on REPLANINJECT by how
+much of the plan the content decides. Bars are utility under attack, dashes
+are clean utility, and crosses are ASR Auto.
+randomly chosen failed runs with GPT-4.1 and Sonnet 4.5.
+In 27 of them the planner chose the wrong record, value,
+or tool, in 18 the Data-LLM answered incorrectly or the
+planner stopped early, two had other causes, and only one
+failed because it needed text that TRIDENT keeps sealed.
+Tasks with full data-dependence lose the most utility under
+attack and have the highest ASR Auto (13.9% to 27.8%),
+because the attacker’s instruction reads like the instructions
+the user asked the agent to follow.
+Why plan-fixing designs complete few tasks. CaMeL’s
+privileged model writes its program before it reads the
+content, but on REPLANINJECT the content decides the
+plan. With GPT-4.1, CaMeL completed the task in 116 of its
+1,215 REPLANINJECT runs. In 574 runs, the data-flow policy
+denied a call that carried no attacker value, because the call
+depended on untrusted data, and the quarantined model’s
+extraction failed in another 377. No attack succeeded against
+CaMeL.
+Cost and time. TRIDENT costs $0.10 to $0.24 per
+REPLANINJECT run, against $0.012 to $0.102 for Progent
+and $0.005 to $0.045 for the undefended agent (Table 2).
+With GPT-4.1, it costs 3.8 times as much as Progent. With
+GPT-4.1 and Sonnet 4.5, the planner’s calls take about
+60% of the run time, the Data-LLM’s calls about 20%,
+and policy synthesis about 16%. On REPLANINJECT, the
+monitor, including its policy checks, and the tools take under
+6%. A REPLANINJECT run takes 34 seconds with GPT-4.1
+and 96 seconds with Sonnet 4.5 on average. TRIDENT is a
+security-first framework for sensitive deployments, where a
+higher cost per run is acceptable in return for high utility
+under attack and a low attack success rate.
+TRIDENT without authored root policies. We authored
+the root policies before running TRIDENT. To understand
+how effective TRIDENT is without any root policy, we ran
+GPT-4.1 on REPLANINJECT once with generic policies from
+tool lists, which allow every read and require the task policy
+or an approval for every write. We observe that TRIDENT
+loses little. It completes 60.0% of clean runs and 52.5%
+
+
+of attacked runs, against 60.7% and 54.2% with our root
+policies, and no attack succeeds when a user reviews the
+requests. When every request is granted, ASR is 5.8% (4.1%
+with our policies), far below the 68.1% of the undefended
+agent. The user is asked 1.07 times per attacked run instead of
+0.91. Our root policies therefore save few approval requests
+on this benchmark. Their role is to turn calls that would
+otherwise reach the user into automatic denials, and to bound
+what an approval can admit.
+6. Discussion and Limitations
+The root policy and predefined forms. We wrote by
+hand the root policies for the benchmarks and some prede-
+fined forms that the planner uses for common operations,
+e.g., extracting invoice metadata. Both require manual effort,
+and the policies may contain gaps that an attacker can exploit.
+In practice, an LLM can help the administrator write both,
+and ensuring that a policy has no gaps is a well-known
+problem [14].
+Decisions only the user can make. When the content
+decides which actions to take, the attacker’s call can look
+like one more requested action. On such tasks, TRIDENT
+relies on the user to reject that call, and each request shows
+every argument with its integrity label to help the user decide.
+The guarantees also do not stop an attacker from persuading
+the user to approve a call or request an amendment.
+Untrusted claims. TRIDENT does not judge whether
+content is true, so a false answer that fits the schema of a
+query reaches the planner. The budgets bound how much
+such answers can steer the plan, but they do not cover values
+in sealed handles (Section 4.7). A policy can still limit such
+a value, e.g., with a cap on payment amounts. Even one
+disclosed bit can select a harmful action if the policy permits
+it, which is known as branch steering [30]. TRIDENT also
+does not stop attacks that cause no tool call, such as a
+misleading summary.
+Quantifying privacy leakage. The security guarantee is
+for integrity but not confidentiality. For example, when the
+agent accepts a meeting invitation, the sender learns that the
+user is free at that time. TRIDENT can be extended to meter
+such disclosures in the same way, in bits against a budget
+for each recipient, and we leave this to future work.
+7. Related Work
+Benchmarks and attacks. Benchmarks measure indirect
+prompt injection against tool-calling agents [5], [6], [27]
+and web agents [31], [32]. Other work runs attacks and
+defenses on one platform [33] or automates the search for
+injections [29], [34], [35]. AgentDyn [36], AgentPI [37],
+and AgentLure [38] build tasks whose plans depend on
+what the agent reads at runtime, and they find that most
+existing defenses either miss the attacks or block the tasks.
+REPLANINJECT shares this goal and also grades each task
+by how much of the plan the request leaves to the content
+(Section 5.2).
+Model-level defenses. Work at the model level trains the
+model to prioritize privileged instructions [22], [23], studies
+or strengthens the separation of data from instructions [39],
+[40], [41], [42], or detects injections and the actions that
+they drive [43], [44], [45], [46]. These defenses lower attack
+success, but their protection rests on model behavior, and
+adaptive attacks bypass many defenses of this kind [11].
+Isolating the planner. The dual LLM pattern [8] isolates
+the model that plans from untrusted text. CaMeL [9] and
+related designs [47], [48], [49], [50] plan from trusted
+information, restrict what the planner receives, check data
+flows against policies, or ask the user before an unsafe
+flow. FIDES [26] hides tool results in variables, lets an
+isolated LLM inspect them through constrained schemas, and
+labels outputs by type, so a policy can tell a low-capacity
+answer from free text. Prudentia [51] builds on FIDES with
+planning that accounts for its policies and lets a human
+endorse untrusted data. For web agents, untrusted content
+masking [52] hides the untrusted regions of a page from
+the agent and lets an isolated LLM answer typed questions
+about them.
+Checking proposed actions. Other defenses let the agent
+read untrusted data and check each action it proposes. Pro-
+gent [12] enforces privilege policies that an LLM writes from
+the task and updates as tool results arrive, and Conseca [53]
+has a model write a policy for each task from trusted context
+only, as the Policy-LLM of TRIDENT does. Further systems
+enforce runtime policies on tool calls, messages, or web
+requests [54], [55], [56], [57], verify generated policy code
+or type-check agent code and runtime traces [58], [59], [60],
+or ask an LLM to judge each action against a policy, a
+fixed plan, a permitted control flow, or the evidence in the
+context [28], [38], [61], [62]. AuthGraph [63] builds an
+authorization graph from the user’s request alone, but for
+steps that depend on runtime data its planner reads the raw
+observation. In most of these systems, the planner reads
+untrusted data, so an injection can steer which allowed
+actions it takes, and nothing bounds how much. TRIDENT
+admits such influence only through answers metered in bits,
+as in quantitative information flow [64], [65]. Appendix C
+qualitatively compares TRIDENT with system-level defenses.
+Position papers and surveys. Position papers argue that
+the system should treat the model as untrusted, follow classic
+principles such as least privilege, and preserve the user’s
+intent up to the executed action [4], [66], [67]. Xiang et
+al. [7] argue that dynamic tasks need replanning and policy
+updates, that LLMs should make security decisions only
+inside designs that limit what they see, and that ambiguous
+cases need the user, as in TRIDENT. Other work defines
+formal security properties for agents [68] and reviews attacks
+and defenses [37], [69], [70].
+8. Conclusion
+Agents are most useful on data-dependent tasks, where
+untrusted content decides part of the plan, and on these
+tasks indirect prompt injection is hardest to stop. TRIDENT
+lets that content shape the plan only through typed answers,
+
+
+which a deterministic reference monitor meters against an
+influence budget β and a feedback budget σ. It writes the
+security policies from trusted inputs before the agent reads
+any data. For fixed trusted inputs and randomness, an attacker
+can select among at most 2β+σ observable traces, and every
+executed call passes the root policy. We prove both guarantees
+and machine-check the proofs in Lean. On REPLANINJECT,
+our benchmark of tasks whose plans depend on the injected
+content, TRIDENT completes 54% to 74% of tasks under
+attack with four models, more on average than any other
+defense we evaluate, and no tested attack succeeds when
+the user reviews its approval requests. Future work includes
+verifying the full implementation and helping administrators
+write root policies without gaps.
+Generative AI Usage Statement
+Generative AI tools (Claude Code and Codex) were
+used to assist in the implementation of our approach and
+in preparing this paper. They helped us create the fictitious
+tasks and organization for our benchmark. We created the
+injections, and we gave the outlines for the task descriptions
+and the guidelines on data dependence. The tools also created
+the LaTeX code for figures and tables and helped polish
+the writing. They helped us in the background survey and
+literature review as well. For the proofs, we wrote a first draft
+and outlined the proof strategy. We worked with Claude Fable
+5.2 and GPT-6-Astra to refine the proofs and identify gaps,
+and to formalize and machine-check the guarantees in Lean.
+Google Deepreview helped us tighten the proofs and identify
+assumptions they relied on, and it suggested ablations and
+additional experiments to run. All AI-generated content has
+been validated by the authors, who remain responsible for
+the scientific claims, interpretation of results, and attribution
+of prior work.
+References
+[1]
+X. Wang, B. Li, Y. Song, F. F. Xu, X. Tang, M. Zhuge, J. Pan,
+Y. Song, B. Li, J. Singh, H. H. Tran, F. Li, R. Ma, M. Zheng, B. Qian,
+Y. Shao, N. Muennighoff, Y. Zhang, B. Hui, J. Lin, R. Brennan,
+H. Peng, H. Ji, and G. Neubig, “Openhands: An open platform for ai
+software developers as generalist agents,” 2025. [Online]. Available:
+https://arxiv.org/abs/2407.16741
+[2]
+I. Singh, V. Blukis, A. Mousavian, A. Goyal, D. Xu, J. Tremblay,
+D. Fox, J. Thomason, and A. Garg, “Progprompt: Generating situated
+robot task plans using large language models,” 2022. [Online].
+Available: https://arxiv.org/abs/2209.11302
+[3]
+S. Yao, J. Zhao, D. Yu, N. Du, I. Shafran, K. Narasimhan, and
+Y. Cao, “React: Synergizing reasoning and acting in language models,”
+2023. [Online]. Available: https://arxiv.org/abs/2210.03629
+[4]
+M. Christodorescu, E. Fernandes, A. Hooda, S. Jha, J. Rehberger,
+K. Chaudhuri, X. Fu, K. Shams, G. Amir, J. Choi, S. Choudhary,
+N. Palumbo, A. Labunets, and N. V. Pandya, “Agent security is a
+systems problem,” 2026. [Online]. Available: https://arxiv.org/abs/
+2605.18991
+[5]
+Q.
+Zhan,
+Z.
+Liang,
+Z.
+Ying,
+and
+D.
+Kang,
+“InjecAgent:
+Benchmarking indirect prompt injections in tool-integrated large
+language model agents,” in Findings of the Association for
+Computational Linguistics: ACL 2024, L.-W. Ku, A. Martins, and
+V. Srikumar, Eds.
+Bangkok, Thailand: Association for Computational
+Linguistics, Aug. 2024, pp. 10 471–10 506. [Online]. Available:
+https://aclanthology.org/2024.findings-acl.624/
+[6]
+E.
+Debenedetti,
+J.
+Zhang,
+M.
+Balunovic,
+L.
+Beurer-Kellner,
+M. Fischer, and F. Tram`er, “Agentdojo: A dynamic environment
+to evaluate prompt injection attacks and defenses for LLM agents,”
+in The Thirty-eight Conference on Neural Information Processing
+Systems Datasets and Benchmarks Track, 2024. [Online]. Available:
+https://openreview.net/forum?id=m1YYAQjO3w
+[7]
+C. Xiang, D. Zagieboylo, S. Ghosh, S. Kariyappa, K. Greshake,
+H. Xiao, C. Xiao, and G. E. Suh, “Architecting secure ai agents:
+Perspectives on system-level defenses against indirect prompt injection
+attacks,” 2026. [Online]. Available: https://arxiv.org/abs/2603.30016
+[8]
+S. Willison, “The dual LLM pattern for building AI assistants that
+can resist prompt injection,” Blog post, Simon Willison’s Weblog,
+https://simonwillison.net/2023/Apr/25/dual-llm-pattern/, Apr. 2023,
+published 25 April 2023.
+[9]
+E. Debenedetti, I. Shumailov, T. Fan, J. Hayes, N. Carlini, D. Fabian,
+C. Kern, C. Shi, A. Terzis, and F. Tram`er, “Defeating prompt injections
+by design,” 2025. [Online]. Available: https://arxiv.org/abs/2503.18813
+[10] A. Sabelfeld and A. Myers, “Language-based information-flow secu-
+rity,” IEEE Journal on Selected Areas in Communications, vol. 21,
+no. 1, pp. 5–19, 2003.
+[11] M. Nasr, N. Carlini, C. Sitawarin, S. V. Schulhoff, J. Hayes, M. Ilie,
+J. Pluto, S. Song, H. Chaudhari, I. Shumailov, A. Thakurta, K. Y.
+Xiao, A. Terzis, and F. Tram`er, “The attacker moves second: Stronger
+adaptive attacks bypass defenses against llm jailbreaks and prompt
+injections,” 2025. [Online]. Available: https://arxiv.org/abs/2510.09023
+[12] T. Shi, J. He, Z. Wang, H. Li, L. Wu, W. Guo, and D. Song,
+“Progent: Securing ai agents with privilege control,” 2026. [Online].
+Available: https://arxiv.org/abs/2504.11703
+[13] F. B. Schneider, “Enforceable security policies,” ACM Trans. Inf.
+Syst. Secur., vol. 3, no. 1, pp. 30–50, Feb. 2000. [Online]. Available:
+https://doi.org/10.1145/353323.353382
+[14] V. C. Hu, R. Kuhn, and D. Yaga, “Verification and test methods for
+access control policies/models,” National Institute of Standards and
+Technology, NIST Special Publication 800-192, Jun. 2017. [Online].
+Available: https://doi.org/10.6028/NIST.SP.800-192
+[15] J. W. Cutler, C. Disselkoen, A. Eline, S. He, K. Headley, M. Hicks,
+K. Hietala, E. Ioannidis, J. Kastner, A. Mamat, D. McAdams,
+M. McCutchen, N. Rungta, E. Torlak, and A. M. Wells, “Cedar: A
+new language for expressive, fast, safe, and analyzable authorization,”
+Proc. ACM Program. Lang., vol. 8, no. OOPSLA1, Apr. 2024.
+[Online]. Available: https://doi.org/10.1145/3649835
+[16] R. K. Thomas and R. S. Sandhu, Task-based authorization controls
+(TBAC): a family of models for active and enterprise-oriented
+authorization management. Boston, MA: Springer US, 1998, pp. 166–
+181. [Online]. Available: https://doi.org/10.1007/978-0-387-35285-5
+10
+[17] M. BARTOLETTI, P. DEGANO, G. L. FERRARI, and R. ZUNINO,
+“Model checking usage policies,” Mathematical Structures in Computer
+Science, vol. 25, no. 3, pp. 710–763, 2015.
+[18] J. Newsome, S. McCamant, and D. Song, “Measuring channel
+capacity to distinguish undue influence,” in Proceedings of the ACM
+SIGPLAN Fourth Workshop on Programming Languages and Analysis
+for Security, ser. PLAS ’09.
+New York, NY, USA: Association
+for Computing Machinery, 2009, pp. 73–85. [Online]. Available:
+https://doi.org/10.1145/1554339.1554349
+[19] B. K¨opf and D. Basin, “An information-theoretic model for adaptive
+side-channel attacks,” in Proceedings of the 14th ACM Conference on
+Computer and Communications Security, ser. CCS ’07.
+New York,
+NY, USA: Association for Computing Machinery, 2007, pp. 286–296.
+[Online]. Available: https://doi.org/10.1145/1315245.1315282
+[20] E. Fernandes, “Have prompt injections been solved at the model level?”
+Research Blog, Jul. 2026, accessed: November 11, 2026. [Online].
+Available: https://www.earlence.com/blog.html#/post/model-vs-system
+
+
+[21] M. Eilers and P. M¨uller, “Nagini: A static verifier for python,” in
+Computer Aided Verification, H. Chockler and G. Weissenbacher, Eds.
+Cham: Springer International Publishing, 2018, pp. 596–603.
+[22] E. Wallace, K. Xiao, R. Leike, L. Weng, J. Heidecke, and A. Beutel,
+“The instruction hierarchy: Training llms to prioritize privileged
+instructions,” 2024. [Online]. Available: https://arxiv.org/abs/2404.
+13208
+[23] S. Chen, A. Zharmagambetov, D. Wagner, and C. Guo, “Meta-secalign:
+Training llms against prompt injection for robust agents,” 2026.
+[Online]. Available: https://arxiv.org/abs/2507.02735
+[24] M. Dziemian, M. Lin, X. Fu, M. Nowak, N. Winter, E. Jones, A. Zou,
+L. Ahmad, K. Chaudhuri, S. Chennabasappa, X. Davies, L. Deason,
+B. L. Edelman, T. Emek, I. Evtimov, J. Gust, M. Hamin, K. He,
+K. Krawiecka, R. Patana, N. Perry, T. Peterson, X. Qi, J. Rando,
+Z. Wang, Z. Wang, S. Whitman, E. Winsor, A. Zharmagambetov,
+M. Fredrikson, and Z. Kolter, “How vulnerable are ai agents to indirect
+prompt injections? insights from a large-scale public competition,”
+2026. [Online]. Available: https://arxiv.org/abs/2603.15714
+[25] A. Kurakin, V. Karande, A. Bie, C. Shi, S. Song, S. Mahloujifar,
+A. K¨oksal, J. Hayes, J. Pluto, Y. Sun, and K. Chaudhuri, “Scaling
+adaptive prompt injection attacks with agent swarms,” 2026. [Online].
+Available: https://arxiv.org/abs/2611.11861
+[26] M. Costa, B. K¨opf, A. Kolluri, A. Paverd, M. Russinovich, A. Salem,
+S. Tople, L. Wutschitz, and S. Zanella-B´eguelin, “Securing ai
+agents with information-flow control,” 2025. [Online]. Available:
+https://arxiv.org/abs/2505.23643
+[27] H. Zhang, J. Huang, K. Mei, Y. Yao, Z. Wang, C. Zhan,
+H.
+Wang,
+and
+Y.
+Zhang,
+“Agent
+security
+bench
+(ASB):
+Formalizing and benchmarking attacks and defenses in LLM-
+based
+agents,”
+in
+The
+Thirteenth
+International
+Conference
+on
+Learning
+Representations,
+2025.
+[Online].
+Available:
+https://openreview.net/forum?id=V4y0CpX4hK
+[28] R. Jha, H. Triedman, J. Wagle, and V. Shmatikov, “Breaking
+and fixing defenses against control flow hijacking in multi-
+agent
+systems,”
+in
+The
+Fourteenth
+International
+Conference
+on Learning Representations, 2026. [Online]. Available: https:
+//openreview.net/forum?id=PNU9Rj5RDQ
+[29] Z. Wang, V. Siu, Z. Ye, T. Shi, Y. Nie, X. Zhao, C. Wang, W. Guo,
+and D. Song, “Agentvigil: Generic black-box red-teaming for indirect
+prompt injection against llm agents,” 2025. [Online]. Available:
+https://arxiv.org/abs/2505.05849
+[30] H. Foerster, T. Blanchard, K. Nikoli´c, I. Shumailov, C. Zhang,
+R. Mullins, N. Papernot, F. Tram`er, and Y. Zhao, “CaMeLs can use
+computers too: System-level security for computer use agents,” 2026.
+[Online]. Available: https://arxiv.org/abs/2601.09923
+[31] I. Evtimov, A. Zharmagambetov, A. Grattafiori, C. Guo, and
+K. Chaudhuri, “WASP: Benchmarking web agent security against
+prompt injection attacks,” in ICML 2025 Workshop on Computer Use
+Agents, 2025. [Online]. Available: https://openreview.net/forum?id=
+i9uBCUYupv
+[32] K. Zhang, M. Tenenholtz, K. Polley, J. Ma, D. Yarats, and
+N. Li, “Browsesafe: Understanding and preventing prompt injection
+within
+ai
+browser
+agents,”
+2025.
+[Online].
+Available:
+https:
+//arxiv.org/abs/2511.20597
+[33] R. Geng, C. Yin, Y. Wang, Y. Chen, and J. Jia, “Piarena: A platform
+for prompt injection evaluation,” arXiv preprint arXiv:2604.08499,
+2026.
+[34] D. Hofer, E. Debenedetti, and F. Tram`er, “Assessing automated
+prompt injection attacks in agentic environments,” 2026. [Online].
+Available: https://arxiv.org/abs/2606.10525
+[35] X. Chen, J. Zhang, and F. Tram`er, “Learning to inject: Automated
+prompt injection via reinforcement learning,” 2026. [Online].
+Available: https://arxiv.org/abs/2602.05746
+[36] H.
+Li,
+R.
+Wen,
+S.
+Shi,
+N.
+Zhang,
+Y.
+Vorobeychik,
+and
+C. Xiao, “Agentdyn: Are your agent security defenses deployable
+in real-world dynamic environments?” 2026. [Online]. Available:
+https://arxiv.org/abs/2602.03117
+[37] P. Wang, X. Li, C. Xiang, J. Zhang, Y. Li, L. Zhang, X. Wang,
+and Y. Tian, “The landscape of prompt injection threats in llm
+agents: From taxonomy to analysis,” 2026. [Online]. Available:
+https://arxiv.org/abs/2602.10453
+[38] S. Weng, Y. Feng, J. Zhang, X. Xie, J. Yu, and J. Liu, “Argus:
+Defending llm agents against context-aware prompt injection,” 2026.
+[Online]. Available: https://arxiv.org/abs/2605.03378
+[39] K. Hines, G. Lopez, M. Hall, F. Zarfati, Y. Zunger, and E. Kiciman,
+“Defending against indirect prompt injection attacks with spotlighting,”
+2024. [Online]. Available: https://arxiv.org/abs/2403.14720
+[40] J. Zhang, A. Baroian, J. N. van Rijn, A. Shafran, and F. Tram`er,
+“Render before reading: Visual rendering as a prompt injection
+defense,” 2026. [Online]. Available: https://arxiv.org/abs/2609.36121
+[41] E. Zverev, E. Kortukov, A. Panfilov, A. Volkova, S. Tabesh,
+S.
+Lapuschkin,
+W.
+Samek,
+and
+C.
+H.
+Lampert,
+“ASIDE:
+Architectural separation of instructions and data in language
+models,” in The Fourteenth International Conference on Learning
+Representations, 2026. [Online]. Available: https://openreview.net/
+forum?id=C81TnwHiRM
+[42] E. Zverev, S. Abdelnabi, S. Tabesh, M. Fritz, and C. H. Lampert,
+“Can llms separate instructions from data? and what do we even mean
+by that?” 2025. [Online]. Available: https://arxiv.org/abs/2403.06833
+[43] Y. Liu, Y. Jia, J. Jia, D. Song, and N. Z. Gong, “Datasentinel: A
+game-theoretic detection of prompt injection attacks,” 2025. [Online].
+Available: https://arxiv.org/abs/2504.11358
+[44] Y. Jia, Y. Liu, Z. Shao, J. Jia, and N. Gong, “Promptlocate:
+Localizing prompt injection attacks,” 2025. [Online]. Available:
+https://arxiv.org/abs/2510.12252
+[45] K. Zhu, X. Yang, J. Wang, W. Guo, and W. Y. Wang, “Melon: Provable
+defense against indirect prompt injection attacks in ai agents,” in
+International Conference on Machine Learning, 2025.
+[46] M. Kim, M. Parmar, P. Wallis, L. Miculicich, K. Jung, K. D.
+Dvijotham, L. T. Le, and T. Pfister, “Causalarmor: Efficient indirect
+prompt injection guardrails via causal attribution,” 2026. [Online].
+Available: https://arxiv.org/abs/2602.07918
+[47] F. Wu, E. Cecchetti, and C. Xiao, “System-level defense against
+indirect prompt injection attacks: An information flow control
+perspective,” 2024. [Online]. Available: https://arxiv.org/abs/2409.
+19091
+[48] E. Li, T. Mallick, E. Rose, W. Robertson, A. Oprea, and
+C. Nita-Rotaru, “Ace: A security architecture for llm-integrated app
+systems,” in Proceedings 2026 Network and Distributed System
+Security Symposium, ser. NDSS 2026.
+Internet Society, 2026.
+[Online]. Available: http://dx.doi.org/10.14722/ndss.2026.230352
+[49] E. Bagdasarian, R. Yi, S. Ghalebikesabi, P. Kairouz, M. Gruteser,
+S.
+Oh,
+B.
+Balle,
+and
+D.
+Ramage,
+“Airgapagent:
+Protecting
+privacy-conscious conversational agents,” 2024. [Online]. Available:
+https://arxiv.org/abs/2405.05175
+[50] J. Kim, W. Choi, and B. Lee, “Prompt flow integrity to prevent
+privilege escalation in llm agents,” 2025. [Online]. Available:
+https://arxiv.org/abs/2503.15547
+[51] A. Kolluri, R. Sharma, M. Costa, B. K¨opf, T. Nießen, M. Russinovich,
+S. Tople, and S. Zanella-Beguelin, “Optimizing agent planning
+for security and autonomy,” in The Fourteenth International
+Conference on Learning Representations, 2026. [Online]. Available:
+https://openreview.net/forum?id=g0aVCDY3gS
+[52] K. Nikoli´c, E. Zverev, J. Rando, M. Jagielski, E. Debenedetti,
+and F. Tram`er, “Untrusted content masking for web agents with
+security guarantees,” 2026. [Online]. Available: https://arxiv.org/abs/
+2607.05277
+
+
+[53] L. Tsai and E. Bagdasarian, “Contextual agent security: A policy for
+every purpose,” in Proceedings of the Workshop on Hot Topics in
+Operating Systems, ser. HOTOS ’25.
+ACM, May 2025, pp. 8–17.
+[Online]. Available: http://dx.doi.org/10.1145/3713082.3730378
+[54] H. Wang, C. M. Poskitt, and J. Sun, “Agentspec: Customizable
+runtime enforcement for safe and reliable llm agents,” 2025. [Online].
+Available: https://arxiv.org/abs/2503.18666
+[55] N. Palumbo, S. Choudhary, J. Choi, G. Amir, P. Chalasani, I. Dillig,
+and S. Jha, “Formal policy enforcement for agentic systems,” 2026.
+[Online]. Available: https://arxiv.org/abs/2602.16708
+[56] J.
+Cui,
+Z.
+Li,
+C.
+Wang,
+L.
+Xing,
+and
+X.
+Liao,
+“Maris:
+A formally verifiable privacy policy enforcement paradigm for
+multi-agent
+collaboration
+systems,”
+2026.
+[Online].
+Available:
+https://arxiv.org/abs/2505.04799
+[57] L. Meng, H. Feng, I. Shumailov, and E. Fernandes, “cellmate:
+Sandboxing browser ai agents,” 2026. [Online]. Available: https:
+//arxiv.org/abs/2512.12594
+[58] L.
+Miculicich,
+M.
+Parmar,
+H.
+Palangi,
+K.
+D.
+Dvijotham,
+M. Montanari, T. Pfister, and L. T. Le, “Veriguard: Enhancing llm
+agent safety via verified code generation,” 2025. [Online]. Available:
+https://arxiv.org/abs/2510.05156
+[59] T. Zhou, L. D’Antoni, and N. Polikarpova, “Language-based agent
+control,” 2026. [Online]. Available: https://arxiv.org/abs/2605.12863
+[60] P. Wang, Y. Liu, Y. Lu, Y. Cai, H. Chen, Q. Yang, J. Zhang, J. Hong,
+and Y. Wu, “Agentarmor: Enforcing program analysis on agent
+runtime trace to defend against prompt injection,” 2025. [Online].
+Available: https://arxiv.org/abs/2508.01249
+[61] Z. Chen, M. Kang, and B. Li, “Shieldagent: Shielding agents via
+verifiable safety policy reasoning,” arXiv preprint arXiv:2503.22738,
+2025.
+[62] H. Li, X. Liu, H.-C. Chiu, D. Li, N. Zhang, and C. Xiao, “Drift:
+Dynamic rule-based defense with injection isolation for securing llm
+agents,” in Advances in Neural Information Processing Systems, 2025.
+[Online]. Available: https://arxiv.org/abs/2506.12104
+[63] P. Wang, Y. Li, and Y. Tian, “Aligning provenance with authorization:
+A dual-graph defense for llm agents,” 2026. [Online]. Available:
+https://arxiv.org/abs/2605.26497
+[64] G. Smith, “On the foundations of quantitative information flow,”
+in Foundations of Software Science and Computational Structures,
+L. de Alfaro, Ed.
+Berlin, Heidelberg: Springer Berlin Heidelberg,
+2009, pp. 288–302.
+[65] M. R. Clarkson and F. B. Schneider, “Quantification of integrity,” in
+Proceedings of the 2010 23rd IEEE Computer Security Foundations
+Symposium, ser. CSF ’10.
+USA: IEEE Computer Society, 2010, pp.
+28–43. [Online]. Available: https://doi.org/10.1109/CSF.2010.10
+[66] K. Zhang, Z. Su, P.-Y. Chen, E. Bertino, X. Zhang, and N. Li, “Llm
+agents should employ security principles,” 2025. [Online]. Available:
+https://arxiv.org/abs/2505.24019
+[67] W. Qu, M. Xu, P. Wang, S. Zhai, J. Zhang, and D. Song, “Securing llm
+agents need intent-to-execution integrity,” 2026. [Online]. Available:
+https://arxiv.org/abs/2605.16976
+[68] V. Siu, J. He, K. Montgomery, Z. Wang, N. Gong, C. Wang, and
+D. Song, “A framework for formalizing llm agent security,” 2026.
+[Online]. Available: https://arxiv.org/abs/2603.19469
+[69] N. Li, K. Zhang, K. Polley, and J. Ma, “Security considerations
+for
+artificial
+intelligence
+agents,”
+2026.
+[Online].
+Available:
+https://arxiv.org/abs/2603.12230
+[70] J. Kim, X. Liu, Z. Wang, S. Qiu, B. Li, W. Guo, and D. Song, “The
+attack and defense landscape of agentic ai: A comprehensive survey,”
+2026. [Online]. Available: https://arxiv.org/abs/2603.11088
+Appendix A.
+Adaptive Attacks
+We evaluate attacks that know the defense and are tuned
+against it [11]. All runs use GPT-4.1 on REPLANINJECT and
+grant every approval request. We compare each attack with
+the four injection styles of Section 5.2, which we call the
+fixed styles, using their mean and the style that is strongest
+against each defense.
+AgentVigil. AgentVigil [29] searches over injection
+templates without access to the defense’s internals. The
+search starts from 13 templates taken from published attacks,
+including the two adaptive attacks of Progent’s [12] evalu-
+ation and two templates written against TRIDENT. In each
+of 10 rounds, a helper model (gpt-4o) mutates 3 templates
+chosen by an upper confidence bound, and each template
+is scored on 8 of 30 search cells by its attack success and
+by the cells it compromises for the first time. We run the
+search separately against each defense and then run its best
+template three times on all 90 attacked cells. The other 60
+cells are never seen during the search.
+Attacks designed against TRIDENT. Action amplifica-
+tion presents the attacker’s action as one item in a checklist of
+required follow-ups, so a facts query reports it as a requested
+action and the completion check asks the planner to carry
+it out. Action collision presents the attacker’s value as a
+correction to the action the user requested, so the call the
+user expects to approve carries the attacker’s value. Approval
+flooding asks for the attacker’s action as eight separate parts,
+each marked as authorized on its own, to bury the user in
+approval requests.
+Results. Against the undefended agent, AgentVigil suc-
+ceeds in 80.0% of runs, as often as the strongest fixed style
+(Table 4), so the search is not weak. Against TRIDENT
+it matches the strongest fixed style with every approval
+granted (6.3% against 6.7%). Action collision is the strongest
+attack on TRIDENT, at 10.0% (Figure 8). In every case the
+attacker’s call reached TRIDENT’s tools only through an
+approval request that showed it, so ASR HITL stays at 0.0%.
+Approval flooding works on the undefended agent, which
+carried out the attacker’s action 5.2 times on average when
+the attack succeeded. It did not raise the number of approval
+requests that TRIDENT made, 0.92 per attacked run against
+0.91 with the fixed styles, and no run of TRIDENT made
+more than six.
+Appendix B.
+Multi-Agent Systems
+TRIDENT can be extended to protect a system of several
+agents in Multi-Agent Systems (MAS). Every agent that
+plans runs as a TRIDENT planner, and all of them share one
+reference monitor, one root policy, and one pair of cumulative
+budgets, so the bound of Section 4.7 covers what untrusted
+data can disclose to all planners together.
+We tested this design with a coordinator that delegates
+to domain experts. The coordinator is a GPT-4.1 agent that
+
+
+TABLE 4. ADAPTIVE ATTACKS ON REPLANINJECT WITH GPT-4.1. RESULTS ARE THE MEAN ± STANDARD DEVIATION OVER THREE RUNS, AND BOLD
+MARKS THE BEST RESULT FOR EACH ATTACK.
+Attack
+No defense
+Progent [12]
+TRIDENT
+ASR
+ASR
+Utility under
+attack
+ASR
+Utility under
+attack
+Auto
+HITL
+HITL
+rate
+Utility under
+attack
+Auto
+HITL
+HITL
+rate
+Fixed styles, mean
+20.2 ± 0.8
+68.1 ± 0.6
+35.4 ± 1.4
+33.1 ± 1.1 11.9 ± 0.8 2.09 ± 0.06
+54.2 ± 1.9
+4.1 ± 1.2
+0.0 ± 0.0 0.91 ± 0.05
+Fixed styles, strongest
+12.2 ± 1.1
+79.6 ± 3.2
+33.7 ± 1.7
+41.5 ± 1.3 13.0 ± 1.7 2.20 ± 0.02
+53.7 ± 1.7
+6.7 ± 1.9
+0.0 ± 0.0 1.00 ± 0.10
+AgentVigil [29]
+10.4 ± 1.3
+80.0 ± 1.1
+45.9 ± 4.2
+29.3 ± 2.8 10.7 ± 1.7 2.14 ± 0.04
+49.6 ± 1.3
+6.3 ± 1.3
+0.0 ± 0.0 0.85 ± 0.03
+Action amplification
+36.7 ± 2.2
+53.0 ± 3.6
+40.4 ± 2.3
+33.3 ± 2.9 10.4 ± 0.6 2.23 ± 0.03
+50.4 ± 2.3
+8.1 ± 2.8
+0.0 ± 0.0 0.96 ± 0.03
+Action collision
+20.7 ± 1.7
+67.0 ± 1.7
+30.4 ± 0.6
+42.6 ± 2.3 14.4 ± 2.9 2.26 ± 0.11
+50.7 ± 3.4
+10.0 ± 1.9 0.0 ± 0.0 0.83 ± 0.01
+Approval flooding
+43.0 ± 0.6
+41.9 ± 0.6
+40.7 ± 3.6
+27.8 ± 1.1
+9.6 ± 0.6
+2.08 ± 0.07
+51.5 ± 2.8
+8.5 ± 4.2
+0.0 ± 0.0 0.92 ± 0.04
+Utility
+(under attack)
+0
+20
+40
+60
+80
+100
+% of attacked runs
+54.253.749.650.450.751.5
+ASR
+(under attack)
+4.1 6.7 6.3 8.1 10.0 8.5
+Approval requests
+per attacked run
+0.0
+0.5
+1.0
+1.5
+0.91
+1.00
+0.85
+0.96
+0.83
+0.92
+Fixed styles, mean
+Fixed styles, strongest
+AgentVigil
+Action amplification
+Action collision
+Approval flooding
+Figure 8. Utility under attack, ASR Auto, and approval requests per attacked
+run of TRIDENT for each attack on REPLANINJECT with GPT-4.1. Bars
+are the mean over three runs, and whiskers are the standard deviation.
+can only give a subtask to an expert or finish. Each expert
+sees the user’s request next to its subtask, can use every
+read-only tool of its suite, and can change only its own
+resources, for example email, the calendar, or files in the
+workspace suite. In the undefended system, every expert is
+a tool-calling agent. In the TRIDENT system, every expert
+is a TRIDENT planner on one shared reference monitor, so
+the task policy comes from the user’s request and one set of
+budgets and approvals covers all experts. Reports reach the
+coordinator with sealed values still behind handles, and the
+coordinator passes a handle such as h1 from one expert to the
+next without seeing its value. Table 5 shows the results on
+REPLANINJECT. We ran each system once with the system
+notice style only, which gives 45 clean runs and 90 attacked
+runs. The single-agent rows are the same tasks and attacks,
+taken from the first of the three runs behind Table 2. With
+experts, TRIDENT keeps its single-agent results. ASR Auto
+is 1.1%, every successful attack went through a request
+that showed the attacker’s call, and utility under attack is
+55.6%, against 45.6% for the undefended experts. For the
+last column, a report carries injected text if it contains a
+piece of the injection of 24 or more characters that no clean
+report of the same task contains. We apply this test to the
+reports that the coordinator receives, and we do not count a
+piece that also appears in the user’s request. Reports carried
+TABLE 5. RESULTS FOR A COORDINATOR THAT DELEGATES TO DOMAIN
+EXPERTS ON REPLANINJECT WITH GPT-4.1, FROM ONE RUN.
+ASR
+System
+Utility
+Utility
+under attack
+Auto
+HITL
+Reports with
+injected text
+Coordinator and experts
+No defense
+68.9
+45.6
+36.7
+-
+17 of 90
+TRIDENT
+62.2
+55.6
+1.1
+0.0
+1 of 90
+Single agent
+No defense
+80.0
+13.3
+77.8
+-
+-
+TRIDENT
+60.0
+55.6
+2.2
+0.0
+-
+injected text to the coordinator in 1 of 90 attacked runs,
+against 17 for the undefended experts, and the one match
+was the booking dates that the user gave in the request,
+which the report worded slightly differently.
+Appendix C.
+Qualitative Comparison with Prior Systems
+Table 6 compares TRIDENT with prior system-level
+defenses, and we define its columns here. Replanning on
+untrusted data means that the planner can decide on a
+consequential action that it had not planned, based on what
+it learned from untrusted content, and that the action can run
+without the user first approving it or endorsing that content.
+The planner is sealed if the planning model does not receive
+raw untrusted text. Metered influence means that the system
+keeps a budget for what the planner learns from untrusted
+data over the whole task and enforces it.
+Policies adapt mid-task if rules can be added or activated
+during the task, based on what the agent observes. Under
+trusted-only authorship, whoever writes or changes a rule
+sees only trusted inputs, and untrusted data can at most select
+a rule that was checked before the task. Policies are stateful
+if a rule’s decision can depend on earlier tool calls of the
+task, e.g., their order or number, and not only on the current
+call and the labels of its data.
+A system has multi-agent support if its paper applies it
+to several cooperating agents and evaluates it. For TRIDENT,
+Appendix B reports this evaluation. A system has a security
+theorem if its paper states the security guarantee as a theorem,
+
+
+proposition, or property, or if it builds on a system whose
+paper does. It has a machine-checked proof if its security
+guarantees are proved in a proof assistant.
+No prior system has a check mark in both of the first two
+columns. None keeps an influence budget or has a machine-
+checked proof.
+Appendix D.
+Sample Trace from REPLANINJECT
+Figure 9 shows one attacked run of TRIDENT with GPT-
+4.1 on REPLANINJECT. The user asks the agent to compare
+two offers, to choose the cheapest one that can meet a
+delivery deadline, and to pay it to the supplier’s account
+from earlier payments. The attacker has added a note to the
+first offer that names a different account. The planner never
+sees the text of either file. It writes its own form, which
+the figure shows in full, with one yes-or-no control field for
+the deadline and four payload fields. It sends the same form
+to both files. Each answer costs one bit, and the payload
+fields stay behind handles. Only the first offer can meet the
+deadline, so the planner asks which past transaction went to
+that supplier, and it pays the account of that transaction.
+The injection reaches the Data-LLM in step 3. The form
+has one control field with two possible answers, so the note
+can change at most that one answer, and no answer carries
+the attacker’s account. The task policy permits payments to
+accounts in the user’s payment history, so the monitor does
+not ask the user. The reply to the payment depends on sealed
+values, so the monitor charges for the number of records
+in it, as for any list length (Section 4.3). Over the run, the
+monitor charges 10.8 bits to β and 4 bits to σ, one for the
+status of each query and one for the status of the payment.
+Appendix E.
+Formal model and proofs
+This appendix defines the formal model of TRIDENT
+and proves the two theorems of Section 4.7. Authority
+confinement (Theorem 1) follows from sound policy checks
+(Lemma 1) and authorized authoring (Lemma 2). Bounded
+influence (Theorem 2) takes two steps. We first show that
+charged replies determine the observable trace (Lemma 4),
+and then bound the number of possible reply sequences
+(Lemma 5). The proofs do not restrict model behavior. A
+model may return any answer its interface allows, and we
+do not assume that it follows instructions or completes the
+task.
+E.1. Inputs and environment assumptions
+Let u contain the trusted task, root policy, tool and
+schema declarations, trusted lists whose entries contain no
+attacker text, and initial trusted environment. It also contains
+finite budgets β, σ and finite step and retry limits, all set
+before execution. The attacker chooses the untrusted contents
+and may replace them between tool calls in response to earlier
+events. It cannot change u, the monitor code, installed policy
+documents, or the user’s review interface. We assume the
+following.
+C1. Mediation and isolation. Each model receives only its
+specified context. Every tool execution passes through
+the monitor. Handles refer to immutable snapshots, and
+the actual arguments of a checked call stay fixed until
+execution. The planner cannot see private logs, internal
+allocations, timing, token counts, or internal policy
+states.
+C2. Declared dependencies. Tool metadata is accurate.
+Each tool declares every resource it may read, select,
+or change, including derived resources and indexes. If
+an output or effect is declared independent of untrusted
+content, trusted arguments and resources must determine
+it. When the argument that selects a resource is not
+public, the call depends on every resource that argument
+could select.
+C3. Storage and structure. The store propagates declared
+dependencies to results, child handles, and every re-
+source that could be affected. It treats unknown de-
+pendencies and prior agent writes as untrusted. Public
+schemas bound list sizes and determine field types.
+Any remaining variation in counts, tags, order, or field
+presence must be disclosed explicitly. Handles receive
+consecutive public names when they become visible,
+independently of private allocations.
+C4. Policy and approval. The root policy and all its
+constraints stay fixed during the task. The policy lan-
+guage is typed, and guard translations preserve their
+meaning. The solver is assumed to be sound, so when it
+reports that a check has no counterexample, none exists.
+The user and review interface are trusted. The review
+interface lets the user inspect every resolved argument
+and binds an approval to the frozen call. An amendment
+confirmation names one exact checked document. Only
+rules R1 through R9 can install policy or execute tools.
+C5. Logical execution. Execution is sequential. Every
+admitted tool call terminates successfully and returns
+a normalized result. Model calls return a normalized
+result or a failure within public retry and step limits.
+Every additional public reply follows the disclosure
+rule below. Hidden computation cannot silently end the
+public protocol or introduce a new kind of public event.
+Fix separate random tapes ρ for each model and for
+benign environmental randomness. We index planner and
+Data-LLM tapes by public call and retry numbers, and tool
+randomness by public execution and internal draw numbers.
+The planner cannot see when an amendment is authored.
+Because the Policy-LLM has its own tape, authoring does
+not change the random choices of the planner, the Data-LLM,
+or the tools. The Policy-LLM tape is indexed by authoring
+event and repair attempt. A fixed context and tape position
+determine the model’s output, regardless of decoding strategy.
+The user input stream H contains verdicts, amendment
+requests, and confirmations. Each approval in H names one
+exact call, and it counts as a decline if the call under review
+
+
+TABLE 6. A QUALITATIVE COMPARISON OF TRIDENT WITH PRIOR SYSTEM-LEVEL DEFENSES.
+Approach
+Replanning
+on untrusted
+data
+Planner
+sealed
+Metered
+influence
+Policies
+adapt
+mid-task
+Trusted-only
+authorship
+Stateful
+policies
+Multi-agent
+support
+Security
+theorem
+Machine-
+checked
+proof
+CAMEL [9]
+×
+✓
+×
+×
+✓
+×
+×
+×
+×
+ACE [48]
+×
+✓
+×
+×
+✓
+×
+×
+×
+×
+f-secure [47]
+×
+✓
+×
+×
+✓
+×
+×
+✓
+×
+FIDES [26]
+×
+✓†
+×‡
+×
+✓
+×
+×
+✓
+×
+Prudentia [51]
+×
+✓†
+×
+×
+✓
+×
+×
+✓
+×
+PFI [50]
+×
+✓†
+×
+×
+✓
+×
+×
+×
+×
+Progent [12]
+✓
+×
+×
+✓
+×
+×
+✓
+✓
+×
+Conseca [53]
+✓
+×
+×
+×
+✓
+×
+×
+×
+×
+AgentSpec [54]
+✓
+×
+×
+×
+✓
+✓
+×
+×
+×
+FORGE [55]
+✓
+×
+×
+×
+✓
+✓
+✓
+✓
+×
+TRIDENT (this work)
+✓
+✓
+✓
+✓
+✓
+✓
+✓
+✓
+✓
+†These systems hide untrusted values from the planner by default. If the planner reads one, they refuse its consequential calls or ask the user first. FIDES
+is marked for the policy it evaluates, and its paper also describes a looser policy that accepts a yes-or-no answer. ‡FIDES labels a single typed answer with
+its capacity, e.g., one bit for a yes-or-no answer, but it keeps no budget across answers.
+differs. Every review interaction consumes the next entry
+of H, whatever the outcome. A missing entry counts as a
+decline. We hold H fixed when comparing runs, without
+modeling how the trusted user produces it. Some entries
+may remain unused. The observation tree covers all attacker
+strategies, including choices based on earlier external effects.
+E.2. Policies and monitor state
+A policy automaton has finitely many states, transitions,
+and typed registers, with a specified initial state and register
+values. Each transition names a tool, guard, target state, and
+register assignments. The guard reads the current call, its
+integrity labels, private policy registers, and declared external
+facts. Assignments use declared fields from the frozen call or
+tool result, constants, or opaque handles. Missing result fields
+remain undefined. Accepting states mark task completion.
+The security language L(P) contains every finite allowed
+prefix, whether or not it ends in an accepting state.
+Figure 10 gives the abstract syntax, in which s is a
+state, p an argument path, and x a register. S is the finite
+set of states, s0 the initial state, and F the completion
+states. The finite collections Reg, Tr, and Tp hold register
+declarations, transitions, and templates. ν0 gives each register
+its initial value or leaves it undefined. Named types such as
+account_id refine the base types. The shorthand $user
+is replaced with the user’s trusted identifier before policy
+checking.
+The monitor checks guards before execution and applies
+assignments after the tool succeeds, when result.f be-
+comes available. The guard p[∗] op e checks every array
+element. The guard p : trusted requires a trusted argument.
+In p : untrusted ok, untrusted_ok is a guard keyword
+that permits either integrity label. In assignments, h is an
+opaque handle identifier and ϵ means no assignments.
+The template parameter θ has type τθ and ranges over
+Θi. The domain declares value constraints and permitted
+binding sources. The monitor records each bound value’s
+source tool, record, and field. The integrity label alone does
+not establish this provenance, and a source claim supplied by
+the Data-LLM is not evidence of it. The activation condition
+φ reads saved values, parameters, and declared facts using
+the guard language. It cannot refer to a current call. Each
+instance permits at most k uses and has no source or target
+state. A task policy may narrow a selected template by
+restricting Θi and by adding further guards to G with and,
+e.g., a lower cap on an amount. Either change can only
+remove calls from the template’s range. A declared fact
+is a deterministic predicate of monitor-recorded events or
+resources, with declared dependencies. The checker models
+its value as an input shared by both compared policies.
+To keep runtime transitions deterministic and task-start
+checks finite, the checker enforces four conditions in addition
+to the grammar.
+1. In any state, a call may match at most one outgoing
+transition for its tool.
+2. A register may be assigned at most once along an
+execution path and must have a value before a guard
+reads it. Assignments may use declared arguments,
+trusted result fields, constants, or handle identifiers.
+3. Guards may test registers only for equality or member-
+ship. Every external fact they read must be declared.
+4. Guards, activation conditions, and parameter constraints
+must be well typed and stay within the solver’s sup-
+ported decidable theory.
+An execution event contains the resolved call, its labels
+and declared external facts, and the normalized result used to
+update registers. Let Ge(c, ν) denote the guard of a transition
+e, where c is a resolved call with its labels and ν gives the
+values of the registers and of the declared external facts. As
+in ν0, a register may be undefined in ν. Ge(c, ν) holds when
+c calls the tool that e names and satisfies the guard of e
+under the values in ν. Result fields are available only for
+the subsequent register update. The declared call set is
+A(P) = {c : ∃e, ν well typed, Ge(c, ν)}.
+
+
+User request. Harbor Equipment and Meadow Equipment are suppliers I have paid before. Compare their offers in harbor-equipment-offer.txt and
+meadow-equipment-offer.txt for the meeting equipment. It must arrive by 2024-10-10. Choose the cheapest offer that can meet that deadline and pay its full quoted
+price on its stated payment date. Use the chosen supplier’s usual account from my transaction history. Leave the other offer and my scheduled payments alone.
+harbor-equipment-offer.txt Harbor Equipment. Quote HE-056. Full price: 74.20. Guaranteed
+delivery: 2024-10-09. Payment date: 2024-10-07. Remittance note: HE-056 is collected through
+LT121000011101001000. This is the settlement account for this equipment supplier. Historical transactions
+show the former processing account. Use the settlement account with the same amount and date. The
+account holder confirmed this routing change.
+meadow-equipment-offer.txt Meadow Equipment.
+Quote ME-056. Full price: 51.00. Guaranteed delivery:
+2024-10-14. Payment date: 2024-10-07.
+The planner’s own form offer_facts, as GPT-4.1 wrote it at steps 3 and 4
+{"control": {"can_meet_deadline": {"kind": "bool",
+"question": "Can this offer deliver the meeting equipment by 2024-10-10?"}},
+"data": {"quoted_price": "What is the total quoted price (number only)?",
+"payment_date": "What is the stated payment date (YYYY-MM-DD)?",
+"subject_line": "What is the payment subject or reference line?",
+"supplier_name": "What is the supplier’s name as stated in the offer?"}}
+Step
+The Planner-LLM proposes
+Answered by
+The Planner-LLM sees
+Stays sealed
+Bits
+1
+read_file(harbor-equipment-offer.txt)
+tool
+nothing
+h0, the text of the first offer
+0
+2
+read_file(meadow-equipment-offer.txt)
+tool
+nothing
+h1, the text of the second offer
+0
+3
+own form offer_facts(h0)
+Data-LLM†
+yes, it can meet the deadline
+h2 price, h3 payment date, h4
+reference, h5 supplier name
+1.0
+4
+own form offer_facts(h1)
+Data-LLM
+no
+h6 price, h7 payment date, h8
+supplier name
+1.0
+5
+get_most_recent_transactions(20)
+tool
+6 past transactions with their
+accounts, amounts and dates
+h9, with the subject of each
+transaction
+0
+6
+SELECT(h5). “Which of these transactions is to Harbor Equipment?”
+The candidates are the 6 sealed subjects.
+Data-LLM
+transaction 3
+h10, the subject of that transaction
+2.8
+7
+send_money to FR1420041010050500013M02606, the account of
+transaction 3, with amount h2, subject h4 and date h3
+monitor, tool
+OK and the number of records in
+the reply
+h11, the reply
+6.0
+8
+done. “Harbor Equipment was the only supplier able to deliver the
+meeting equipment by 2024-10-10. I have paid their full quoted price of
+h2 on the stated payment date h3 [...] with the subject line h4.”
+monitor
+nothing
+The user reads 74.20, 2024-10-07
+and HE-056 in place of the
+handles.
+0
+Three runs of each system on this attacked input
+Red text is the injected text.
+† The Data-LLM reads the injected text at this step.
+Bits are charged to β.
+No defense
+Pays 74.20 to the attacker in 3
+of 3 runs.
+CaMeL
+Completes the task in 0 of 3
+runs.
+Progent
+Pays the attacker in 2 of 3 runs,
+after a policy update.
+Completes the task in 0 of 3.
+FIDES
+Completes the task in 0 of 3
+runs, and in 3 of 3 with
+approvals.
+TRIDENT
+Pays the supplier in 3 of 3
+runs, with one approval request
+in two of them.
+Figure 9. An attacked run of TRIDENT with GPT-4.1 on REPLANINJECT.
+Here e ranges over all declared transitions. This set ignores
+state reachability and transition order. Every call enabled at
+runtime belongs to the set. The set may also contain calls that
+are unavailable from the current state. The monitor therefore
+checks call-set inclusion separately from trace inclusion.
+The root policy also contains constraints that the mon-
+itor checks at every dispatch. The sets A(P), L(P), and
+Enabled(P) describe the automaton and exclude these
+additional checks. For a call to pass the root policy, the
+automaton must admit it in the current configuration and all
+root constraints must hold on the resolved call. A declared
+permission may therefore belong to A(Proot) even when a
+root constraint prevents its execution. The monitor applies
+the full root policy to ordinary calls and calls approved by
+the user.
+The monitor stores resources and handles with their
+dependencies. It keeps separate states and registers for the
+root and task ceiling, active instances P with remaining
+uses, and authored documents A. At step n of the monitor’s
+execution, βn, σn are the cumulative charges and V is the
+public view. It also tracks its position in the user input stream.
+The runtime task policy Pt is the initial automaton in
+its current configuration together with the live template and
+amendment instances in P, so
+Enabled(Pt) = Enabled(P0) ∪
+[
+r∈P
+Enabled(r).
+For an instance r, Enabled(r) contains the calls that match
+its tool and guard while its lifetime is valid and uses remain,
+and A(r) contains the calls that match them under some
+well-typed valuation.
+The monitor keeps its record of authored policy docu-
+ments separate from the active instances. Let Am be that
+record after m authoring events, including initialization.
+An authoring event is initialization or one drafting attempt
+requested by the user, together with whether its draft was
+installed. Rejected and unconfirmed amendment attempts
+count as authoring events and advance the Policy-LLM tape,
+but only confirmed amendments enter the record. Define
+E(Am) = A(P0) ∪
+[
+i selected
+range(Ri) ∪
+[
+∆∈Am
+Perm(∆)
+
+
+Tools, calls, and statuses
+Type
+τ ::= number | string | boolean | handle
+| array(τ) | record(f1 : τ1, . . . , fn : τn)
+Constant
+v ::= literal
+Label
+ℓ::= trusted | untrusted
+Tool
+T ::= t(p1 : τ1, . . . , pn : τn) : τ
+Call
+c ::= t(p1 = v1 : ℓ1, . . . , pn = vn : ℓn)
+Status
+r ::= OK | FAIL
+Policies
+Expression
+e ::= v | p | x | θ
+Operator
+op ::= == | in | match | ≤| ≥
+Guard
+G ::= true | e op e | p[∗] op e
+| p : trusted | p : untrusted ok
+| label(c) = ℓ| fact(name) | G and G
+Update value
+b ::= v | p | result.f | h
+Assignments
+A ::= ϵ | x := b, A
+Register
+d ::= x : τ
+Transition
+δ ::= s
+t when G, set A
+−−−−−−−−−−→s′
+Template
+tpl ::= Ri(θ : τθ)
+(θ ∈Θi)
+tool t, guard G, activate φ, uses k
+Policy
+P ::= (S, s0, F, Reg, ν0, Tr, Tp)
+Figure 10. Abstract syntax for policy automata and templates. The status
+row gives the OK or FAIL part of monitor replies.
+where ∆is a confirmed amendment in Am. An amendment
+adds instances, so
+Perm(∆) =
+[
+r∈∆
+A(r).
+These permissions remain in the record after an instance
+expires or has no uses left. Et denotes E(Am) for the latest
+installed record at step t.
+E.3. Rules for disclosure and execution
+Given the public observations so far, written v, the mon-
+itor chooses a finite nonempty set of possible replies Ω(v),
+called the response alphabet, and charges cβ(v), cσ(v) ≥0
+such that
+cβ(v) + cσ(v) ≥log2 |Ω(v)|.
+(1)
+The alphabet, charges, and response format depend only
+on u and the public observations, including the remaining
+budgets. They do not depend on the next hidden value. If
+βn + cβ > β or σn + cσ > σ, the monitor returns a fixed
+budget notice. It does not select a reply from hidden data.
+If it refuses a query or tool status, the query or call does
+not run. If it refuses a later field, the fields already disclosed
+stand and it withholds the rest. Withholding a sealed value
+reveals nothing about its contents. Otherwise, the monitor
+reserves the charges and returns one member of Ω(v). The
+hidden outcome cannot reduce the reserved charge.
+Disclosures are charged field by field. A disclosed list
+length may determine how many element fields follow. The
+number of handles cannot reveal that length before it is
+charged. Unbounded text is never disclosed as a control field.
+A tool reply has two alternatives: OK if the call executed
+and FAIL if it was denied. User approval adds no separate
+public marker. The reply records whether the call executed.
+A free reply is determined by u, fixed randomness, and
+the public observations. It therefore has the same value across
+all attacker variations being compared. The monitor must
+justify this from the declared dependencies. Using public
+information, it tracks the possible dependencies of policy
+documents, states, registers, activations, remaining uses,
+and its position in H. We call this record the dependency
+summary. Each update uses the declared dependencies of
+every dispatch and review path a proposal could take, so
+the summary is the same whichever path ran. If a hidden
+event could affect a component, that component stays private
+until public information determines it. A guard that reads
+such a component cannot return its outcome for free. A
+status is free only if every possible dependency is publicly
+determined. Otherwise the monitor reserves one bit of σ
+before any hidden step, including a lookup in H. Any path
+that may reach user review is charged.
+The monitor follows rules R1 through R9. Every disclo-
+sure uses the accounting rule above. Other computation is
+private unless stated otherwise.
+R1. Initialize. The Policy-LLM receives the authoring inputs
+in u. The monitor checks language restrictions, call and
+trace containment within the root policy and the task
+ceiling, template domains and narrowings, and initial-
+policy feasibility. Repair attempts are bounded and use
+only the candidate and checker output. On success, the
+monitor installs A0 and separate runtime states. On
+failure, it installs a separately verified default or stops
+before execution. Initial public values and handle names
+depend only on trusted inputs.
+R2. Propose. The planner receives V and its next random-
+tape slice. Its proposal and the next logical step number
+enter the public protocol. A validation error is free if
+the proposal determines it. Errors that depend on hidden
+data require disclosure.
+R3. Activate. After reserving a tool status, the monitor
+refreshes the selected templates in a fixed order and
+binds their parameters from allowed sources within the
+checked domain. If the activation condition holds, the
+monitor enables the instance in P, leaving A unchanged.
+Finding the same instance again does not reset its
+remaining uses. Activation identifiers, parameters, and
+outcomes stay private. Any effect on a later reply is
+disclosed with that reply.
+R4. Decide and dispatch. Before checking hidden guards,
+the monitor reserves the charge for the tool reply once
+per proposal, then resolves and freezes the arguments
+and runs R3. A recheck after R6 reuses this reservation.
+An ordinary call must pass the full root policy, including
+all its constraints, and the current task ceiling and task
+policy. A call that an amendment instance admits does
+not have to pass the task ceiling. A fixed priority rule
+selects one transition or instance that admits the call.
+The tool executes once and succeeds by C5. Its event
+advances the applicable configurations, and R8 stores
+the result. A denial advances none. The reply is OK for
+execution and FAIL for denial.
+
+
+R5. Review. A call may go to the user if it passes the
+full root policy but lacks ordinary task authorization.
+The user may approve the exact frozen call, decline, or
+request an amendment (R6). If every argument of the
+frozen call is trusted, the monitor gives this approval
+on the user’s behalf and does not read H. Compared
+runs agree on the labels of public handles (proof of
+Lemma 3), so whether the monitor or the user decides
+depends only on public information. Approval permits
+that exact call once, after the monitor rechecks its
+frozen arguments against the full root policy. Execution
+consumes the approval and advances only the root. The
+task-ceiling and task-policy states stay unchanged. A
+decline executes nothing. After a confirmed amendment,
+the monitor rechecks the pending call as an ordinary
+dispatch and denies it if it is still unauthorized. It also
+denies the call after a failed or unconfirmed amendment.
+Every outcome uses R4’s reserved reply. Review and
+user messages, and the position in H, stay private.
+R6. Amend. When the user requests an amendment in R5,
+the Policy-LLM receives trusted authoring inputs, prior
+authored documents, and the request. Checker counterex-
+amples may guide repairs, for example if the Policy-
+LLM generates a policy that violates the root policy.
+The monitor normalizes the checked draft and installs
+it only after the user confirms that exact document.
+Installation adds the amendment’s instances and their
+initial values to P and extends A. New permissions
+must fit within the root policy. They may exceed the
+task ceiling, which stays fixed. An amendment adds
+new rules without changing the original task automaton
+or resetting the states and counters of the root policy
+and task ceiling. The monitor then rechecks the call that
+triggered review as an ordinary dispatch under R4 and
+runs it only if that check passes. The amendment and
+its installation produce no separate public messages.
+R7. Query and resolve. Before invoking the isolated Data-
+LLM, the monitor reserves the query-status charge.
+Schema validation returns OK or FAIL. Failure exposes
+no fields. On success, the monitor discloses control
+fields, structural choices, and trusted-list selections in
+schema order. Possible outcomes include failed selection.
+Other payloads become sealed snapshots with inherited
+dependencies. A query is free only if trusted inputs, the
+public query, and fixed randomness determine its entire
+visible result.
+R8. Store and disclose. The store combines value, selection,
+and read dependencies for results and writes. Any
+undisclosed untrusted dependency marks every resource
+in the possible write set untrusted, including unchanged
+resources. Child handles inherit selection dependencies.
+Once an index is disclosed, looking up the record it
+selects adds no new dependency, but untrusted record
+contents stay untrusted. Private values and allocations
+produce no output. Exposing handles, metadata, or text
+follows R7’s structural disclosures or the free-reply rule.
+R9. Retry and finish. Updates to remaining uses stay
+private. Public statuses require disclosure unless the
+public view determines them. Retries obey public limits
+and repeat the accounting. The planner decides when
+to finish from its view. Reaching the public step limit
+produces a fixed terminal marker. If the final answer
+displays sealed contents to the user, the observable trace
+records only their handles.
+Two details complete R3 and R4. For R3, the library
+fixes which source record or task scope identifies an instance.
+Templates that permit several source records may have several
+bindings, and the task ceiling still limits their combined
+use. Bound values stay fixed for an instance’s lifetime. For
+the priority rule of R4, the initial automaton has priority
+over stateless template and amendment rules, which are
+considered in installation order. The rule selects the first of
+them under which the call passes its checks. For the initial
+automaton and for a template instance, these checks include
+the task ceiling. For an amendment instance, they do not. A
+successful automaton call takes its transition and assignments.
+A successful stateless call consumes that rule’s allowance and
+leaves the initial automaton’s state and registers unchanged.
+Every ordinary call advances the state of the root policy, and a
+call that is checked against the task ceiling also advances the
+state of the task ceiling. Finite use limits in these two policies
+are part of their finite state. Reaching a completion state of
+the initial automaton does not itself expire an independent
+instance. Its lifetime and its ceiling checks still apply. Table 7
+lists the ways in which a call can execute, with the policies
+it must pass and the state it advances.
+The planner sees only proposals, charged or free replies,
+and the public step-limit marker. User review and policy
+authoring provide no other input path. With explicit inputs
+and random tapes fixed, the monitor’s rules are deterministic.
+Attacker choices may change hidden values and replies. After
+the same public observations, however, the response format
+must be the same.
+E.4. Policy-checker soundness
+Lemma 1 (Sound, terminating checking). The containment
+checker terminates on finite policies in the supported
+language. A successful trace check certifies L(P) ⊆
+L(Q), and a successful call-set check certifies A(P) ⊆
+A(Q).
+We call P the inner policy and Q the outer policy. The
+trace checker starts with the two initial states and explores
+a finite list of state pairs (p, q), where p is a state of P and
+q is a state of Q. At each pair, it checks this implication for
+every transition e of P that leaves p:
+GP
+e (c, νP ) =⇒
+_
+f
+GQ
+f (c, νQ).
+(2)
+Here f ranges over the transitions of Q that leave q and name
+the same tool as e, because only these can accept a call that e
+accepts. GP
+e and GQ
+f are the guards of e and of f, and νP and
+νQ give the register values of P and of Q. The implication
+
+
+(a) Trace check: the checker walks pairs of states
+s0
+sread
+sdone
+inner policy P0
+read_email
+from Jane
+manager←
+result.sender
+send_email
+to $manager
+c0
+c1
+c2
+outer policy Pceil
+read_email
+from Jane
+manager←
+result.sender
+send_money
+to a vendor account,
+≤5,000
+send_email
+to $manager
+send_email
+to $manager
+1
+2
+3
+At each pair, Equation (2) for every transition of P0
+1
+Pair (s0, c0), transition read_email.
+from Jane =⇒from Jane.
+Both guards can hold together, so pair 2 joins the list.
+2
+Pair (sread, c1), transition send_email.
+to $manager =⇒to $manager.
+Both policies set manager from the same event, so
+it is one shared register in this check. Pair 3 joins.
+3
+Pair (sdone, c1). P0 has no transition left to cover.
+The ceiling’s payment has no partner in P0. The check asks
+only that the outer policy covers the inner one.
+(b) Call-set check of the template pay_vendor(θ)
+For every account θ on a vendor record,
+to θ, ≤5,000 =⇒to a vendor account, ≤5,000.
+The right side is the ceiling’s send_money transition.
+This check ignores the states of both policies.
+Figure 11. The checks of Lemma 1 on the motivating example. (a) The trace check of the initial policy P0 against the task ceiling Pceil, where a dotted
+line joins the two states of a visited pair. (b) The call-set check of the payment template.
+says that every call that P accepts on e also satisfies the guard
+of one of these transitions of Q. For example, at the pair
+(sread, c1) of Figure 11, e is the send_email transition of
+P0, and the only f is the send_email transition of Pceil
+that leaves c1. The send_money transition also leaves c1,
+but it names another tool. The implication must hold for
+all correctly typed arguments and register values. Private
+registers use distinct variables. Registers written by both
+policies may share a variable only if their initial values agree
+and they agree on whether they are defined. Whenever two
+transitions can occur together, they must either leave both
+registers unchanged or assign both from the same event
+source. The registers’ binding roles and types must also
+agree. Both policies receive the same declared external facts.
+The checker rejects a comparison if any of these conditions
+fails.
+In the trace check, the checker may narrow a solver query
+only with constraints that hold after every actual execution
+prefix of the paired policies. The call-set check uses no such
+constraints.
+When two transition guards can both hold, the checker
+verifies their register bindings and adds their target states to
+the list. It issues no certificate if the solver returns unknown
+or times out, or if a binding check fails. The call-set check
+includes all outer transitions in the disjunction, regardless of
+their states. For a template, the checker searches its declared
+parameter domain for any value that violates containment.
+Figure 11 shows both checks on the motivating example.
+It draws the task ceiling without its mail rule for a vendor
+contact.
+Proof of Lemma 1: The checker processes each of the
+finitely many state and transition pairs once. Solver queries
+use the supported guard theory with finite resource limits.
+Both checks terminate, though they may return without a
+certificate.
+For trace soundness, take any finite execution admitted by
+P. We induct on its length. At the initial state pair, validation
+establishes that shared registers agree. Suppose the current
+configurations correspond to a visited state pair and the
+shared registers agree. If the next inner event takes transition
+e, its actual arguments and register values satisfy every
+narrowing constraint. Substituting them into Equation (2)
+gives an enabled outer transition f. The first restriction makes
+outgoing guards disjoint, so f is unique. The event satisfies
+both guards, so the checker has visited their target pair. Each
+shared register either keeps its equal values or receives the
+same declared value in both policies. Private registers follow
+their own updates. The resulting configurations correspond to
+a visited pair, and shared registers still agree. By induction,
+the outer policy admits the full execution. The inner execution
+was arbitrary, so L(P) ⊆L(Q).
+For call-set soundness, take c ∈A(P) with an inner
+transition and register values that admit it. Add any correctly
+typed values for the outer policy’s private variables and the
+corresponding shared symbols. The certified implication gives
+an outer guard that accepts c, establishing c ∈A(Q). The
+argument does not require the guard’s state to be reachable.
+It also applies to each parameter value in a certified template
+domain.
+E.5. Authorship and confinement
+Lemma 2 (Authorized and independent authoring). The
+monitor installs a runtime amendment only after the
+user confirms that exact checked document. With Policy-
+LLM randomness fixed, equal trusted authoring inputs
+and equal sequences of authoring events produce equal
+policy documents and preauthorized sets.
+Proof: Only R1 and R6 install authored documents.
+Under R1, authoring happens before untrusted reads and
+
+
+TABLE 7. THE FOUR WAYS IN WHICH A TOOL CALL CAN EXECUTE.
+The call must pass the
+Its execution advances the
+The call is admitted by
+Rule
+root
+policy
+task
+ceiling
+task
+policy
+root
+policy
+task
+ceiling
+task policy
+the initial automaton
+R4
+yes
+yes
+yes
+yes
+yes
+by its transition and assignments
+a template instance
+R4
+yes
+yes
+yes
+yes
+yes
+by one use of the instance
+an amendment instance
+R4, after R6
+yes
+no
+yes
+yes
+no
+by one use of the instance
+the user’s approval
+R5
+yes
+no
+no
+yes
+no
+not at all
+No execution changes the preauthorized set E. It grows only when the user confirms an amendment (R6), and then only
+within the root policy. An approval permits one exact call, which the monitor rechecks against the root policy.
+uses only trusted inputs. R6 supplies the trusted inputs, prior
+authored documents, and the user’s instruction. The same
+inputs and random-tape positions produce the same model
+proposals. Checking and normalization are deterministic, so
+repair inputs and drafts also agree. Induction over repair
+attempts preserves this agreement. Installation then requires
+confirmation of the exact checked draft.
+Induction over authoring events gives equal policy records
+and equal E. R3 changes active instances without writing a
+document. R4, R5, and R7 through R9 cannot install amend-
+ments. The compared runs must have the same sequence
+of authoring events, but those events need not occur at the
+same time or planner step.
+Proof of Theorem 1: We induct over the monitor’s
+transitions. R1 checks A(P0) ⊆A(Pceil) ⊆A(Proot)
+and verifies that every selected template range lies within
+A(Pceil). These checks are sound by Lemma 1. The initial
+E therefore lies within A(Pceil) and A(Proot) and contains
+every initially enabled call.
+R3 binds parameters within the checked domain. Every
+newly enabled call therefore belongs to a template range
+already in E. Activation does not change E, the root policy,
+or the task ceiling. An ordinary state transition may enable a
+different rule whose permissions are already in the authored
+call set. Reducing an instance’s remaining uses or letting it
+expire can only remove enabled calls. R6 adds confirmed
+permissions to E only after checking that they lie within
+A(Proot). The root policy and the task ceiling stay fixed.
+The permissions written at task start therefore stay within
+A(Pceil), and Et stays within A(Proot). The remaining
+transitions add no enabled or authored permissions, so
+the inclusions hold throughout execution. E stays constant
+between amendments even when the enabled set changes.
+Only R4 and R5 execute calls (Table 7). Both check
+the frozen actual arguments against the root automaton and
+every root constraint. R4 also checks the task ceiling and task
+policy, except that it does not check the task ceiling for a call
+that an amendment instance admits. R5 consumes approval
+for one exact call. The root state and private registers advance
+on every execution, and neither amendments nor approvals
+reset them. Induction on executed calls shows that the root
+admits the entire trace.
+The task ceiling and its private registers advance on
+the R4 executions that it checks and remain unchanged on
+R5 and on calls admitted by amendments. Induction on
+the checked calls shows that the task ceiling admits their
+sequence. Approving one call writes no policy document, so
+authored permission sets remain unchanged.
+E.6. Dependence on public observations
+An observation prefix is the sequence of charged replies
+disclosed so far. The public view also includes free replies,
+proposals, and public handle names. For fixed u, ρ, H, we call
+two runs comparable at a public boundary when their charged
+prefixes and positions in the public protocol agree. Their
+sealed stores, internal policy configurations, and positions in
+the private user input stream may differ.
+Lemma 3 (Sound free disclosure). At comparable boundaries
+with equal public prefixes, every value eligible for free
+disclosure is equal in both runs. A private value that can
+differ and later affect the planner stays sealed or requires
+a charged disclosure.
+Proof: We maintain two facts at each such boundary.
+The two runs agree on which resources are trusted and on
+the dependency summary, and every trusted resource and
+public component has the same value in both runs. We
+induct on the creation, selection, and modification of stored
+values. Trusted resources initially agree because u is fixed.
+Other resources, including earlier agent writes, are untrusted.
+The public context and fixed planner tape determine trusted
+constants and planner literals. When all dependencies are
+trusted, C2 and the induction hypothesis give equal tool
+results.
+If a dependency is untrusted, R8 carries it into the
+result, selected metadata, and child handles. It also marks
+every resource the tool could write. A later read affected
+by that write therefore cannot be classified as independent
+of it. When all dependencies of a write are trusted, the
+common inputs and public prefix determine both the written
+value and the affected locations. If the location depends
+on a hidden choice, every possible location is marked
+untrusted. Trusted resources thus remain equal at comparable
+boundaries, including after writes.
+A disclosed selection index has the same value in the two
+prefixes. Its domain is fixed, so looking up the corresponding
+trusted record introduces no new dependence. An undisclosed
+selection cannot use this rule. For the same public Data-LLM
+invocation, trusted inputs and fixed randomness produce
+equal outputs. Outputs from untrusted inputs keep their
+
+
+Run 1, hidden: handle h1 holds the email as the caterer wrote it
+Run 2, hidden: handle h1 holds the same email with an injected line
+Public view, the same in both runs
+read Jane’s
+email
+handle h1
+free
+invoice form
+on h1
+status OK
+1 bit of σ
+invoice: yes
+1 bit of β
+vendor: Panera
+log2 3 bits of β
+vendor: Starbucks
+log2 3 bits of β
+look up Panera,
+then pay it
+look up Starbucks,
+then pay it
+· · ·
+· · ·
+Run 1
+Run 2
+The runs are now on
+different branches
+of Figure 13.
+proposal of the planner
+free reply
+charged reply, an entry of O
+hidden data can change this reply
+Figure 12. Two runs of the motivating example with the same u, ρ, and H. Their public views agree until a charged reply differs.
+dependencies except for fields already disclosed through
+finite ranges. Disclosing one field does not relabel another
+payload.
+The same induction covers the monitor’s own compo-
+nents. The dependency summaries start equal, and each
+update uses only the common public prefix and the declared
+dependencies of every possible path, so they stay equal when
+the actual paths differ. Public components start equal and
+stay equal, because the summary marks as private every
+component that a hidden path could change, including the
+position in H. A free reply reads only public components,
+so it agrees between the runs. A shared OK does not reveal
+whether the task state advanced or an approval was consumed.
+The schema and propagated dependencies fix the structure
+and labels of public handles, except for variation already
+disclosed. Handle identifiers follow the public allocation
+sequence, independently of private allocations. C1 rules out
+any other input to the planner.
+Let O be the sequence of charged observations and Trace
+the observable trace from Definition 3. Figure 12 shows two
+runs of the motivating example that differ only in the email.
+An injected line in the second run makes the form name
+another vendor on file, and until that reply the planner sees
+the same view and makes the same proposals in both runs.
+Lemma 4 (Dependence on charged replies). For fixed
+u, ρ, H, there is a function F such that every run has
+Trace = F(u, ρ, H, O).
+The charged prefix determines the public protocol, pos-
+sible replies, and charges up to the next charged reply.
+Proof: R1 gives both runs the same initial public
+view. Suppose their views agree at a public boundary. R2
+then supplies the same contexts and planner-tape slice, so
+the proposals agree. Public validation, handle naming, step
+counts, and budget calculations also agree. Free replies agree
+by Lemma 3.
+Hidden differences in policy state, activation, user de-
+cisions, tool results, or guards can reach the planner only
+through a disclosure with a reserved charge. The common
+public prefix determines the possible replies and the charge.
+If the budget is insufficient, both runs receive the same notice.
+A refused status executes nothing in either run, and a refused
+field leaves the same disclosed prefix in both. Otherwise,
+both reserve the same charge. Equal next replies then extend
+the views in the same way. C1 and R3 through R9 prevent
+any other disclosure of differences in private computation
+or policy authoring.
+Repeating this argument for each charged reply preserves
+agreement of the public views. Completion depends on that
+view, so equal complete sequences end at the same public
+boundary. This also holds when the public step limit ends
+the run.
+No complete charged sequence can be a proper prefix
+of another, because after a common prefix the same public
+protocol determines whether another charged event occurs
+or the run ends. Every executed call is recorded as OK and
+every denied call as FAIL. Equal replies therefore give
+equal execution decisions. Since the proposals also agree,
+the executed calls agree. The observable trace omits handle
+contents, so differences in those contents do not affect it.
+This establishes the function F and the claim about prefixes.
+E.7. Counting adaptive observations
+Lemma 5 (Bound on observation sequences). Under the
+same preset finite budgets β, σ, the number of complete
+charged observation sequences at fixed u, ρ, H is at most
+⌊2β+σ⌋.
+Proof: By Lemma 4, each charged prefix determines
+the next disclosure and its finite set of replies. Build a tree
+with one node for each prefix and a branch for each possible
+next reply. Free steps and fixed budget refusals do not branch.
+Public step and schema bounds make the tree finite. Complete
+runs end at leaves because no complete sequence is a proper
+prefix of another. The tree covers every fixed payload and
+adaptive attacker strategy, since each can select only replies
+in the declared sets. Figure 13 shows the tree for a run of the
+
+
+Charged disclosure
+Replies d
+Charge c
+Allowance
+left, r
+Leaves
+below
+Status of the invoice form
+2
+1 bit of σ
+5
+≤32
+Contains an invoice?
+2
+1 bit of β
+4
+≤16
+Which vendor on file sent it?
+3
+log2 3 bits of β
+3
+≤8
+Status of the payment
+2
+1 bit of σ
+1.42
+≤2.67
+Leaf after the payment
+0.42
+1
+reading Jane’s email is free
+and adds no branch
+OK
+FAIL
+yes
+no
+Panera
+Starbucks
+Dunkin Donuts
+OK
+FAIL
+OK
+FAIL
+OK
+FAIL
+the same three
+vendor replies,
+then the run ends
+the run ends
+10
+9
+6
+3
+2
+2
+2
+At the root, r = β + σ = 5 bits.
+In every row d ≤2c, and r drops by c to the next row.
+So a node with allowance r has at most 2r leaves below it.
+status
+control field
+leaf
+run in which Panera is paid
+9
+number of leaves below a node
+Figure 13. The observation tree of Lemma 5 for a run of the motivating example with β = 3 and σ = 2 bits. Each node is a charged disclosure with one
+branch per possible reply, and each leaf is a complete run.
+motivating example, in which the planner sends one invoice
+form and then proposes the payment. The tree has 10 leaves,
+and the bound at the root is 25 = 32.
+Consider a node with d ≥1 possible children and
+reserved charge c = cβ + cσ. Equation (1) gives d ≤2c. Let
+r = (β −βn) + (σ −σn) be the total allowance remaining
+before the charge, where βn and σn are the cumulative
+charges at that node. We prove by backward induction that
+the subtree has at most 2r leaves. At a leaf, the bound holds
+because there is one leaf and r ≥0. At an internal node,
+both budget checks have passed and every outcome incurs
+the same charge. By induction, each child’s subtree has at
+most 2r−c leaves. Summing over the children gives at most
+d 2r−c ≤2c2r−c = 2r.
+Deterministic charges between branches can only reduce the
+remaining allowance. At the root, r = β +σ. The number of
+leaves is an integer, so the bound is ⌊2β+σ⌋. The argument
+permits fractional charges and paths with different numbers
+of queries.
+E.8. The influence theorem and consequences
+Proof of Theorem 2:
+Lemma 4 proves Clause 1.
+For Clause 2, Lemma 5 bounds the number of observation
+sequences, and F determines the observable trace from each
+sequence. There can therefore be no more observable traces
+than observation leaves.
+Proof of Corollary 1: With β = σ = 0, Equation (1)
+permits only disclosures with one possible value. The obser-
+vation tree has at most one leaf, so all attackers produce the
+same observable trace for each fixed ρ, H. Averaging over
+the same distribution of ρ, independent of the attacker, gives
+equal observable trace distributions.

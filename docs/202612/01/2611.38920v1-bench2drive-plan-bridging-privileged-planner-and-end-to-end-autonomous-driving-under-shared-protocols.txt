@@ -1,0 +1,2934 @@
+Bench2Drive-Plan: Bridging Privileged Planner and End-to-End Autonomous
+Driving under Shared Protocols
+Haoran Liu1,2,*
+Shengzhe Wang1,2,*
+Zhiyuan Zhang3
+Ziang Liu1,2
+Qifeng Li3
+Shaofeng Zhang4
+Xiaosong Jia1,2,B
+1Fudan University
+2Shanghai Key Laboratory of Multimodal Embodied AI
+3Shanghai Jiao Tong University
+4University of Science and Technology of China
+*Equal contribution.
+BCorresponding author.
+Abstract
+Learning-based autonomous driving has developed in
+two separate communities based on the input information.
+Privileged planners receive ground-truth object states and
+HD maps while end-to-end models use raw sensor inputs.
+Despite sharing many similar modeling ideas, differences in
+scene inputs, simulation, and metrics make it difficult to com-
+pare results and transfer insights across them. In this work,
+we introduce Bench2Drive-Plan to bridge this gap by evalu-
+ating privileged planners under current end-to-end protocols.
+On Bench2Drive, we implement vectorized, diffusion-based,
+and language-based planning baselines. We also implement
+two raster-based CNN baselines using RGB semantic BEV
+images and multi-channel semantic masks, respectively.
+Building on this benchmark, we conduct a cross-
+paradigm study of PLUTO and VAD. By exchanging their
+input modules, we find that ground-truth scene inputs do
+not confer a large inherent performance advantage over
+learned perception. Further experiments examine the role
+of internal designs in the performance gap and provide
+additional support for this finding. Besides, We also test
+whether camera images provide useful information beyond
+structured scene states. Additional images bring no consis-
+tent gains on Bench2Drive-Plan but improve some planners
+on NAVSIM, suggesting that visual cues may benefit plan-
+ning in real-world scenes. Together, these studies show
+how a shared benchmark can benefit the studies of the two
+communities and we hope Bench2Drive-Plan could pave
+the way for future studies about synergistically training
+planner and end-to-end models.Project repository: https:
+//github.com/chtholly3/Bench2Drive-Plan.
+1. Introduction
+Privileged planning and end-to-end driving have largely
+developed as separate research communities. The privi-
+leged planning community [11, 75] studies how to learn
+driving trajectories from structured scene inputs, typically
+using ground-truth bounding boxes and HD maps as inputs.
+The end-to-end driving community learns driving policies
+from sensor observations [10, 25, 34, 69]. Despite address-
+ing similar problems and sharing modeling ideas [27, 44],
+their methods are usually developed and evaluated on dif-
+ferent datasets and benchmarks. Although privileged poli-
+cies have also been studied alongside sensor-based meth-
+ods in CARLA [9, 22, 49, 73], much of privileged plan-
+ning research focuses on nuPlan [5]. End-to-end driving
+methods are more often evaluated on Bench2Drive and
+NAVSIM [16, 31]. These differences in evaluation settings
+make comparison and the exchange of designs between the
+two communities difficult.
+To bridge end-to-end driving and privileged planning,
+we introduce Bench2Drive-Plan, a benchmark to evaluate
+privileged planners under the same scenarios, simulation
+and metrics as end-to-end methods. We provide a shared
+scene preprocessing pipeline covering the privileged scene
+information used by mainstream planners. Each planner
+adapter then selects the information needed by its model and
+converts it into the required input format. The predicted tra-
+jectories are executed by the official Bench2Drive controller
+and scored using the benchmark metrics [31].
+Bench2Drive-Plan provides five baselines spanning di-
+verse architectures and scene representations for comparison.
+These include PLUTO [11], Diffusion Planner [75], Instruct-
+Driver [72], BEV-RGB, and BEV-Mask, covering vectorized,
+diffusion-based, language-based, and raster-based planning.
+The two raster-based CNN baselines encode scene states
+1
+arXiv:2611.38920v1  [cs.CV]  28 Nov 2026
+
+
+Figure 1. Overview of Bench2Drive-Plan. Our work bridges end-to-end driving and privileged planning, evaluates five privileged planners
+on Bench2Drive-Plan.
+as RGB semantic BEV images and multi-channel semantic
+masks, respectively [2].
+Our benchmark results show that several sensor-based
+end-to-end methods achieve performance comparable to
+PLUTO despite relying on learned perception rather than
+ground-truth scene inputs. To examine whether ground-
+truth inputs offer a substantial advantage, we conduct a
+cross-paradigm experiment that exchanges the input mod-
+ules of PLUTO and VAD [11, 34]. Replacing PLUTO’s
+scene encodings with VAD perception features reduces its
+Driving Score (DS) only from 64.74 to 61.37, while provid-
+ing VAD with ground-truth scene encodings yields a modest
+improvement from 44.31 to 48.76. These results suggest
+that ground-truth scene inputs do not provide a large
+inherent performance advantage over learned perception
+in this setting. Module connections and internal representa-
+tions can also affect driving performance [25, 32, 64]. We
+then progressively replace PLUTO-style modules with VAD
+designs to investigate the remaining performance gap. We
+identify the performance effects of internal module designs
+and improve VAD’s DS from 44.31 to 56.38 through changes
+to modeling and optimization configurations while retaining
+its overall architecture, further demonstrating that the perfor-
+mance gap should not be attributed solely to differences in
+input paradigm. This study shows how Bench2Drive-Plan
+can support comparisons and the exchange of designs be-
+tween privileged and end-to-end methods that share similar
+modeling ideas.
+To explore whether visual cues beyond structured scene
+states help explain the competitive performance of learned
+perception, we add additional images input to privileged
+planners. We find no consistent gains on Bench2Drive-Plan,
+while three of the five planners improve on NAVSIM [16].
+These results suggest that additional visual information may
+benefit planning in real-world scenes.
+We summarize our contributions as follows:
+• Bridging benchmark: We introduce Bench2Drive-Plan
+to connect privileged planning and end-to-end driving
+through a shared evaluation protocol. We provide a shared
+scene preprocessing pipeline that extracts and organizes
+ground-truth scene information, allowing planners to ac-
+cess it through model-specific adapters. This enables
+methods previously studied on separate benchmarks to be
+evaluated under the same protocol.
+• Planner baselines: We adapt PLUTO, Diffusion Planner,
+and InstructDriver, covering established approaches in
+the planner community. We additionally construct BEV-
+RGB and BEV-Mask, two raster-based CNN baselines that
+share a backbone and training objective but encode scene
+information differently. These implementations broaden
+the methods evaluated on Bench2Drive and support the
+study of different architectures and scene representations.
+• Cross-paradigm study: We construct intermediate mod-
+els between PLUTO and VAD to examine the effects of
+scene inputs and internal designs on planning performance.
+Our experiments show that ground-truth scene inputs do
+not confer a large inherent advantage over learned per-
+ception, and that the performance gap should not be at-
+tributed solely to input paradigms. This study illustrates
+how Bench2Drive-Plan as a shared benchmark supports
+comparisons and the exchange of designs between privi-
+leged and end-to-end methods.
+• Camera information study: We investigate whether priv-
+ileged planners can benefit from additional camera images
+beyond ground-truth scene states. We do not observe the
+expected improvement on Bench2Drive-Plan, but find an
+2
+
+
+overall improvement on NAVSIM. This study provides a
+diagnostic perspective on the role of visual information in
+privileged planning.
+2. Related Work
+2.1. End-to-End Driving and Privileged Planning
+End-to-end autonomous driving maps onboard sensor obser-
+vations to future trajectories or control commands [10, 13].
+Early studies focused on image-based control and condi-
+tional imitation learning [3, 15, 37]. Subsequent methods in-
+troduced privileged distillation, intermediate representations,
+and multimodal fusion to improve learning and closed-loop
+driving [8, 9, 48, 49]. Recent systems commonly trans-
+form camera or LiDAR features into object-centric, BEV, or
+occupancy representations and jointly perform perception,
+prediction, and planning [14, 25, 34, 43, 52, 57, 61, 67, 77].
+Focusing on the planning stage, existing methods em-
+ploy diverse scene representations and trajectory generation
+strategies. Rasterized methods encode maps, actors, traf-
+fic signals, and routes as semantic BEV inputs [2, 6, 46],
+whereas vectorized methods represent lane geometry and
+actor histories as tokens processed by transformers or graph
+networks [20, 27, 70]. PLUTO further combines vector-
+ized scene features with candidate reference lines and robust
+imitation learning [11]. Diffusion-based planners generate
+trajectories through conditional denoising and have been ap-
+plied to decision making, control, and autonomous driving
+planning [12, 28, 44, 66, 75, 78, 79]. Large language models
+and vision-language models further formulate driving as a
+reasoning problem [35, 36, 41, 60, 76]. Representative meth-
+ods study coordinate-based trajectory generation, instruction
+tuning, language-conditioned driving, visual reasoning, and
+closed-loop control [33, 45, 53, 55, 68, 72].
+2.2. Driving Datasets and Simulation Benchmarks
+Autonomous driving benchmarks have evolved from percep-
+tion datasets such as KITTI [21] to large scale datasets that
+support perception and prediction, including nuScenes [4],
+Argoverse [7, 65], and the Waymo Open datasets [19, 56].
+However, evaluation on recorded data alone does not fully
+characterize driving behavior during execution [10, 39]. Ex-
+isting planning benchmarks provide different scene inter-
+faces and evaluation protocols. nuPlan supplies structured
+scene states and simulation tools commonly used to evaluate
+privileged planners, while NAVSIM evaluates predicted tra-
+jectories over logged driving scenes using the PDM Score
+[5, 16]. CARLA provides interactive closed-loop simula-
+tion with configurable sensor observations [18]. Built on
+CARLA, Bench2Drive provides official training data and 44
+scenario types covering diverse driving capabilities, with re-
+cent extensions addressing robustness and speed-conditioned
+evaluation [31, 54, 74]. Bench2Drive-Plan bridges these
+evaluation ecosystems by benchmarking privileged plan-
+ners and sensor-based end-to-end methods under the same
+Bench2Drive protocol.
+3. Bench2Drive-Plan
+3.1. Framework Overview
+We provide a shared scene preprocessing pipeline that ex-
+tracts ground-truth scene information from Bench2Drive,
+including ego and agent states and histories, static objects,
+lanes, crosswalks, traffic-light states, route information, and
+lane speed limits, covering the information required by all
+mainstream privileged planners.
+For each frame sample i, the pipeline organizes the ex-
+tracted information into a scene record si. Each privileged
+planner m implements an adapter Am that selects the re-
+quired fields from si and converts them into its native input
+format. The planner πm then predicts a future ego trajectory:
+ˆτ (m)
+i
+= πm(Am(si)) .
+(1)
+Under this unified framework, we train and evaluate five
+baseline planners on Bench2Drive-Plan: PLUTO, Diffu-
+sion Planner, BEV-RGB, BEV-Mask and InstructDriver. To-
+gether, they span vectorized, diffusion-based, raster-based
+and language-based paradigms, enabling systematic com-
+parison across heterogeneous scene representations and
+model architectures.
+3.2. Scene Preprocessing
+The scene preprocessing pipeline extracts scene information
+for each frame and organizes it into a shared record. Some
+fields are read directly, while others require temporal asso-
+ciation, geometric processing, or spatial queries. We use
+Bench2Drive annotations during training and synchronized
+simulator states during closed-loop evaluation. Below, we
+describe the construction of actor histories, map features,
+route information, and traffic rules.
+Ego, actors, and static elements. For each frame, we
+extract information about the ego vehicle, other traffic partic-
+ipants, and static objects from scene annotations or synchro-
+nized CARLA states, including position, heading, velocity,
+acceleration, size, and category. We associate observations
+of the same actor across frames using persistent actor IDs to
+construct its history, and transform the geometry and motion
+of both current and historical observations to the current
+ego coordinate frame. Missing history entries are padded
+and marked with validity masks. We also preserve the fine-
+grained categories needed for Bench2Drive scenarios, in-
+cluding emergency vehicles and vehicles with an open door.
+Map preprocessing.
+We reorganize Bench2Drive’s
+nested map data into compact lane and crosswalk records
+that can be accessed directly by their identifiers. Each lane
+stores its centerline, boundaries, and successor connections;
+3
+
+
+1. Data Sources
+Bench2Drive
+Annotations
+HD Map
+CARLA Runtime
+2. shared scene preprocessing pipeline
+Actor History
+Track of 
+Surrounding 
+Agnets
+Ego State
+Position, 
+Velocity, 
+Acceleration
+Route
+Waypoint, 
+Driving 
+Command
+Map
+Lane, 
+Centerline, 
+Drive Boundary
+Traffic Rules
+Traffic Signals,
+Speed Limit
+3. Representation Adapter
+4. Planner
+5. Bench2Drive Evaluation
+Planned 
+Trajectory
+Metric: Driving Score (DS) &
+ Success Rate (SR) 
+Control
+Command
+CARLA
+Simulator
+Vectorized Adapter
+Diffusion Planner
+(Vectorized 
+Planner)
+PLUTO
+(Vectorized 
+Planner)
+BEV Mask Adapter
+Ego, Actor History Token，Lane, 
+Map, Static Objects
+BEV-Mask
+(Raster Planner)
+Multi-channel 
+BEV Mask
+BEV RGB Adapter
+BEV-RGB
+(Raster Planner)
+Color-coded 
+Semantic BEV
+Language Adapter
+InstructDriver
+(Language-based 
+Planner)
+Language Description
+Figure 2. Pipeline of the Bench2Drive-Plan. Ground-truth scene states are converted into each planner’s input through the shared scene
+preprocessing pipeline and representation-specific adapters, and the predicted ego trajectory is executed and scored under the official
+Bench2Drive protocol.
+crosswalks are represented as polygons. The processed map
+is cached for each town. Besides, we build STRtree spa-
+tial indices for both lanes and crosswalks, enabling efficient
+intersection, containment, and local-range queries [38].
+Most of the planners in our study were originally devel-
+oped on nuPlan. However, Bench2Drive contains a substan-
+tially larger proportion of long lanes: 22.3% of Bench2Drive
+lanes exceed 100 m, compared with 5.0% in nuPlan. Many
+planners sample the same number of points from each lane re-
+gardless of its length. Sampling an entire long lane therefore
+provides sparse coverage of the geometry near the ego vehi-
+cle. When local lane features are needed, we usually crop
+the lane polylines around the ego vehicle before sampling.
+For reference, Diffusion Planner achieves a Bench2Drive
+Driving Score of 37.80 using the original lane polylines and
+58.78 using locally cropped lanes. Further details about our
+lane preprocessing are provided in Appendix B.
+Route and traffic rules. Route information specifies
+the sequence of lanes traversed by the ego vehicle. During
+training, we obtain the route directly from the annotations,
+whereas during evaluation, we construct a feasible lane-level
+path from the start to the goal using graph-based search [59].
+We further augment each lane with traffic-rule information.
+Specifically, the traffic-light state is determined from the cor-
+responding trigger region. Since speed limits are available
+only at sparse map locations, we index these samples with a
+cKDTree, query those near each lane centerline, and assign
+their median value to the lane [62].
+3.3. Planner Adapters
+To adapt the different input format of privileged planners,
+we construct corresponding planner adapters.
+Vectorized planners. The vectorized adapter converts the
+extracted scene information into structured vectors for Diffu-
+sion Planner and PLUTO. Since the shared scene records al-
+ready contain numerical state and geometry information, the
+vectorized adapter mainly selects and organizes these fields
+into the input formats required by Diffusion Planner [75]
+and PLUTO [11]. This includes matching their actor capaci-
+ties, history sampling, and feature definitions. For PLUTO,
+the adapter additionally constructs candidate reference lines
+from the route-lane sequence.
+Raster planners. Unlike camera-based BEV construc-
+tion that lifts multi-view images into a BEV [26, 40, 47], our
+raster baselines directly rasterize the ground-truth scene state
+into a semantic BEV. The BEV-RGB adapter renders the ex-
+tracted scene information as a semantic RGB image. Colors
+distinguish scene elements, while brightness represents actor
+history. The BEV-Mask adapter instead separates static map
+structure, actor categories, traffic rules, and sampled history
+into 38 binary channels.
+Language-based planners. The language adapter con-
+verts the scene state into an ego-centric textual prompt [72],
+providing a structured description of the relevant scene
+4
+
+
+and traffic context. The LLM is prompted to generate a
+reasoning trace and ego-relative future poses represented
+as (x, y, heading). The parser converts these poses to the
+Bench2Drive trajectory interface.
+3.4. Planner Evaluation Protocol
+Each method is deployed as a CARLA Leaderboard agent
+under the same route partitions and simulator settings. At
+each simulation tick, current and historical CARLA states,
+route and map records, and traffic-rule states pass through
+the scene construction pipeline and the planner adapter de-
+scribed above to form the model input. All planners produce
+trajectories that are executed by the official Bench2Drive
+trajectory-tracking controller, which produces throttle, brake,
+and steering commands. The resulting driving behavior is
+evaluated using the official Bench2Drive scoring protocol to
+obtain the final scores.
+4. Benchmark Results
+4.1. Benchmark Baselines
+We select the following five privileged planners as baselines:
+PLUTO [11] encodes agent histories, static obstacles,
+and vectorized map elements into a scene representation,
+then combines lane-derived lateral queries with learnable
+longitudinal queries to decode and score multimodal ego-
+trajectory proposals.
+Diffusion Planner [75] generates trajectories through
+an iterative denoising process conditioned on a vectorized
+representation of the scene information.
+BEV-RGB and BEV-Mask are constructed as two raster
+planners. Both use a ResNet-50 [23] pretrained on Ima-
+geNet [17], followed by global average pooling and a linear
+trajectory head that directly regresses future ego poses. BEV-
+RGB represents the scene as a RGB image, using different
+colors to distinguish scene elements. BEV-Mask represents
+the scene information in 38 binary channels that separate
+semantic categories and sampled history steps. They are
+trained with the same imitation objective.
+InstructDriver [72] represents structured scene informa-
+tion as text and uses a language model trained on driving
+instructions to predict future ego waypoints.
+End-to-end Baselines.
+We use VAD [34], UniAD-
+Base [25], TCP-traj [67], BridgeAD [71], DriveTrans-
+former [32], ThinkTwice [30], DriveDPO [51], WoTE [42],
+DriveAdapter [29], Drive-JEPA [63], SimLingo [50]
+and HiP-AD [58] as twelve sensor-based end-to-end
+reference baselines.
+4.2. Experimental Setup
+Bench2Drive evaluation.
+We train the privileged planners
+on the official Bench2Drive training split, which contains
+950 scenes across 12 towns, and evaluate all five planners
+on the held-out 220-route base split. Each method is exe-
+cuted through the official Bench2Drive control and scoring
+pipeline. We report Driving Score (DS), which combines
+route completion with penalties for driving infractions, and
+Success Rate (SR), the route completion rate without a dis-
+qualifying infraction. Following the Bench2Drive multi-
+ability protocol [31], we additionally report Overtaking,
+Merging, Emergency Brake, Give Way, and Traffic Signs
+scores and their unweighted mean.
+4.3. Main Results on Bench2Drive
+Table 1 reports DS and SR for the five privileged plan-
+ners and twelve sensor-based end-to-end baselines on
+Bench2Drive. Among the privileged planners, the DS rank-
+ing is PLUTO, Diffusion Planner, InstructDriver, BEV-RGB,
+and BEV-Mask; SR exhibits the same broad trend. Among
+the two matched raster baselines, BEV-RGB performs sub-
+stantially better than BEV-Mask, showing how the scene is
+encoded has a substantial effect. PLUTO achieves the high-
+est DS of 64.74 and SR of 35.91 among the tested privileged
+planners. Several sensor-based end-to-end methods achieve
+comparable performance despite relying on learned percep-
+tion rather than ground-truth scene information. This raises a
+question: do planners perform substantially better with accu-
+rate ground-truth scene information than with outputs from
+a learned perception module? We therefore conduct more
+controlled experiments in Sec. 5 to investigate this question.
+5. Cross-Paradigm Study
+To answer this question, we study PLUTO and VAD, which
+use different input paradigms but share similar planning de-
+signs. Both represent scene elements as features and generate
+planning trajectories through feature interactions, allowing
+some design choices to be swapped between the two models.
+5.1. Ground Truth vs. Perception
+We first construct PLUTO–VAD, which replaces PLUTO’s
+structured scene encodings with camera-derived VAD
+queries (Figure 3). The image backbone and temporal BEV
+network produce agent, map and reference-line queries;
+these features supply PLUTO-style scene interaction and
+reference-conditioned multimodal planning. This model
+connects a planning design developed for privileged inputs
+with a learned perception representation. Implementation
+details are provided in Appendix B.3.
+As shown in Table 2, PLUTO–VAD and privileged
+PLUTO achieve similar Driving Scores (DS) of 61.37 and
+64.74, respectively. We do not observe the large performance
+advantage from ground-truth inputs in this comparison. To
+further verify this finding, We test the reverse direction
+by constructing VAD–GT, which retains VAD’s planning
+components and replaces learned perception features with
+scene encodings of ground-truth scene information from our
+5
+
+
+Table 1. Bench2Drive results and model characteristics. The first five methods are privileged planners; the remaining twelve are sensor-based
+end-to-end baselines. Paradigm indicates the dominant modeling paradigm rather than specific network components. All methods are
+evaluated on the official Bench2Drive evaluation routes; ∗denotes expert-feature distillation [31]. Venue denotes the original publication;
+Ours marks the baselines introduced here.
+Method
+Venue
+Input
+Paradigm
+Output
+DS↑
+SR↑
+PLUTO
+arXiv’24
+GT scene vectors
+Transformer
+Trajectory
+64.74
+35.91
+Diffusion Planner
+ICLR’25
+GT scene vectors
+DiT
+Trajectory
+58.78
+26.36
+BEV-RGB
+Ours
+GT semantic RGB BEV
+CNN
+Trajectory
+51.10
+21.36
+BEV-Mask
+Ours
+GT multi-channel BEV
+CNN
+Trajectory
+41.30
+13.64
+InstructDriver
+arXiv’24
+GT text prompt
+LLM
+Text trajectory
+57.16
+24.09
+VAD
+ICCV’23
+Multi-view cameras
+Transformer
+Trajectory
+38.65
+17.27
+UniAD-Base
+CVPR’23
+Multi-view cameras
+Transformer
+Trajectory
+38.69
+19.09
+TCP-traj∗
+NeurIPS’22
+Front camera + ego state
+CNN/MLP/GRU
+Trajectory
+51.44
+26.36
+ThinkTwice∗
+CVPR’23
+Multi-view cameras
+Transformer
+Trajectory
+52.84
+27.73
+BridgeAD
+CVPR’25
+Multi-view cameras
+Transformer
+Trajectory
+50.06
+22.73
+DriveTransformer
+ICLR’25
+Multi-view cameras
+Transformer
+Trajectory
+60.20
+35.91
+DriveDPO
+NeurIPS’25
+Cameras + LiDAR
+Transformer
+Trajectory
+62.02
+30.62
+WoTE
+ICCV’25
+Cameras + LiDAR
+Transformer
+Trajectory
+61.71
+31.36
+DriveAdapter∗
+ICCV’23
+Cameras + LiDAR
+Transformer
+Control
+54.96
+30.45
+Drive-JEPA
+arXiv’26
+Front camera + ego state
+Transformer
+Trajectory
+64.52
+36.82
+SimLingo
+CVPR’25
+Multi-view cameras
+VLA
+Trajectory
+85.07
+67.27
+HiP-AD
+ICCV’25
+Multi-view cameras
+Transformer
+Trajectory
+86.77
+69.09
+Multi-view
+Images 
+BEV
+Encoder
+Agent queries
+Agent 
+Transformer
+Command 
+Embedding
+Ego State
+Ego State
+Navigation
+Command
+K,V
+BEV
+features
+Map queries
+Reference queries
+Agent tokens
+Map tokens
+Reference tokens
+Scene tokens
+Ego 
+Encoder
+Map
+Transformer
+Reference
+Transformer
+Reference
+Projection
+Lateral queries
+Longitudinal queries
+Scene
+Transformer
+Encoder
+PLUTO Agent 
+motion prediction
+Lateral 
+SelfAttn
+Longitudinal 
+SelfAttn
+Query2Scene 
+CrossAttn
+K,V
+Query
+Trajectory & Score
+Decorder
+×𝐿𝑒𝑛𝑐
+×𝐿𝑑𝑒𝑐
+VAD perception
+PLUTO planning decoder
+Planning
+ queries
+Figure 3. PLUTO–VAD architecture. VAD perception features and an ego-state token form the scene context for PLUTO’s planning
+decoder. Navigation-conditioned reference queries provide lateral conditioning, combined with learned longitudinal mode embeddings.
+Agent motion prediction is a parallel branch. Static-object tokens and feature projection and masking are omitted for clarity.
+shared scene preprocessing pipeline. VAD–GT achieves
+a DS of 48.76, compared with 44.31 for our re-evaluated
+sensor-based VAD baseline. The improvement is modest,
+and planning performance remains poor despite access to
+ground-truth scene information.
+Together, these results suggest that, In current setting,
+ground-truth inputs do not yield a large performance
+advantage, while learned perception features still sup-
+port competitive closed-loop planning. This suggests that
+performance differences should not be attributed to percep-
+tion errors alone and motivates a closer examination of how
+downstream planning design affects driving performance.
+6
+
+
+Table 2. Driving scores with ground-truth scene inputs and learned
+perception features. VAD denotes the baseline re-evaluated with
+the perception module used in this study.
+Model
+Scene representation
+DS ↑
+PLUTO
+Ground-truth states
+64.74
+PLUTO–VAD
+Learned perception
+61.37
+VAD–GT
+Ground-truth states
+48.76
+VAD
+Learned perception
+44.31
+5.2. From PLUTO–VAD to VAD
+PLUTO–VAD and VAD use nearly identical perception mod-
+ules, yet achieve DS of 61.37 and 44.31, respectively. This
+substantial gap motivates us to construct intermediate models
+to investigate the design choices behind it.
+We first consider reference conditioning as a possible ex-
+planation for the performance gap. PLUTO–VAD includes
+a reference line branch that produces features to initialize
+its planning queries. This branch also reconstructs explicit
+reference lines for auxiliary supervision. VAD has no corre-
+sponding branch. We therefore construct the No-reference
+variant, shown in Figure 4. It replaces the reference branch
+with navigation-command and mode embeddings and re-
+moves lateral self-attention. Its DS changes from 61.37 to
+60.01. We next examine how neighboring-agent motion is
+used in planning. PLUTO predicts neighboring-agent tra-
+jectories in parallel with ego planning, while VAD passes
+motion features to its planner. Starting from No-reference,
+the Motion variant introduces VAD’s agent-agent and agent-
+map interactions and feeds the updated agent features into
+PLUTO’s scene encoder and planning decoder. It achieves
+a DS of 58.39. After these changes to the major modules, a
+substantial gap of 14.08 DS remains between Motion and
+VAD. This motivates us to investigate whether differences in
+ego planning are the main source of the remaining gap. We
+examine these differences through ablations on VAD in the
+next subsection. Further implementation details are provided
+in Appendix B.3.
+5.3. Modeling and Optimization Choices
+Apart from differences in module design, the planning de-
+coders of PLUTO and VAD follow similar approaches to fea-
+ture interaction and trajectory generation, but differ in some
+modeling and optimization choices. To investigate whether
+these choices contribute to the remaining gap, we conduct
+ablations on VAD while retaining overall architecture.
+We compare two trajectory representations: predicting
+and supervising per-step displacements, or directly predict-
+ing and supervising future positions in the ego frame. In
+the VAD configuration, the planning regression loss has a
+lower magnitude than the perception loss. We therefore ad-
+just its normalization to average only over valid coordinates
+Scene
+Transformer
+Encoder
+Agent
+Map
+Reference
+PLUTO
+Agent
+Motion
+Prediction
+PLUTO
+Ego
+Motion
+Planning
+Navigation
+Command
+Reference queries
+Reference
+Decoder
+Reference
+Reconstruction
+(for supervision)
+Scene
+Transformer
+Encoder
+Agent
+Map
+PLUTO
+Agent
+Motion
+Prediction
+PLUTO
+Ego
+Motion
+Planning
+Navigation
+Command
+Scene
+Transformer
+Encoder
+Agent
+Map
+PLUTO
+Ego
+Motion
+Planning
+Navigation
+Command
+VAD Agent
+Motion 
+Agent
+(updated) 
+Agent
+Map
+VAD Agent
+Motion  
+Agent
+(updated) 
+VAD
+Ego
+Motion
+Planning
+Ego
+Navigation
+Command
+(a) PLUTO-VAD    DS: 61.37
+(b) No-reference variant    DS: 60.01
+(c) Motion variant    DS: 58.39
+(d) VAD    DS: 44.31
+perception
+perception
+perception
+perception
+Figure 4. Intermediate models between PLUTO–VAD and VAD.
+The panels show (a) PLUTO–VAD, (b) No-reference, (c) Motion,
+and (d) VAD. DS denotes the Driving Score on Bench2Drive-Plan.
+Table 3. Modeling and optimization choices within VAD. Adjusted
+loss scale uses valid-coordinate normalization (Appendix B.3). Fil-
+tering uses a confidence threshold of 0.5.
+Trajectory output
+Loss scale
+Filtering
+DS ↑
+Displacements
+Original
+No
+44.31
+Absolute XY
+Original
+No
+47.48
+Absolute XY
+Adjusted
+No
+51.42
+Absolute XY
+Original
+Yes
+50.53
+Absolute XY
+Adjusted
+Yes
+56.38
+that receive supervision, increasing the effective scale of the
+planning loss in training. PLUTO masks out invalid scene
+features during attention. Following this practice, we intro-
+duce confidence filtering in VAD’s ego attention, retaining
+only agent/map queries with classification confidence of at
+least 0.5 to reduce the influence of background features on
+planning interactions.
+The loss definitions, confidence calculation, and padding
+treatment are provided in Appendix B.3.
+Table 3 reports the ablation results. Direct position pre-
+diction raises DS from 44.31 to 47.48. On this position-
+predicting baseline, adjusting the planning-loss scale and
+filtering queries individually improve DS to 51.42 and 50.53.
+Combining them reaches 56.38, a 12.07-point improvement
+over VAD and within only two points of Motion. These
+changes recover a substantial part of the gap without replac-
+ing VAD’s overall architecture..
+7
+
+
+Figure 5. Camera fusion. A front-view camera feature is combined with each planner’s original scene representation.
+5.4. Implications
+The PLUTO–VAD comparison shows that ground-truth
+scene inputs do not provide a large inherent advantage over
+learned perception in this setting. The subsequent ablations
+help explain the performance differences within this set of
+models: reference conditioning and the prediction module
+account for relatively modest changes along the bridge, while
+adjustments within VAD’s planning decoder recover a sub-
+stantial part of its gap to Motion.
+This study illustrates one use of Bench2Drive-Plan. A
+common evaluation setting allows components to be com-
+bined or replaced to investigate how different design choices
+affect performance. Our experiments provide a concrete
+example of such a comparison across input paradigms.
+6. Camera Information Study
+Our previous study shows that ground-truth scene inputs do
+not provide an expected large performance advantage over
+learned perception. One possible explanation is that raw
+camera images contain visual cues beyond explicit scene
+states, which may benefit the planners. Bench2Drive-Plan
+provides both a ground-truth scene interface and camera
+images. It therefore offers a platform for studying whether
+additional image inputs can improve planning performance.
+6.1. Bench2Drive-Plan Study
+Camera input is integrated into each planner in its own repre-
+sentation. A ResNet-34 encodes the front-view image Iimg,
+and a learned projection maps its pooled features into the
+planner’s feature space to obtain the camera representation
+cm. Due to differences in model architectures, planners
+then consume cm differently. PLUTO and Diffusion Planner
+append it as an extra token to their scene-token sequence
+before the fusion Transformer; BEV-RGB and BEV-Mask
+concatenate it with the pooled BEV feature and pass the
+result through a fusion MLP; InstructDriver prepends it to
+the text token sequence and feeds them into the language
+model. Full details are given in Appendix D.
+On Bench2Drive-Plan, additional camera inputs do not
+produce the expected gains: most planners exhibit slight
+degradation (Table 4).
+6.2. Extension to NAVSIM
+Since camera augmentation provides no overall improvement
+on Bench2Drive-Plan, we extend the study to NAVSIM, a
+benchmark that uses real-world images.
+We adapt the privileged planners to NAVSIM v1.1 [16]
+and conduct camera augmentation experiments using the
+same approach described above. Details of NAVSIM adapta-
+tion and camera fusion are provided in Appendices C and D.
+Table 4. Effect of front-view camera input. Base and +Camera
+denote configurations without and with the additional images; ∆is
+the score change. Positive changes are bold.
+Bench2Drive (DS ↑)
+NAVSIM (PDMS ↑)
+Method
+Base
++Camera
+∆DS
+Base
++Camera ∆PDMS
+PLUTO
+64.74
+62.60
+-2.14
+87.88
+89.49
++1.61
+Diffusion Planner 58.78
+58.05
+-0.73
+87.51
+88.36
++0.85
+BEV-RGB
+51.10
+48.30
+-2.80
+76.65
+75.46
+-1.19
+BEV-Mask
+41.30
+41.76
++0.46
+64.14
+71.02
++6.88
+InstructDriver
+57.16
+57.10
+-0.06
+77.66
+77.19
+-0.47
+Table 4 summarizes the results on both benchmarks. Cam-
+era inputs provide no consistent gains on Bench2Drive-Plan
+but improve three of the five planners on NAVSIM. These
+results suggest that additional visual information may benefit
+planning, although the gains vary across planners. Also, We
+8
+
+
+leave it to future work to investigate whether stronger fusion
+mechanisms or explicit visual supervision would change the
+magnitude of these gains.
+7. Conclusion
+In this work, we introduce Bench2Drive-Plan, a unified
+benchmark that bridges privileged planning and end-to-end
+autonomous driving under a shared protocol. Through the
+shared scene preprocessing pipeline and planner adapters,
+Bench2Drive-Plan enables privileged planners with diverse
+architectures and input representations to be evaluated within
+the same closed-loop driving environment.
+Our cross-
+paradigm experiments On Bench2Drive-Plan show that
+ground-truth scene inputs do not confer a large inherent
+performance advantage over learned perception. We fur-
+ther study the role of additional camera images and observe
+no overall improvement on Bench2Drive-Plan, but an over-
+all gain on NAVSIM. We hope Bench2Drive-Plan can help
+the privileged planning and end-to-end driving communities
+share methods and learn from each other.
+References
+[1] Jinze Bai, Shuai Bai, Yunfei Chu, Zeyu Cui, Kai Dang, Xi-
+aodong Deng, Yang Fan, Wenbin Ge, Yu Han, Fei Huang,
+et al. Qwen technical report. arXiv, 2023. 15
+[2] Mayank Bansal, Alex Krizhevsky, and Abhijit Ogale. Chauf-
+feurnet: Learning to drive by imitating the best and synthesiz-
+ing the worst. arXiv, 2018. 2, 3
+[3] Mariusz Bojarski, Davide Del Testa, Daniel Dworakowski,
+Bernhard Firner, Beat Flepp, Prasoon Goyal, Lawrence D
+Jackel, Mathew Monfort, Urs Muller, Jiakai Zhang, et al. End
+to end learning for self-driving cars. arXiv, 2016. 3
+[4] Holger Caesar, Varun Bankiti, Alex H Lang, Sourabh Vora,
+Venice Erin Liong, Qiang Xu, Anush Krishnan, Yu Pan, Gi-
+ancarlo Baldan, and Oscar Beijbom. nuscenes: A multimodal
+dataset for autonomous driving. In CVPR, 2020. 3
+[5] Holger Caesar, Juraj Kabzan, Kok Seang Tan, Whye Kit Fong,
+Eric Wolff, Alex Lang, Luke Fletcher, Oscar Beijbom, and
+Sammy Omari. nuplan: A closed-loop ml-based planning
+benchmark for autonomous vehicles. arXiv, 2021. 1, 3
+[6] Sergio Casas, Abbas Sadat, and Raquel Urtasun. Mp3: A
+unified model to map, perceive, predict and plan. In CVPR,
+2021. 3
+[7] Ming-Fang Chang, John Lambert, Patsorn Sangkloy, Jagjeet
+Singh, Slawomir Bak, Andrew Hartnett, De Wang, Peter Carr,
+Simon Lucey, Deva Ramanan, et al. Argoverse: 3d tracking
+and forecasting with rich maps. In CVPR, 2019. 3
+[8] Dian Chen and Philipp Kr¨ahenb¨uhl. Learning from all vehi-
+cles. In CVPR, 2022. 3
+[9] Dian Chen, Brady Zhou, Vladlen Koltun, and Philipp
+Kr¨ahenb¨uhl. Learning by cheating. In Conference on Robot
+Learning, 2020. 1, 3
+[10] Li Chen, Penghao Wu, Kashyap Chitta, Bernhard Jaeger,
+Andreas Geiger, and Hongyang Li. End-to-end autonomous
+driving: Challenges and frontiers. TPAMI, 2024. 1, 3
+[11] Jie Cheng, Yingbing Chen, and Qifeng Chen. Pluto: Pushing
+the limit of imitation learning-based planning for autonomous
+driving. arXiv, 2024. 1, 2, 3, 4, 5, 14, 17
+[12] Cheng Chi, Zhenjia Xu, Siyuan Feng, Eric Cousineau, Yilun
+Du, Benjamin Burchfiel, Russ Tedrake, and Shuran Song.
+Diffusion policy: Visuomotor policy learning via action diffu-
+sion. The International Journal of Robotics Research, 2025.
+3
+[13] Pranav Singh Chib and Pravendra Singh. Recent advance-
+ments in end-to-end autonomous driving using deep learning:
+A survey. T-IV, 2023. 3
+[14] Kashyap Chitta, Aditya Prakash, Bernhard Jaeger, Zehao
+Yu, Katrin Renz, and Andreas Geiger. Transfuser: Imitation
+with transformer-based sensor fusion for autonomous driving.
+TPAMI, 2022. 3, 19
+[15] Felipe Codevilla, Matthias M¨uller, Antonio L´opez, Vladlen
+Koltun, and Alexey Dosovitskiy.
+End-to-end driving via
+conditional imitation learning. In ICRA, 2018. 3
+[16] Daniel Dauner, Marcel Hallgarten, Tianyu Li, Xinshuo Weng,
+Zhiyu Huang, Zetong Yang, Hongyang Li, Igor Gilitschenski,
+Boris Ivanovic, Marco Pavone, et al. Navsim: Data-driven
+non-reactive autonomous vehicle simulation and benchmark-
+ing. NeurIPS, 2024. 1, 2, 3, 8, 19
+[17] Jia Deng, Wei Dong, Richard Socher, Li-Jia Li, Kai Li, and Li
+Fei-Fei. Imagenet: A large-scale hierarchical image database.
+In CVPR, 2009. 5
+[18] Alexey Dosovitskiy, German Ros, Felipe Codevilla, Antonio
+Lopez, and Vladlen Koltun. Carla: An open urban driving
+simulator. In CoRL, 2017. 3
+[19] Scott Ettinger, Shuyang Cheng, Benjamin Caine, Chenxi
+Liu, Hang Zhao, Sabeek Pradhan, Yuning Chai, Ben Sapp,
+Charles R Qi, Yin Zhou, et al. Large scale interactive motion
+forecasting for autonomous driving: The waymo open motion
+dataset. In ICCV, 2021. 3
+[20] Jiyang Gao, Chen Sun, Hang Zhao, Yi Shen, Dragomir
+Anguelov, Congcong Li, and Cordelia Schmid. Vectornet:
+Encoding hd maps and agent dynamics from vectorized rep-
+resentation. In CVPR, 2020. 3
+[21] Andreas Geiger, Philip Lenz, and Raquel Urtasun. Are we
+ready for autonomous driving? the kitti vision benchmark
+suite. In CVPR, 2012. 3
+[22] Simon Gerstenecker, Andreas Geiger, and Katrin Renz. Plant
+2.0: Exposing biases and structural flaws in closed-loop driv-
+ing, 2025. 1
+[23] Kaiming He, Xiangyu Zhang, Shaoqing Ren, and Jian Sun.
+Deep residual learning for image recognition. In CVPR, 2016.
+5
+[24] Edward J Hu, Yelong Shen, Phillip Wallis, Zeyuan Allen-Zhu,
+Yuanzhi Li, Shean Wang, Lu Wang, and Weizhu Chen. Lora:
+Low-rank adaptation of large language models. arXiv, 2021.
+15
+[25] Yihan Hu, Jiazhi Yang, Li Chen, Keyu Li, Chonghao Sima,
+Xizhou Zhu, Siqi Chai, Senyao Du, Tianwei Lin, Wenhai
+Wang, et al. Planning-oriented autonomous driving. In CVPR,
+2023. 1, 2, 3, 5, 19
+[26] Junjie Huang, Guan Huang, Zheng Zhu, Yun Ye, and Da-
+long Du. Bevdet: High-performance multi-camera 3d object
+detection in bird-eye-view. arXiv, 2021. 4
+9
+
+
+[27] Zhiyu Huang, Haochen Liu, and Chen Lv. Gameformer:
+Game-theoretic modeling and learning of transformer-based
+interactive prediction and planning for autonomous driving.
+In ICCV, 2023. 1, 3
+[28] Michael Janner, Yilun Du, Joshua B Tenenbaum, and Sergey
+Levine. Planning with diffusion for flexible behavior synthe-
+sis. arXiv, 2022. 3
+[29] Xiaosong
+Jia,
+Yulu
+Gao,
+Li
+Chen,
+Junchi
+Yan,
+Patrick Langechuan Liu, and Hongyang Li. Driveadapter:
+Breaking the coupling barrier of perception and planning in
+end-to-end autonomous driving. In ICCV, 2023. 5
+[30] Xiaosong Jia, Penghao Wu, Li Chen, Jiangwei Xie, Conghui
+He, Junchi Yan, and Hongyang Li. Think twice before driving:
+Towards scalable decoders for end-to-end autonomous driving.
+In CVPR, 2023. 5
+[31] Xiaosong Jia, Zhenjie Yang, Qifeng Li, Zhiyuan Zhang, and
+Junchi Yan. Bench2drive: Towards multi-ability benchmark-
+ing of closed-loop end-to-end autonomous driving. NeurIPS,
+2024. 1, 3, 5, 6, 19
+[32] Xiaosong Jia, Junqi You, Zhiyuan Zhang, and Junchi Yan.
+Drivetransformer: Unified transformer for scalable end-to-
+end autonomous driving. In ICLR, 2025. 2, 5
+[33] Xiaosong Jia, Yuqian Shao, Zhenjie Yang, Qifeng Li, Zhiyuan
+Zhang, and Junchi Yan. Bench2drive-vl: Benchmarks for
+closed-loop autonomous driving with vision-language models,
+2026. 3
+[34] Bo Jiang, Shaoyu Chen, Qing Xu, Bencheng Liao, Jiajie
+Chen, Helong Zhou, Qian Zhang, Wenyu Liu, Chang Huang,
+and Xinggang Wang. Vad: Vectorized scene representation
+for efficient autonomous driving. In ICCV, 2023. 1, 2, 3, 5
+[35] Bo Jiang, Shaoyu Chen, Bencheng Liao, Xingyu Zhang, Wei
+Yin, Qian Zhang, Chang Huang, Wenyu Liu, and Xinggang
+Wang. Senna: Bridging large vision-language models and
+end-to-end autonomous driving. International Journal of
+Computer Vision, 2026. 3
+[36] Sicong Jiang, Zilin Huang, Kangan Qian, Ziang Luo, Tianze
+Zhu, Yang Zhong, Yihong Tang, Menglin Kong, Yunlong
+Wang, Siwen Jiao, et al. A survey on vision-language-action
+models for autonomous driving. In ICCV, 2025. 3
+[37] Alex Kendall, Jeffrey Hawke, David Janz, Przemyslaw Mazur,
+Daniele Reda, John-Mark Allen, Vinh-Dieu Lam, Alex Be-
+wley, and Amar Shah. Learning to drive in a day. In ICRA,
+2019. 3
+[38] Scott T Leutenegger, Mario A Lopez, and Jeffrey Edgington.
+Str: A simple and efficient algorithm for r-tree packing. In
+Proceedings 13th international conference on data engineer-
+ing, 1997. 4
+[39] Ding Li, Qichao Zhang, and Dongbin Zhao. Ranging from
+prediction to planning via machine learning approaches for
+autonomous driving: a survey. Artificial Intelligence Review,
+2026. 3
+[40] Yinhao Li, Zheng Ge, Guanyi Yu, Jinrong Yang, Zengran
+Wang, Yukang Shi, Jianjian Sun, and Zeming Li. Bevdepth:
+Acquisition of reliable depth for multi-view 3d object detec-
+tion. In Proceedings of the AAAI conference on artificial
+intelligence, 2023. 4
+[41] Yun Li, Kai Katsumata, Ehsan Javanmardi, and Manabu
+Tsukada. Large language models for human-like autonomous
+driving: A survey. In ITSC, 2024. 3
+[42] Yingyan Li, Yuqi Wang, Yang Liu, Jiawei He, Lue Fan, and
+Zhaoxiang Zhang. End-to-end driving with online trajectory
+evaluation via bev world model. In ICCV, 2025. 5
+[43] Zhiqi Li, Wenhai Wang, Hongyang Li, Enze Xie, Chonghao
+Sima, Tong Lu, Yu Qiao, and Jifeng Dai. Bevformer: Learn-
+ing bird’s-eye-view representation from multi-camera images
+via spatiotemporal transformers. arXiv, 2022. 3
+[44] Bencheng Liao, Shaoyu Chen, Haoran Yin, Bo Jiang, Cheng
+Wang, Sixu Yan, Xinbang Zhang, Xiangyu Li, Ying Zhang,
+Qian Zhang, et al. Diffusiondrive: Truncated diffusion model
+for end-to-end autonomous driving. In CVPR, 2025. 1, 3
+[45] Jiageng Mao, Yuxi Qian, Junjie Ye, Hang Zhao, and Yue
+Wang. Gpt-driver: Learning to drive with gpt. arXiv, 2023. 3
+[46] Tung Phan-Minh, Elena Corina Grigore, Freddy A Boulton,
+Oscar Beijbom, and Eric M Wolff. Covernet: Multimodal
+behavior prediction using trajectory sets. In CVPR, 2020. 3
+[47] Jonah Philion and Sanja Fidler. Lift, splat, shoot: Encoding
+images from arbitrary camera rigs by implicitly unprojecting
+to 3d. In European conference on computer vision, 2020. 4
+[48] Aditya Prakash, Kashyap Chitta, and Andreas Geiger. Multi-
+modal fusion transformer for end-to-end autonomous driving.
+In CVPR, 2021. 3
+[49] Katrin Renz, Kashyap Chitta, Otniel-Bogdan Mercea, A
+Koepke, Zeynep Akata, and Andreas Geiger. Plant: Explain-
+able planning transformers via object-level representations.
+arXiv, 2022. 1, 3
+[50] Katrin Renz, Long Chen, Elahe Arani, and Oleg Sinavski.
+Simlingo: Vision-only closed-loop autonomous driving with
+language-action alignment. In CVPR, 2025. 5
+[51] ShuYao Shang, Yuntao Chen, Yuqi Wang, Yingyan Li, and
+Zhaoxiang Zhang. DriveDPO: Policy learning via safety DPO
+for end-to-end autonomous driving. In NeurIPS, 2025. 5
+[52] Hao Shao, Letian Wang, Ruobing Chen, Hongsheng Li, and
+Yu Liu. Safety-enhanced autonomous driving using inter-
+pretable sensor fusion transformer. In CoRL, 2023. 3
+[53] Hao Shao, Yuxuan Hu, Letian Wang, Guanglu Song, Steven L
+Waslander, Yu Liu, and Hongsheng Li. Lmdrive: Closed-loop
+end-to-end driving with large language models. In CVPR,
+2024. 3
+[54] Yuqian Shao, Xiaosong Jia, Langechuan Liu, and Junchi Yan.
+Can users specify driving speed? bench2drive-speed: Bench-
+mark and baselines for desired-speed conditioned autonomous
+driving. arXiv, 2026. 3
+[55] Chonghao Sima, Katrin Renz, Kashyap Chitta, Li Chen,
+Hanxue Zhang, Chengen Xie, Jens Beißwenger, Ping Luo,
+Andreas Geiger, and Hongyang Li. Drivelm: Driving with
+graph visual question answering. In ECCV, 2024. 3
+[56] Pei Sun, Henrik Kretzschmar, Xerxes Dotiwalla, Aurelien
+Chouard, Vijaysai Patnaik, Paul Tsui, James Guo, Yin Zhou,
+Yuning Chai, Benjamin Caine, et al. Scalability in perception
+for autonomous driving: Waymo open dataset. In CVPR,
+2020. 3
+[57] Wenchao Sun, Xuewu Lin, Yining Shi, Chuang Zhang, Hao-
+ran Wu, and Sifa Zheng.
+Sparsedrive: End-to-end au-
+10
+
+
+tonomous driving via sparse scene representation. In ICRA,
+2025. 3
+[58] Yingqi Tang, Zhuoran Xu, Zhaotie Meng, and Erkang Cheng.
+Hip-ad: Hierarchical and multi-granularity planning with de-
+formable attention for autonomous driving in a single decoder.
+In ICCV, 2025. 5
+[59] Robert Tarjan. Depth-first search and linear graph algorithms.
+SIAM journal on computing, 1972. 4
+[60] Xiaoyu Tian, Junru Gu, Bailin Li, Yicheng Liu, Yang Wang,
+Zhiyong Zhao, Kun Zhan, Peng Jia, Xianpeng Lang, and
+Hang Zhao. Drivevlm: The convergence of autonomous
+driving and large vision-language models, 2024. 3
+[61] Wenwen Tong, Chonghao Sima, Tai Wang, Li Chen, Silei
+Wu, Hanming Deng, Yi Gu, Lewei Lu, Ping Luo, Dahua Lin,
+et al. Scene as occupancy. In ICCV, 2023. 3
+[62] Pauli Virtanen, Ralf Gommers, Travis E Oliphant, Matt Haber-
+land, Tyler Reddy, David Cournapeau, Evgeni Burovski,
+Pearu Peterson, Warren Weckesser, Jonathan Bright, et al.
+Scipy 1.0: fundamental algorithms for scientific computing
+in python. Nature methods, 2020. 4
+[63] Linhan Wang, Zichong Yang, Chen Bai, Guoxiang Zhang,
+Xiaotong Liu, Xiaoyin Zheng, Xiao-Xiao Long, Chang-Tien
+Lu, and Cheng Lu. Drive-jepa: Video jepa meets multimodal
+trajectory distillation for end-to-end driving. arXiv, 2026. 5
+[64] Xinshuo Weng, Boris Ivanovic, Yan Wang, Yue Wang, and
+Marco Pavone. Para-drive: Parallelized architecture for real-
+time autonomous driving. In CVPR, 2024. 2, 19
+[65] Benjamin Wilson, William Qi, Tanmay Agarwal, John Lam-
+bert, Jagjeet Singh, Siddhesh Khandelwal, Bowen Pan, Rat-
+nesh Kumar, Andrew Hartnett, Jhony Kaesemodel Pontes,
+Deva Ramanan, Peter Carr, and James Hays. Argoverse 2:
+Next generation datasets for self-driving perception and fore-
+casting, 2023. 3
+[66] Katharina Winter, Abhishek Vivekanandan, Rupert Polley,
+Yinzhe Shen, Christian Schlauch, Mohamed-Khalil Bouzidi,
+Bojan Derajic, Natalie Grabowsky, Annajoyce Mariani, Den-
+nis Rochau, et al. Generative ai for autonomous driving: A
+review. arXiv, 2025. 3
+[67] Penghao Wu, Xiaosong Jia, Li Chen, Junchi Yan, Hongyang
+Li, and Yu Qiao. Trajectory-guided control prediction for
+end-to-end autonomous driving: A simple yet strong baseline.
+NeurIPS, 2022. 3, 5
+[68] Zhenhua Xu, Yujia Zhang, Enze Xie, Zhen Zhao, Yong Guo,
+Kwan-Yee K Wong, Zhenguo Li, and Hengshuang Zhao.
+Drivegpt4: Interpretable end-to-end autonomous driving via
+large language model. IEEE Robotics and Automation Letters,
+2024. 3
+[69] Yuan Yin, Elias Ramzi, Marc Lafon, Valentin Charraut, Vic-
+tor Bares, Yihong Xu, ´Eloi Zablocki, Alexandre Boulch,
+Thibault Buhet, Andrei Bursuc, and Matthieu Cord. Pic-
+tura: Perspective-view self-play at scale for driving. arXiv
+preprint arXiv:2607.26005, 2026. 1
+[70] Bo Zhang, Heye Huang, Chunyang Liu, Yaqin Zhang, and
+Zhenhua Xu.
+Invdriver: Intra-instance aware vectorized
+query-based autonomous driving transformer. Journal of
+Intelligent and Connected Vehicles, 2025. 3
+[71] Bozhou Zhang, Nan Song, Xin Jin, and Li Zhang. Bridg-
+ing past and future: End-to-end autonomous driving with
+historical prediction and planning. In CVPR, 2025. 5
+[72] Ruijun Zhang, Xianda Guo, Wenzhao Zheng, Chenming
+Zhang, Kurt Keutzer, and Long Chen. Instruct large lan-
+guage models to drive like humans. arXiv, 2024. 1, 3, 4, 5,
+15, 17
+[73] Zhejun Zhang, Alexander Liniger, Dengxin Dai, Fisher Yu,
+and Luc Van Gool. End-to-end urban driving by imitating a re-
+inforcement learning coach. In Proceedings of the IEEE/CVF
+International Conference on Computer Vision (ICCV), 2021.
+1
+[74] Zhiyuan Zhang, Zhenghao Jin, Yanlun Peng, Xianda Guo,
+Haoran Liu, Shaofeng Zhang, Xingjun Ma, Zuxuan Wu,
+Junchi Yan, Xiaosong Jia, et al. Bench2drive-robust: Bench-
+marking closed-loop autonomous driving under deployment
+perturbations. arXiv, 2026. 3
+[75] Yinan Zheng, Ruiming Liang, Kexin Zheng, Jinliang Zheng,
+Liyuan Mao, Jianxiong Li, Weihao Gu, Rui Ai, Shengbo
+Li, Xianyuan Zhan, et al. Diffusion-based planning for au-
+tonomous driving with flexible guidance. In ICLR, 2025. 1,
+3, 4, 5, 14, 17
+[76] Xingcheng Zhou, Mingyu Liu, Ekim Yurtsever, Bare Luka
+Zagar, Walter Zimmer, Hu Cao, and Alois C Knoll. Vision lan-
+guage models in autonomous driving: A survey and outlook.
+T-IV, 2024. 3
+[77] Runwen Zhu, Jianbo Zhao, Diankun Zhang, Guoan Wang,
+Xiwu Chen, Siyu Zhang, Jiahao Gong, Qibin Zhou, Wenyuan
+Zhang, Ningzi Wang, et al. Sparsead: Sparse query-centric
+paradigm for efficient end-to-end autonomous driving. TAI,
+2025. 3
+[78] Zhengbang Zhu, Hanye Zhao, Haoran He, Yichao Zhong,
+Shenyu Zhang, Haoquan Guo, Tingting Chen, and Weinan
+Zhang. Diffusion models for reinforcement learning: A sur-
+vey. arXiv, 2023. 3
+[79] Jialv Zou, Shaoyu Chen, Bencheng Liao, Zhiyu Zheng,
+Yuehao Song, Lefei Zhang, Qian Zhang, Wenyu Liu, and
+Xinggang Wang. Diffusiondrivev2: Reinforcement learning-
+constrained truncated diffusion modeling in end-to-end au-
+tonomous driving. arXiv, 2025. 3
+11
+
+
+Bench2Drive-Plan: Bridging Privileged Planner and End-to-End Autonomous
+Driving under Shared Protocols
+Supplementary Material
+A. Training Hyperparameters
+Tables 5, 6, 7, and 8 summarize the training hyperparameters
+of each planner on Bench2Drive and NAVSIM, the camera-
+augmented Bench2Drive setting and the camera-augmented
+NAVSIM setting, respectively. Batch denotes the effective
+batch size. All models are trained in FP32 with gradient
+clipping at 5.0. On NAVSIM, BEV-RGB and BEV-Mask
+train the head and backbone with separate learning rates.
+B. Bench2Drive Implementation Details
+B.1. Scene Feature Construction and planner adap-
+tation
+Bench2Drive driving information are preprocessed into per-
+frame feature files for training. During closed-loop eval-
+uation, the agent reconstructs the same feature definitions
+online from the current CARLA state. Both paths use a
+right-handed coordinate convention and an SE(2) transform
+anchored at the current ego pose. Actor identities are asso-
+ciated across frames, and future frames are accessed only
+when constructing training targets.
+Traffic participants.
+We first extract ground-truth posi-
+tion, velocity and category for the ego vehicle and traffic
+participants from the Bench2Drive annotations, and asso-
+ciate observations across frames using persistent actor iden-
+tifiers. All states are transformed into a right-handed SE(2)
+frame anchored at the current ego pose. Benchmark-specific
+categories, including ordinary vehicles, pedestrians, two-
+wheelers, emergency vehicles, and vehicles with an open
+door, are retained in the shared scene representation. Miss-
+ing history is padded and marked by validity masks, while
+static objects are recorded separately from dynamic actors.
+Each planner adapter then converts these shared states into
+its model-specific input format, using the required number
+of actors, history sampling scheme, and feature fields.
+The Diffusion Planner retains the 32 nearest non-ego ac-
+tors. Each actor is represented over 21 frames (two seconds
+of history and the current frame at 10 Hz) by ego-relative
+position, heading sine and cosine, velocity, footprint, and a
+five-way category encoding. Its training targets contain 80
+future ego poses and trajectories for up to 10 neighboring
+agents over eight seconds, together with explicit validity
+masks. Five nearby static objects are represented by pose,
+footprint, and type.
+The PLUTO input retains up to 64 actors on the same
+21-history/80-future timeline. It stores position, heading,
+velocity, footprint, category, and validity fields in PLUTO’s
+agent-feature schema. Its current ego state additionally in-
+cludes speed, acceleration, steering, and yaw rate. Future
+actor states are retained for training targets and reference-line
+projection only.
+The two raster baselines render the scene into an ego-
+centered 300×300 raster at 5 px/m (0.2 m/px, a 60 m field of
+view). Actor and traffic rule geometry is drawn directly from
+benchmark annotations. BEV-RGB distinguishes semantic
+categories by color and encodes the full 21-frame history
+through brightness, whereas BEV-Mask samples five frames
+and preserves each category and time step in a separate
+binary channel. Both models regress the 80-pose trajectory
+over eight seconds.
+The LLM planner serializes up to 10 nearest dynamic
+agents as text, each described by a category (vehicle, walker,
+two-wheeler, emergency vehicle, or open-door vehicle),
+bounding-box shape, ego-relative pose, velocity, and a one-
+second position prediction, with static obstacles listed sep-
+arately. The ego is described by its shape, pose, velocity,
+and acceleration together with a four-pose (two-second) his-
+torical trajectory; For prediction, the model decodes the
+ego-relative 16-pose trajectory over eight seconds as text.
+Bench2Drive map preprocessing.
+For each town, we pre-
+process the Bench2Drive map into separate collections of
+lane and crosswalk objects. For each lane, fragmented cen-
+terline and boundary segments are merged according to end-
+point proximity. Boundary segments are classified as left
+or right relative to the centerline, aligned to a consistent
+direction, and combined into a lane polygon while retain-
+ing the lane topology. Crosswalk records are converted into
+polygons. Separate STRtree indices are built for the lane
+and crosswalk collections, enabling efficient spatial queries
+within the local map region. Dense route points are matched
+to their containing lane polygons, and the lane topology con-
+strains transitions to recover an ordered route-lane sequence.
+Speed limits and traffic lights are associated with lanes
+in separate steps. Town-level speed-limit samples are con-
+verted to the right-handed map frame and indexed with a
+cKDTree. For each queried lane, we retrieve speed-limit
+samples within 3 m of its centerline and use their median
+value. At each frame, we select traffic-light annotations
+marked as affecting the ego vehicle, query each trigger lo-
+cation against the lane STRtree, and write its one-hot light
+state into the corresponding lane tokens.
+12
+
+
+Table 5. Training hyperparameters on Bench2Drive. LR denotes the initial learning rate; WD denotes weight decay.
+Method
+Epochs
+Batch
+Optimizer
+LR
+WD
+Schedule
+PLUTO
+25
+128
+AdamW
+10−3
+10−4
+3-epoch warmup + cosine
+Diffusion Planner
+400
+2048
+AdamW
+5 × 10−4
+10−2
+5-epoch warmup + cosine
+BEV-RGB
+25
+128
+Adam
+10−3
+10−4
+constant
+BEV-Mask
+25
+128
+Adam
+10−3
+10−4
+constant
+LLM planner
+3
+8
+AdamW
+10−4
+0
+cosine + 0.1 warmup
+Table 6. Training hyperparameters for the camera-augmented Bench2Drive setting. PLUTO, Diffusion Planner, and the LLM planner follow
+a two-stage schedule. Stage 1 freezes the ResNet-34 backbone. Stage 2 unfreezes the backbone and jointly fine-tunes the camera branch and
+planner. BEV-RGB and BEV-Mask use a single-stage schedule that jointly trains their unfrozen ResNet-50 BEV and ResNet-34 camera
+encoders. All camera backbones are initialized from ImageNet-pretrained weights.
+Method
+Stage
+Epochs
+Batch
+LR
+Backbone
+PLUTO
+1
+25
+128
+10−3
+ResNet-34 (frozen)
+2
+5
+128
+10−4
+ResNet-34 (unfrozen)
+Diffusion Planner
+1
+400
+2048
+5 × 10−4
+ResNet-34 (frozen)
+2
+100
+128
+10−4
+ResNet-34 (unfrozen)
+BEV-RGB
+single
+25
+64
+10−3
+ResNet-34 (unfrozen)
+BEV-Mask
+single
+25
+64
+10−3
+ResNet-34 (unfrozen)
+LLM planner
+1
+3
+8
+10−4
+ResNet-34 (frozen)
+2
+1
+16
+10−4
+ResNet-34 (unfrozen)
+Table 7. Training hyperparameters for the trainable NAVSIM planners. LR denotes the initial learning rate; WD denotes weight decay.
+Method
+Epochs
+Batch
+Optimizer
+LR
+WD
+Schedule
+PLUTO
+50
+32
+AdamW
+10−3
+10−4
+3-epoch warmup + cosine
+Diffusion Planner
+72
+64
+AdamW
+10−4
+10−2
+5-epoch warmup + cosine
+BEV-RGB
+50
+128
+AdamW
+10−4/10−5
+10−4
+3-epoch warmup + cosine
+BEV-Mask
+50
+64
+AdamW
+10−4/10−5
+10−4
+3-epoch warmup + cosine
+LLM planner
+3
+8
+AdamW
+10−4
+0
+cosine + 0.1 warmup
+Table 8. Training hyperparameters for the camera-augmented NAVSIM setting. PLUTO, Diffusion Planner, and the LLM planner follow a
+two-stage schedule. Stage 1 freezes the ResNet-34 backbone. Stage 2 unfreezes the backbone and jointly fine-tunes the camera branch and
+planner. BEV-RGB and BEV-Mask use a single-stage schedule that jointly trains their unfrozen ResNet-50 BEV and ResNet-34 camera
+encoders. For BEV-RGB and BEV-Mask, the trajectory head is trained at the higher learning rate and the two backbones at the lower rate.
+All camera backbones are initialized from ImageNet-pretrained weights.
+Method
+Stage
+Epochs
+Batch
+LR
+Backbone
+PLUTO
+1
+50
+32
+10−3
+ResNet-34 (frozen)
+2
+10
+32
+10−4
+ResNet-34 (unfrozen)
+Diffusion Planner
+1
+60
+64
+10−4
+ResNet-34 (frozen)
+2
+15
+16
+2 × 10−5
+ResNet-34 (unfrozen)
+BEV-RGB
+single
+50
+128
+10−4/10−5
+ResNet-34 (unfrozen)
+BEV-Mask
+single
+50
+64
+10−4/10−5
+ResNet-34 (unfrozen)
+LLM planner
+1
+3
+8
+10−4
+ResNet-34 (frozen)
+2
+1
+16
+10−4
+ResNet-34 (unfrozen)
+Ego-centered local-window extraction.
+Most privileged
+planners evaluated in this work were originally developed on
+13
+
+
+nuPlan, but the lane length distribution differs substantially
+between nuPlan and Bench2Drive. In our processed maps,
+22.3% of Bench2Drive lanes exceed 100 m, compared with
+5.0% in nuPlan; above 200 m, the proportions are 12.1%
+and 0.8%, respectively. This gap is important for planners
+that encode each lane with a fixed budget of 20 points. Uni-
+formly sampling a fixed number of points over an entire long
+Bench2Drive lane places many samples far from the ego
+vehicle and represents the local road geometry too sparsely.
+This differs from the denser local lane representation typi-
+cally encountered in nuPlan.
+We address this gap with an ego-centered local-window
+procedure. For each queried lane, we intersect its centerline
+with the local map region and select the connected segment
+closest to the ego vehicle. If the intersection does not yield a
+valid segment, we project the ego position onto the complete
+centerline and construct a local interval around the projected
+arc length. We convert the start and end positions of the
+selected segment into normalized progress along the com-
+plete centerline. The same progress interval is then used to
+crop and resample the centerline and both lane boundaries
+into 20 aligned points. This preserves the correspondence
+between the centerline and boundaries while concentrating
+the fixed point budget on geometry relevant to the current
+planning context. In our Diffusion Planner experiment, re-
+placing whole-lane sampling with this procedure substan-
+tially improved performance on Bench2Drive, showing the
+importance of correcting this map representation gap when
+transferring planners from nuPlan to CARLA.
+After preprocessing, each adapter combines the extracted
+map information with the remaining scene features and con-
+verts them into the input format required by its planner.
+The Diffusion adapter orders local map elements by dis-
+tance and retains up to 70 lane or crosswalk tokens and 25
+route-lane tokens, with 20 points per token. Lane tokens
+contain centerline position and direction, boundary offsets,
+traffic-light state, lane/crosswalk type, and speed-limit value
+and validity; route-lane tokens reuse the corresponding or-
+dered local-lane geometry.
+The PLUTO adapter resamples each lane into 20 aligned
+segments along its centerline and two boundaries, while
+crosswalks use the same point sequence format. Each map
+element contains point positions, direction vectors, orienta-
+tions, and side labels, together with polygon attributes for
+map type, route membership, traffic light state, and road
+block identity. Candidate reference lines are constructed
+by starting from nearby route lanes and traversing the route
+topology. They are limited to 100 m, duplicate candidates
+are removed, and the remaining lines are sampled at 1 m
+intervals. Future ego poses are projected onto each candidate
+to provide progress and distance targets for reference line
+supervision. To form the cost map, the adapter rasterizes
+drivable lane polygons, removes stationary actor footprints,
+and converts the result into a signed distance field.
+For the raster baselines,
+we first rasterize each
+Bench2Drive town map into a road surface layer and a lane
+geometry layer containing lane centerlines and boundaries.
+At each frame, both layers are cropped and rotated around
+the current ego pose to form a local BEV representation. We
+then add the near and far route command points, stop signs,
+and the stop lines of traffic lights affecting the ego vehicle
+from the current annotations.
+BEV-RGB stores these map elements in one color image:
+road, route, and lane geometry are rendered in dark gray,
+light gray, and magenta, while traffic light stop lines use
+green, yellow, or red and stop signs use dark yellow. BEV-
+Mask instead represents road, route, and lane geometry with
+three binary channels. Green traffic lights, combined red and
+yellow traffic lights, and stop signs each use five temporal
+channels.
+The LLM planner serializes the ego’s current lane center-
+line and its left and right boundaries, each sampled forward
+up to 100 m at ten points, together with the current traffic-
+light status, the speed limit, and the upcoming stop line as a
+line segment with its distance.
+B.2. Planner Implementations and Training Con-
+figurations
+Diffusion Planner.
+We adapt the Diffusion Planner imple-
+mentation [75] to Bench2Drive while retaining its overall ar-
+chitecture and planning formulation. Bench2Drive contains
+more diverse interactive scenarios and semantic categories
+than the original planner input. For example, the YieldToE-
+mergencyVehicle scenario requires the planner to distinguish
+an emergency vehicle from an ordinary vehicle. We therefore
+adapt the encoder to preserve these task-relevant semantics.
+The neighbor type embedding is expanded from three to five
+categories: vehicles, pedestrians, two-wheelers, emergency
+vehicles, and open-door vehicles. We also add a binary
+lane/crosswalk type embedding to the lane encoder, while
+leaving the remaining model components unchanged.
+We train the adapted model for 400 epochs with four-GPU
+distributed data parallelism, a per-GPU batch size of 512,
+AdamW at an initial learning rate of 5 × 10−4, five warmup
+epochs followed by cosine decay. Encoder and decoder drop-
+path rates are both 0.1. An exponential moving average of
+model parameters is maintained with decay 0.999. We retain
+the original Diffusion Planner loss and state perturbation
+augmentation.
+PLUTO.
+We adapt the PLUTO implementation [11] to
+Bench2Drive while retaining its agent and map encoders,
+reference-line-conditioned planning decoder, trajectory-
+mode head, and associated planning losses. PLUTO faces
+the same actor-category mismatch as Diffusion Planner. We
+therefore expand its agent type embedding from four to eight
+14
+
+
+49.3%
+30.9%
+14.8%
+4.2%
+0.8%
+nuPlan
+44.0%
+24.3%
+9.4%
+10.2%
+12.1%
+Bench2Drive
+0-20 m
+20-50 m
+50-100 m
+100-200 m
+>200 m
+Figure 6. Distribution of lane lengths in nuPlan and Bench2Drive. The substantial difference in the prevalence of long lanes between
+Bench2Drive and nuPlan motivates our ego-centered local-window extraction procedure.
+entries. All other model components follow the original
+implementation.
+We train the adapted model for 25 epochs on a single
+GPU with a batch size of 128, using AdamW at an initial
+learning rate of 10−3 and weight decay 10−4, with a three-
+epoch linear warmup followed by cosine decay to 10−6. It
+predicts 12 trajectory modes per reference line from a 21-
+frame (two-second) history and outputs 80 poses over eight
+seconds.
+BEV-RGB and BEV-Mask.
+Both raster baselines use a
+300 × 300 ego-centered input at 0.2 m/px, corresponding
+to a 60 m field of view. BEV-RGB combines map, route,
+traffic rules, actors, and the ego vehicle in a three-channel
+semantic image. Actor categories are distinguished by color,
+and the complete 21-frame history is encoded by shifting
+older footprints toward white while retaining the full cat-
+egory color at the current frame. The image is scaled to
+[0, 1] and normalized with ImageNet statistics. BEV-Mask
+represents the scene as a 38-channel binary tensor. Three
+channels encode road, route, and lane geometry. Vehicles, in-
+cluding the ego vehicle and open-door indicators, emergency
+vehicles, static objects, and walkers each use five channels
+sampled uniformly from the 21-frame history. Green traffic
+lights, combined red and yellow traffic lights, and stop signs
+use another five channels each. Missing history is padded
+with zeros.
+Both models use an ImageNet-pretrained ResNet-50 back-
+bone. BEV-RGB retains the standard three-channel input
+stem, whereas the input convolution of BEV-Mask is ex-
+panded to 38 channels. The remaining backbone structure
+is identical. After global average pooling, a linear trajectory
+head outputs 240 values, which are reshaped into 80 future
+ego poses over eight seconds, with each pose represented by
+(x, y, heading). We train both models for 25 epochs with
+Adam, a batch size of 128, an initial learning rate of 10−3,
+weight decay of 10−4. The imitation loss combines position
+MSE and wrapped angular L1 loss for heading with equal
+weights.
+InstructDriver.
+We
+adapt
+InstructDriver
+[72]
+to
+Bench2Drive while preserving its Perception, Ego-States,
+Historical Trajectory, and Map Insights prompt structure
+and LoRA recipe [24]. We serialize the Bench2Drive scene
+representation into the corresponding prompt fields and use
+16 ego-relative poses as trajectory targets. Qwen2.5-1.5B-
+Instruct is fine-tuned for three epochs with rank-8 LoRA
+applied to all linear modules [1].
+At inference, greedy
+decoding (temperature 0, maximum generation length
+3072) produces the (x, y, yaw) trajectory as text, which is
+converted to the Bench2Drive trajectory interface.
+B.3. Implementation of the PLUTO–VAD Study
+Scene interfaces and architectural variants. PLUTO–
+VAD uses VAD’s image backbone and temporal BEV net-
+work to learn object, map, static-obstacle, and reference-line
+queries. Object/map/static features are projected from 256 to
+128 dimensions, concatenated with an ego-state token, and
+processed by four scene-interaction layers. Reference-query
+features condition a PLUTO-style multimodal planning de-
+15
+
+
+coder. Thus, camera-derived queries supply the scene rep-
+resentation previously obtained from PLUTO’s structured
+scene encoders.
+No-reference removes the reference prediction branch
+and its supervision, the reference encodings, and reference-
+to-reference attention. A learned embedding of the near
+navigation command is concatenated with each of six mode
+embeddings and projected to initialize the trajectory queries.
+Each planning layer retains mode self-attention, scene cross-
+attention, and a feed-forward network. Separate heads pre-
+dict XY positions, heading as sine/cosine, velocity, and mode
+scores. Training selects the mode with the lowest masked
+trajectory regression cost and supervises its score with cross-
+entropy. The model retains 300 object queries, 100 map
+queries, 20 static-obstacle queries, and PLUTO’s AgentPre-
+dictor.
+Motion replaces AgentPredictor with VAD’s motion pro-
+cessing and uses its fused agent features as planning con-
+text. It uses 320 unified object queries and 100 map queries,
+with static objects included in detection, while retaining
+the navigation-conditioned multimodal planning structure.
+Endpoint uses VAD motion features for agents and a lane
+encoder for map features. A learned ego query first attends
+to agent features; the resulting query then attends to map fea-
+tures. Both interaction outputs are concatenated and passed
+to a trajectory MLP, producing six command-specific tra-
+jectories. Navigation selects one branch. Endpoint does
+not retain the PLUTO-style four-layer scene encoder or the
+six planning-mode queries. The sensor variants predict 30
+future points over three seconds. No-reference and Motion
+mask low-confidence scene tokens at a threshold of 0.5; the
+baseline Endpoint uses threshold zero.
+Endpoint follows the Bench2Drive category definitions
+used in this study, including distinctions for two-wheelers
+and emergency vehicles. During closed-loop evaluation, its
+navigation command is obtained from the near waypoint re-
+turned by the route planner and mapped to the six command
+indices.
+Displacements and positions. Let ybt denote the future
+ego position, expressed relative to the current ego pose, with
+yb0 = 0. The baseline Endpoint predicts displacements ˆδbct
+for command c, with targets δbt = ybt−yb,t−1. At inference,
+positions are recovered by cumulative summation. The posi-
+tion variant directly predicts ˆybct and supervises it against
+ybt; inference applies no cumulative summation. Positions
+are local ego-frame coordinates, not global coordinates. The
+native LiDAR ordering (right, forward) is converted once
+to the planner/controller ordering (forward, left).
+Effective planning-loss scale. For the position-predicting
+variants, let cb be the navigation command and vbt the future
+validity mask. Define the masked regression sum
+S =
+B
+X
+b=1
+T
+X
+t=1
+vbt∥ˆyb,cb,t −ybt∥1.
+(2)
+With K = 6 command branches and T = 30 steps, the orig-
+inal weighted mean is Loriginal = S/(2BKT). Unselected
+branches and invalid steps contribute zero loss but remain in
+the denominator. We adjust the effective scale by using
+Ladjusted =
+S
+max(2 P
+b,t vbt, 1).
+(3)
+The nominal planning-regression coefficient remains one;
+the adjustment is entirely through normalization. With all
+time steps valid, it increases this loss by a factor of six, and
+the factor is larger when some steps are invalid. Under dis-
+tributed training, the valid-coordinate count is aggregated
+over all workers and the local loss is scaled to account for gra-
+dient averaging, yielding the global valid-coordinate mean.
+Loss magnitude alone does not determine the task’s gradi-
+ent contribution; this experiment evaluates the effect of the
+normalization change through closed-loop performance.
+Confidence filtering. For query q with final classification
+logits zq, its confidence is sq = maxj σ(zqj). We retain
+queries with sq ≥0.5 for the corresponding ego attention.
+Agent features are taken after motion processing, while their
+scores come from the associated detection classification head.
+Map scores come from the map classification head. Variable
+query counts are padded across the batch and padding is
+masked. If a sample has no retained query, a zero-feature,
+zero-position token is left unmasked to avoid an empty atten-
+tion context. This selection affects ego planning interactions;
+perception and motion supervision retain their existing query
+assignments.
+B.4. Closed-Loop Execution
+All methods are evaluated on the official 220-route
+Bench2Drive split through CARLA Leaderboard agents.
+The predicted ego trajectory is transformed once from
+the model’s right-handed ego frame to CARLA’s left-
+handed local frame. All such methods then use the official
+Bench2Drive trajectory-tracking controller with identical
+parameters for every planner.
+Given predicted waypoints {pi}N
+i=1, the controller com-
+putes the desired speed as vdes =
+10
+N−1
+P
+i ∥pi+1 −pi∥2
+and selects the waypoint associated with the segment mid-
+point nearest 4 m as the steering aim point. The lateral PID
+gains (KP , KI, KD) are (0.75, 0.75, 0.3), while the longi-
+tudinal gains are (5.0, 0.5, 1.0); both use a 40-step error
+window. Braking is activated when the desired speed is be-
+low 0.4 m/s or the current-to-desired speed ratio exceeds
+1.1. The longitudinal speed error is clipped at 0.25 and throt-
+tle at 0.75. Final steering, throttle, and brake commands
+16
+
+
+are clipped to [−1, 1], [0, 0.75], and [0, 1], respectively, and
+throttle is suppressed above an ego speed of 5 m/s.
+C. NAVSIM Implementation Details
+C.1. Scene Feature Construction and Planner
+Adaptation
+NAVSIM scenes are converted into planner inputs from the
+dataset annotations and map API. All geometric features are
+expressed in a local SE(2) frame anchored at the current
+ego pose. The standard observation contains four recorded
+history frames. Future frames are used only to build training
+targets. Each planner outputs eight ego-relative poses at 0.5-
+second intervals over four seconds, following the NAVSIM
+trajectory interface.
+Traffic participants and map information.
+We extract
+the ego state, surrounding actors, local map geometry, route,
+traffic-light states, and speed limits from each scene. Each
+adapter then organizes this information according to the actor
+capacity, temporal sampling, and feature definitions required
+by its planner.
+The Diffusion Planner input contains the current ego state,
+four-frame histories for up to 32 neighboring agents, and
+five static objects. Its vectorized map input retains up to 70
+local lanes and 25 route lanes, with 20 sampled points per
+polyline, together with traffic-light and speed-limit attributes.
+The training targets contain the future ego trajectory and
+trajectories for up to 10 neighboring agents.
+The PLUTO input retains up to 48 actors and 10 static ob-
+stacles. Lane and route geometry is converted into polygon
+features with 20 sampled points, and the adapter additionally
+constructs candidate reference lines and the cost map used
+by PLUTO’s planning objective.
+The two raster baselines render the four-frame scene his-
+tory into an ego-centered 300 × 300 BEV at 5 px/m. BEV-
+RGB represents the map, route, traffic rules, actors, and ego
+vehicle in a three-channel semantic image. Actor classes
+are distinguished by color, and arrows encode current veloc-
+ities. BEV-Mask represents the same scene information in
+24 binary channels. Three channels encode road, route, and
+lane geometry; four temporal channels are used for each of
+vehicles, static objects, walkers, green lights, and red lights;
+and one channel represents stop signs.
+The LLM planner follows the InstructDriver prompt struc-
+ture [72]. The adapter serializes the ego state, up to 10 sur-
+rounding actors, and nearby map and traffic information into
+an ego-centric text prompt. The model generates eight ego-
+relative (x, y, yaw) poses as text, which are parsed into the
+NAVSIM trajectory format.
+C.2. Planner Implementations and Training Con-
+figurations
+Diffusion Planner.
+We adapt the Diffusion Planner im-
+plementation [75] to NAVSIM while retaining its overall
+architecture and planning formulation. The adapter reuses
+the original agent, static object, lane, and route encoders,
+scene fusion, diffusion decoder, and sampler. We retain
+the original state perturbation augmentation and adapt the
+training loss to the NAVSIM setting.
+We train the adapted model for 72 epochs with AdamW,
+a batch size of 64, and an initial learning rate of 10−4. The
+learning rate uses five warmup epochs followed by cosine
+decay to 10−5. An exponential moving average of the model
+parameters is maintained with decay 0.999.
+PLUTO.
+We adapt PLUTO [11] while retaining its map
+encoder, planning decoder, trajectory-mode head, and plan-
+ning losses. Four NAVSIM history frames yield only three
+temporal difference tokens, which are too short for the neigh-
+borhood kernel in PLUTO’s original temporal encoder. We
+therefore replace this block with a two-layer self-attention
+encoder and retain the remaining model components.
+We train the adapted model for 50 epochs with AdamW,
+a batch size of 32, and an initial learning rate of 10−3. The
+learning rate uses three warmup epochs followed by cosine
+decay to 10−6. We retain PLUTO’s planning, neighboring-
+agent prediction, and collision losses, together with its
+positive-sample perturbation adapted to the NAVSIM input.
+BEV-RGB and BEV-Mask.
+Both raster planners use an
+ImageNet-pretrained ResNet-50 backbone and a linear tra-
+jectory head. BEV-RGB retains the standard three-channel
+input stem, whereas the BEV-Mask input convolution is ex-
+panded to 24 channels. The head outputs 24 values, which
+are reshaped into eight future (x, y, heading) poses.
+We train both models for 50 epochs with AdamW and
+three warmup epochs followed by cosine decay. BEV-RGB
+and BEV-Mask use batch sizes of 128 and 64, respectively.
+For both models, the trajectory head uses an initial learning
+rate of 10−4 and the pretrained backbone uses 10−5. Their
+shared imitation loss combines position MSE and wrapped
+angular L1 loss for heading with equal weights.
+InstructDriver.
+We fine-tune Qwen2.5-1.5B-Instruct with
+rank-8 LoRA applied to all linear modules. Training uses the
+token-level supervised fine-tuning objective and the Qwen
+chat template for three epochs, with an batch size of 8, an
+initial learning rate of 10−4, and a cosine schedule with a
+warmup ratio of 0.1. At evaluation time, greedy decoding
+generates at most 1024 new tokens before the predicted poses
+are parsed from the response.
+17
+
+
+C.3. Trajectory Evaluation
+All methods are evaluated on the 12,146 scenarios of the offi-
+cial navtest split. For each scene, the adapter reconstructs the
+same input representation used during training and returns
+eight ego-relative poses spanning four seconds.
+The NAVSIM v1.1 scorer interpolates the 2 Hz planner
+output to a 10 Hz, 40-pose proposal and runs PDM simula-
+tion under the fixed logged scene evolution. We use a shared
+precomputed metric cache and report the official PDM Score
+(PDMS), together with no-at-fault collision, drivable-area
+compliance, ego progress, time-to-collision, and comfort.
+D. Camera Augmentation Details
+D.1. Visual Encoder and Fusion
+All planners follow the encoder-level concatenation proto-
+col of Sec. 6. The front-view RGB image is resized to
+900 × 256 pixels and encoded by an ImageNet-pretrained
+ResNet-34, and a learned projection (a linear layer followed
+by GELU and LayerNorm) maps the ResNet output into
+the planner’s feature space. Image normalization uses the
+ImageNet mean and standard deviation in both training and
+evaluation. The projected camera feature is then combined
+with each planner’s scene representation. Section D.2 de-
+scribes the model-specific fusion designs, and Table 6 reports
+the training hyperparameters.
+D.2. Planner-Specific Camera Fusion
+Diffusion Planner.
+Diffusion Planner first encodes the
+front-view image with ResNet-34. A linear layer followed by
+GELU and LayerNorm maps the 1000-dimensional image
+feature to the planner’s hidden dimension. The resulting
+camera token is scaled by a learnable factor initialized to
+0.1 and appended to the encoded agent, static-object, and
+lane tokens before the scene fusion Transformer. Training
+uses two stages. Stage 1 trains the projection and planner
+on precomputed features from a frozen ResNet-34 for 400
+epochs, with batch size 512 and learning rate 5 × 10−4.
+Stage 2 loads the first-stage weights, unfreezes the ResNet-
+34, and jointly fine-tunes the complete model on raw images
+for 100 epochs, with batch size 128 and learning rate 10−4.
+Both stages use four GPUs, five warmup epochs followed by
+cosine decay, and EMA decay 0.999.
+PLUTO.
+PLUTO also encodes the front-view image with
+ResNet-34. A linear layer followed by GELU and Layer-
+Norm maps the image feature to PLUTO’s hidden dimen-
+sion. The resulting camera token is scaled by a learnable
+factor initialized to 0.1 and appended to the agent, map, and
+reference-line tokens before the fusion Transformer. Train-
+ing uses two stages. Stage 1 trains the projection and planner
+on precomputed features from a frozen ResNet-34 for 25
+epochs, with batch size 128 and learning rate 10−3. Stage 2
+unfreezes the ResNet-34 and jointly fine-tunes the complete
+model on raw images for five epochs, with batch size 128
+and learning rate 10−4.
+BEV-RGB and BEV-Mask.
+BEV-RGB and BEV-Mask
+encode the front-view image into a 512-dimensional feature
+using ResNet-34. A linear layer followed by GELU and
+LayerNorm maps this output to a 256-dimensional camera
+feature. This feature is concatenated with the global feature
+produced by the ResNet-50 BEV encoder. A fusion MLP
+combines the two features before the trajectory head. The
+ResNet-34, ResNet-50, fusion module, and trajectory head
+are jointly trained on raw images for 25 epochs, with batch
+size 64 and learning rate 10−3.
+InstructDriver.
+InstructDriver encodes the front-view im-
+age with ResNet-34. A linear layer followed by GELU and
+LayerNorm maps the image feature to the hidden dimension
+of Qwen2.5-1.5B-Instruct. The resulting camera token is
+scaled by a learnable factor initialized to 0.1 and prepended
+to the text token sequence. Training uses two stages. Stage 1
+trains the LoRA adapter on precomputed features from a
+frozen ResNet-34 for three epochs, with batch size 8 and
+learning rate 10−4. Stage 2 unfreezes the ResNet-34 and
+jointly fine-tunes it with the LoRA adapter on raw images
+for one epoch, with batch size 16 and the same learning rate.
+E. Additional Results
+E.1. NAVSIM Diagnostic Results
+Tables 9 and 10 report all NAVSIM metrics before and after
+camera augmentation. Scores use a 0–100 scale over 12,146
+test scenes, and the metrics follow Sec. 4.1.
+PLUTO and Diffusion Planner achieve 87.88 and 87.51
+PDMS, respectively, compared with 84.00 for the strongest
+included end-to-end reference. The difference is most visible
+in drivable-area compliance and ego progress, while the
+best collision and TTC scores are closer between the two
+groups. Comfort is saturated for both groups. These results
+place the leading privileged and end-to-end methods in a
+similar performance range, while showing that direct scene
+states provide a moderate rather than decisive advantage on
+NAVSIM.
+Without camera input, PLUTO and Diffusion Planner
+form the leading group on NAVSIM, with only 0.37 PDMS
+between them. Their component profiles nevertheless differ:
+Diffusion Planner obtains the highest NAC, DAC, and TTC,
+whereas PLUTO achieves higher ego progress and the best
+overall PDMS. InstructDriver and BEV-RGB occupy the
+middle group, while BEV-Mask remains lower across most
+safety and progress metrics. Comfort is nearly saturated for
+all five planners and therefore provides limited separation
+among them.
+18
+
+
+Table 9. Complete NAVSIM results without front-view camera input. The end-to-end results are officially reported NAVSIM references.
+Bold marks the highest score within each method group [16].
+Method
+PDMS ↑
+NAC ↑
+DAC ↑
+EP ↑
+TTC ↑
+Comfort ↑
+Privileged planners
+PLUTO
+87.88
+97.43
+97.33
+82.18
+93.39
+99.93
+Diffusion Planner
+87.51
+97.95
+97.55
+80.90
+93.75
+98.66
+BEV-RGB
+76.65
+94.53
+88.86
+72.66
+87.48
+99.12
+BEV-Mask
+64.14
+88.44
+82.04
+61.61
+77.89
+99.88
+InstructDriver
+77.66
+96.63
+88.30
+71.03
+91.03
+99.99
+Official NAVSIM end-to-end references
+LTF [14]
+83.80
+97.40
+92.80
+79.00
+92.40
+100.00
+TransFuser [14]
+84.00
+97.70
+92.80
+79.20
+92.80
+100.00
+UniAD [25]
+83.40
+97.80
+91.90
+78.80
+92.90
+100.00
+PARA-Drive [64]
+84.00
+97.90
+92.40
+79.30
+93.00
+99.80
+Table 10. Complete NAVSIM results with front-view camera input. Bold marks the highest score in each column.
+Method
+PDMS ↑
+NAC ↑
+DAC ↑
+EP ↑
+TTC ↑
+Comfort ↑
+PLUTO
+89.49
+97.86
+98.16
+83.95
+94.20
+99.96
+Diffusion Planner
+88.36
+97.75
+97.56
+82.90
+93.77
+98.89
+BEV-RGB
+75.46
+94.83
+87.19
+71.58
+87.85
+98.69
+BEV-Mask
+71.02
+92.98
+84.55
+67.63
+84.99
+98.28
+InstructDriver
+77.19
+95.71
+87.55
+72.19
+89.55
+99.98
+Table 11. Driving ability scores (%) on the 220-route Bench2Drive evaluation. The first five methods are privileged planners, while
+the remaining six are sensor-based end-to-end baselines. Mean is the unweighted average of the five abilities. ∗denotes expert-feature
+distillation. [31].
+Method
+Overtaking↑
+Merging↑
+Emergency Brake↑
+Give Way↑
+Traffic Signs↑
+Mean↑
+PLUTO
+44.44
+33.75
+28.33
+40.00
+34.21
+36.15
+Diffusion Planner
+31.11
+27.50
+21.67
+20.00
+30.53
+26.16
+BEV-RGB
+13.33
+25.00
+18.33
+20.00
+31.05
+21.54
+BEV-Mask
+17.78
+16.25
+8.33
+10.00
+21.58
+14.79
+InstructDriver
+17.78
+25.00
+23.33
+20.00
+37.37
+24.70
+VAD
+13.04
+17.19
+29.82
+16.67
+19.77
+19.30
+UniAD-Base
+11.59
+10.94
+40.35
+33.33
+8.14
+20.87
+TCP-traj∗
+14.49
+14.06
+59.64
+33.33
+63.95
+37.10
+ThinkTwice∗
+20.29
+20.31
+59.64
+33.33
+66.86
+40.09
+DriveTransformer
+30.43
+39.06
+49.12
+0.00
+61.63
+36.05
+DriveAdapter∗
+26.09
+21.88
+64.90
+33.33
+69.18
+43.08
+The overall NAVSIM ranking, PLUTO, Diffusion Plan-
+ner, InstructDriver, BEV-RGB, and BEV-Mask, matches the
+Bench2Drive DS ranking. Camera augmentation does not
+change this ordering on either benchmark, but its numerical
+effect differs. On NAVSIM, PLUTO and Diffusion Planner
+improve by 1.61 and 0.85 PDMS, and BEV-Mask improves
+by 6.88 PDMS, whereas BEV-RGB and InstructDriver de-
+crease slightly. Bench2Drive shows little or negative change
+for most planners. The repeated ordering indicates a sta-
+ble coarse performance trend across the two evaluations,
+while the different camera gains show that additional vi-
+sual information interacts with the dataset and the planner
+representation rather than providing a uniform benefit.
+19
+
+
+E.2. Bench2Drive Scenario-Level Results
+The 220-route Bench2Drive evaluation contains five routes
+for each of 44 atomic scenario types. Following the official
+SR criterion, a route is successful only if its status is Com-
+pleted or Perfect and it contains no infraction other than a
+minimum-speed infraction. Figure 7 reports the scenario
+success rate in every cell. Figure 8 reports the mean DS of
+the corresponding routes.
+The heatmaps reveal a broad agreement in scenario dif-
+ficulty. Across planner families, highway and interurban
+flow, highway cut-in, merger-into-slow-traffic, sequential-
+lane-change, and vanilla-turn scenarios tend to receive
+higher scores, whereas accident or construction setups,
+non-signalized junction interactions, parking exits, and
+emergency-yield cases remain challenging for most methods.
+Although individual cells differ across planners, the mean-
+DS and success-rate maps exhibit broadly similar trends in
+scenario difficulty.
+20
+
+
+PLUTO
+Diffusion
+BEV-RGB
+Instruct
+Driver
+BEV-Mask
+Overtaking | Accident
+Accident Two-Way
+Construction Obstacle
+Construction Obstacle Two-Way
+Hazard At Side Lane Two-Way
+Hazard At Side Lane
+Parked Obstacle Two-Way
+Parked Obstacle
+Vehicle Opens Door Two-Way
+Merging | Crossing Bicycle Flow
+Enter Actor Flow
+Highway Exit
+Interurban Actor Flow
+Highway Cut In
+Interurban Advanced Actor Flow
+Merger Into Slow Traffic V2
+Merger Into Slow Traffic
+Non Signalized Junction Left Turn
+Non Signalized Junction Right Turn
+Non Signalized Junction Left Turn Enter Flow
+Parking Exit
+Sequential Lane Change
+Signalized Junction Left Turn
+Signalized Junction Right Turn
+Signalized Junction Left Turn Enter Flow
+Emergency Brake | Blocked Intersection
+Dynamic Object Crossing
+Hard Break Route
+Opposite Vehicle Taking Priority
+Opposite Vehicle Running Red Light
+Parking Cut In
+Pedestrian Crossing
+Parking Crossing Pedestrian
+Static Cut In
+Vehicle Turning Route
+Vehicle Turning Route Pedestrian
+Control Loss
+Give Way | Invading Turn
+Yield To Emergency Vehicle
+Traffic Signs only | T Junction
+Vanilla Non Signalized Turn
+Vanilla Signalized Turn Encounter Green Light
+Vanilla Signalized Turn Encounter Red Light
+Vanilla Non Signalized Turn Encounter Stopsign
+20%
+20%
+20%
+20%
+20%
+20%
+0%
+0%
+0%
+0%
+0%
+40%
+0%
+0%
+0%
+0%
+40%
+0%
+0%
+0%
+80%
+60%
+20%
+60%
+0%
+80%
+20%
+40%
+40%
+40%
+60%
+0%
+40%
+20%
+20%
+100%
+60%
+0%
+0%
+20%
+40%
+40%
+0%
+20%
+60%
+40%
+20%
+0%
+60%
+0%
+0%
+0%
+0%
+0%
+0%
+60%
+20%
+20%
+0%
+60%
+100%
+80%
+0%
+0%
+60%
+100%
+60%
+100%
+80%
+20%
+80%
+40%
+80%
+80%
+0%
+0%
+20%
+40%
+60%
+0%
+80%
+100%
+80%
+20%
+20%
+0%
+0%
+0%
+0%
+0%
+0%
+0%
+0%
+0%
+0%
+0%
+0%
+0%
+0%
+0%
+0%
+0%
+0%
+0%
+0%
+60%
+60%
+80%
+100%
+80%
+0%
+0%
+0%
+0%
+0%
+0%
+20%
+0%
+0%
+0%
+20%
+20%
+0%
+0%
+20%
+0%
+0%
+0%
+0%
+0%
+0%
+0%
+0%
+0%
+0%
+20%
+0%
+60%
+60%
+40%
+0%
+20%
+0%
+0%
+0%
+40%
+20%
+20%
+20%
+0%
+60%
+40%
+40%
+20%
+0%
+40%
+20%
+20%
+0%
+0%
+0%
+20%
+0%
+0%
+20%
+80%
+60%
+20%
+80%
+20%
+0%
+0%
+0%
+0%
+0%
+0%
+0%
+0%
+0%
+0%
+100%
+80%
+60%
+100%
+20%
+80%
+40%
+40%
+40%
+20%
+0%
+0%
+0%
+0%
+0%
+40%
+20%
+0%
+80%
+20%
+100%
+80%
+80%
+0%
+20%
+80%
+0%
+60%
+40%
+20%
+0%
+20%
+0%
+20%
+0%
+0%
+20%
+20%
+40%
+0%
+Bench2Drive Success Rate by Scenario Type
+0
+20
+40
+60
+80
+100
+Success rate (%)
+Figure 7. Scenario-level success rates on Bench2Drive. Each scenario contains five routes; both cell annotations and color encode the
+corresponding success rate. Thick horizontal lines separate the primary display groups.
+21
+
+
+PLUTO
+Diffusion
+BEV-RGB
+Instruct
+Driver
+BEV-Mask
+Overtaking | Accident
+Accident Two-Way
+Construction Obstacle
+Construction Obstacle Two-Way
+Hazard At Side Lane Two-Way
+Hazard At Side Lane
+Parked Obstacle Two-Way
+Parked Obstacle
+Vehicle Opens Door Two-Way
+Merging | Crossing Bicycle Flow
+Enter Actor Flow
+Highway Exit
+Interurban Actor Flow
+Highway Cut In
+Interurban Advanced Actor Flow
+Merger Into Slow Traffic V2
+Merger Into Slow Traffic
+Non Signalized Junction Left Turn
+Non Signalized Junction Right Turn
+Non Signalized Junction Left Turn Enter Flow
+Parking Exit
+Sequential Lane Change
+Signalized Junction Left Turn
+Signalized Junction Right Turn
+Signalized Junction Left Turn Enter Flow
+Emergency Brake | Blocked Intersection
+Dynamic Object Crossing
+Hard Break Route
+Opposite Vehicle Taking Priority
+Opposite Vehicle Running Red Light
+Parking Cut In
+Pedestrian Crossing
+Parking Crossing Pedestrian
+Static Cut In
+Vehicle Turning Route
+Vehicle Turning Route Pedestrian
+Control Loss
+Give Way | Invading Turn
+Yield To Emergency Vehicle
+Traffic Signs only | T Junction
+Vanilla Non Signalized Turn
+Vanilla Signalized Turn Encounter Green Light
+Vanilla Signalized Turn Encounter Red Light
+Vanilla Non Signalized Turn Encounter Stopsign
+63.2
+61.5
+53.6
+54.7
+56.8
+47.4
+25.8
+36.5
+35.0
+27.5
+13.4
+65.9
+38.2
+22.8
+52.3
+22.7
+71.6
+21.0
+27.5
+20.6
+92.0
+76.5
+56.8
+85.6
+31.4
+92.0
+54.0
+61.0
+76.0
+71.6
+76.3
+46.8
+50.0
+56.7
+37.0
+100.0
+84.0
+50.4
+24.0
+59.9
+76.0
+62.1
+48.0
+58.6
+67.5
+73.8
+60.5
+37.4
+78.4
+33.6
+48.6
+27.8
+27.2
+27.6
+28.7
+84.0
+70.0
+81.0
+90.4
+72.4
+100.0
+87.1
+95.9
+96.5
+97.8
+100.0
+74.4
+100.0
+93.4
+62.8
+92.0
+73.1
+92.0
+92.0
+67.8
+46.4
+53.9
+72.4
+78.3
+10.5
+80.9
+100.0
+100.0
+99.6
+70.3
+30.6
+17.6
+39.5
+38.7
+12.8
+48.2
+39.0
+36.3
+22.5
+21.5
+42.4
+51.6
+29.2
+47.8
+29.6
+50.6
+26.5
+19.1
+24.7
+1.5
+84.0
+88.7
+98.0
+100.0
+97.8
+55.2
+43.4
+48.4
+32.8
+17.7
+47.5
+58.7
+30.1
+33.0
+18.9
+63.0
+68.8
+32.2
+49.7
+48.3
+36.6
+39.5
+26.3
+26.8
+26.9
+50.0
+50.0
+50.0
+46.0
+32.4
+63.2
+32.0
+70.5
+74.8
+49.5
+12.3
+61.1
+21.3
+18.9
+45.9
+55.2
+50.4
+42.1
+33.8
+19.1
+79.8
+80.0
+52.5
+68.0
+15.0
+70.4
+64.9
+42.5
+40.3
+33.9
+50.0
+47.1
+43.3
+46.6
+44.3
+92.0
+74.6
+46.5
+87.2
+33.2
+35.5
+34.0
+38.1
+39.3
+12.7
+10.0
+17.2
+11.3
+24.8
+15.7
+100.0
+87.9
+69.1
+100.0
+50.1
+88.9
+69.9
+70.1
+76.1
+44.9
+70.0
+66.9
+47.8
+70.0
+60.0
+77.5
+53.8
+29.8
+94.9
+44.7
+100.0
+86.1
+83.8
+32.0
+50.6
+92.0
+52.3
+71.8
+67.6
+48.5
+70.0
+68.3
+35.8
+45.5
+51.4
+65.2
+60.9
+41.6
+76.4
+21.8
+Bench2Drive Mean Driving Score by Scenario Type
+0
+20
+40
+60
+80
+100
+Mean Driving Score
+Figure 8. Mean Driving Score by Bench2Drive scenario type. Each cell averages DS over the five routes of the corresponding scenario and
+therefore retains both route completion and infraction penalties.
+22

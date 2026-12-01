@@ -48,7 +48,7 @@
 <section class="dpr-home-dashboard-card dpr-home-report-card">
   <div class="dpr-home-dashboard-header">
     <div>
-      <span class="dpr-home-dashboard-kicker">2026-11-30</span>
+      <span class="dpr-home-dashboard-kicker">2026-12-01</span>
       <h3 class="dpr-home-dashboard-title">今日汇总</h3>
     </div>
     <strong class="dpr-home-dashboard-count">共 6 篇</strong>
@@ -58,7 +58,7 @@
     <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>0</dd></div>
     <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>6</dd></div>
   </dl>
-  <p class="dpr-home-dashboard-body">最近更新：2026-11-30 01:34:01 UTC<br>状态：成功</p>
+  <p class="dpr-home-dashboard-body">最近更新：2026-12-01 08:51:04 UTC<br>状态：成功</p>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-brief-card">
   <div class="dpr-home-dashboard-header">
@@ -69,9 +69,7 @@
     <strong class="dpr-home-dashboard-count">AI</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<p>今日共生成 6 篇推荐（精读 0 篇，速读 6 篇）</p>
-<p>速读：《Data-Driven Trajectory Prediction via Probabilistic Modes and Constrained Optimization》（6.0/10）, 《SuSi-RAG: A Hybrid Graph RAG for Equipment Maintenance》（6.0/10）, 《ContextLure: Exploiting Benign Conversation History for Indirect Prompt Injection》（6.0/10）</p>
-<p>这些结果覆盖了当下较热的方向，建议先看精读区论文的关键问题与方法。</p>
+<p>今日完成6篇速读、0篇精读，重点扫过驾驶VLA基准、约束对齐检索与多LLM安全架构三个方向。最值得看的是7.0分的GWMDriveVLA——驾驶视觉-语言-动作模型的综合基准；其次可留意CA-RAG的约束对齐长文生成与Trident的三LLM智能体安全架构。建议普通读者先读GWMDriveVLA把握评测脉络，再按兴趣浏览另两篇的摘要与结论。</p>
   </div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-deep-card">
@@ -96,9 +94,9 @@
     <strong class="dpr-home-dashboard-count">6 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Data-Driven Trajectory Prediction via Probabilistic Modes and Constrained Optimization">Data-Driven Trajectory Prediction via Probabilistic Modes and Constrained Optimization</span></li><li><span class="dpr-home-dashboard-paper-title" title="SuSi-RAG: A Hybrid Graph RAG for Equipment Maintenance">SuSi-RAG: A Hybrid Graph RAG for Equipment Maintenance</span></li><li><span class="dpr-home-dashboard-paper-title" title="ContextLure: Exploiting Benign Conversation History for Indirect Prompt Injection">ContextLure: Exploiting Benign Conversation History for Indirect Prompt Injection</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="GWMDriveVLA: A Comprehensive Benchmark for Driving Vision-Language-Action Models">GWMDriveVLA: A Comprehensive Benchmark for Driving Vision-Language-Action Models</span></li><li><span class="dpr-home-dashboard-paper-title" title="CA-RAG: Constraint-Aligned Retrieval for Structurally Faithful Long-Form Generation">CA-RAG: Constraint-Aligned Retrieval for Structurally Faithful Long-Form Generation</span></li><li><span class="dpr-home-dashboard-paper-title" title="Trident: A Tri-LLM Architecture for Securing Dynamic Agentic AI Systems">Trident: A Tri-LLM Architecture for Securing Dynamic Agentic AI Systems</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">kg-rag-agent <strong>3</strong></span><span class="dpr-home-dashboard-tag">self-driving <strong>3</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">kg-rag-agent <strong>4</strong></span><span class="dpr-home-dashboard-tag">self-driving <strong>2</strong></span></div>
 </section>
 </div>
 

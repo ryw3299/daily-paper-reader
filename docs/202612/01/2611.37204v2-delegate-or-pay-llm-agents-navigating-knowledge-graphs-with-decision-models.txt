@@ -1,0 +1,1944 @@
+Delegate or Pay: LLM Agents Navigating Knowledge Graphs with Decision
+Models
+Riccardo Terrenzi and Serkan Ayvaz
+Centre for Industrial Software, University of Southern Denmark, Sønderborg, Denmark
+{rite, seay}@mmmi.sdu.dk
+Abstract
+In agentic knowledge graph question answering
+(KGQA), an LLM agent finds the answer to a ques-
+tion by navigating the graph step by step, reading
+the relations of each entity it visits and the facts
+they lead to. Since the LLM both directs the search
+and reads everything it returns, it carries the whole
+load on its own.
+Yet much of this load results
+in wasted tokens, because many entities have hun-
+dreds of relations, and choosing the ones that fit the
+question is often too trivial to deserve an expensive
+LLM. Existing approaches still leave these choices
+to the LLM and only control how much it reads,
+either pruning the candidates at the risk of discard-
+ing the answer, or showing them all and paying for
+every token. We propose a third option and dele-
+gate the choices to a decision model. Such a model
+is well suited to this task, as it understands the con-
+text like an LLM and chooses among given options,
+such as which relation fits or whether a row meets a
+condition, at a fraction of the cost. In our agent, an
+LLM navigator plans the search through four tools
+and sees only a compact summary of each result,
+while the decision model behind the tools does the
+reading. Evaluations on four Freebase benchmarks
+indicated that our agent achieves performance com-
+parable to Search-on-Graph, the strongest training-
+free agent, while its LLM reads 4 to 6 times fewer
+tokens. The larger the neighborhoods it explores,
+the larger the saving.
+1
+Introduction
+Knowledge graph question answering (KGQA) is the task
+of answering natural language questions by retrieving facts,
+entities, or values from a structured knowledge graph (KG)
+such as Freebase [1]. Recent training-free methods use large
+language model (LLM) agents to explores the graph step by
+step [30, 11, 28]. At each step, the agent retrieves candidate
+relations, entities or triples, placing them in its context, and
+then decide how to continue. The LLM thus does two jobs at
+once: it directs the search, and it reads everything the search
+returns. This kind of agentic approach reaches great answer-
+ing accuracy, but at what cost?
+As a matter of fact, most of this reading is wasted. To ex-
+plain this, let’s consider the example in Figure 1. A single
+entity can have hundreds of relations, such as the 199 of In-
+ter Milan in Step 1 of Figure 1, of which only a few fit the
+question. If an agent reads all relationships to select the most
+appropriate, its context would be filled within a few steps with
+hundreds of records, while the decision it requires is trivial.
+Existing agents handle this in one of two ways. Think-
+on-Graph (ToG) prunes relations per step and samples enti-
+ties whenever twenty or more appear [30], which keeps the
+context small but can drop the answer before the LLM sees
+it. Search-on-Graph (SoG) lets the LLM read the full neigh-
+borhoods [28], which makes it the most accurate training-
+free method, but its context grows with the graph, and long
+contexts cost tokens and money and are known to distract
+LLMs [15, 25].
+Yet most of this reading is a choice among given options,
+such as which relation fits the goal or whether a row meets
+a condition. For this reason we propose to delegate these
+choices to a decision model, which reads an input and returns
+a probability for each option of a fixed choice [33]. Since it
+generates no text, such a model makes these choices directly
+and at a lower cost per token.
+Our agent therefore separates directing the search from
+reading its results, much as a rally crew splits the work be-
+tween a navigator, who calls the route, and a driver, who
+makes every fine-grained choice on the road (Figure 1). Our
+navigator is an LLM that directs the search. It writes goals
+and conditions and calls four tools, step, filter, select and fin-
+ish. The tools act on collections, named sets of results kept
+outside of the navigator’s context. After each call, the navi-
+gator gets back only a compact summary of the result. The
+decision model is the driver and does the reading behind the
+tools.
+It chooses the relations to follow among hundreds,
+judges each row of a collection against a condition, and se-
+lects the row that best meets a criterion.
+This division of labour eases the trade-off between ac-
+curacy and cost. On four Freebase benchmarks, our agent
+matches the accuracy of SoG, while its LLM reads 4 to 6
+times fewer tokens. Even adding the decision model’s tokens,
+our agent reads fewer tokens than SoG, and most of them go
+to the decision model, which is much cheaper per token. As a
+result, on paid APIs, a run of 1,000 WebQSP questions using
+our agent costs less than half as much as a run using SoG.
+arXiv:2611.37204v2  [cs.IR]  30 Nov 2026
+
+
+Question: who is the head coach of inter milan? (WebQSP test, WebQTest-306)
+Navigator (LLM)
+Workspace
+Decision model
+SEES
+the question and its topic
+entity a1: Inter Milan
+CALLS
+step(a1, “head coach”)
+1
+SEES
+c1: 73 records, with
+fields manager, team, from, to
+CALLS
+filter(c1, “to is empty
+or latest”)
+2
+SEES
+c2: 3 records, few enough
+to be shown in full
+CALLS
+select(c2, “latest
+from date”)
+3
+SEES
+1 record: Mazzarri, from
+2013-05-24, evidence e73
+CALLS
+finish(Walter Mazzarri;
+e73, e291, e146)
+4
+a1:
+Inter Milan
+topic entity
+lists the 199
+relations of a1
+c1: 73 records,
+via the chosen
+relation
+attaches the
+fields to the
+73 rows of c1
+c2: the 3
+records kept
+offers the
+3 rows of c2
+the chosen
+record, e73
+checks the
+cited evidence
+answer:
+Walter
+Mazzarri
+call
+result: only its shape
+asks
+probabilities
+ranks the relations for “head coach”
+football team.manager
+.48
+sports team.coaches
+.39
+sports team extra.managers
+.06
+organization.leadership
+.02
+sports team.roster
+<.01
++ 194 more relations, each below .01
+judges each of the 73 records, keeps 3
+by start date, Fossati (1909) to Mazzarri (2013)
+Gasperini, 2011–12
+.51
+Ranieri, 2011–12
+.63
+Mazzarri, 2013–
+.96
+chooses one of the 3 records
+Mazzarri, 2013–
+.93
+Gasperini, 2011–12 <.01
+Ranieri, 2011–12
+<.01
+no decision-model request: the
+workspace checks the cited evidence
+Input tokens of the question (to scale)
+Navigator: 8.1k in 4 prompts (largest 2.7k)
+Decision model: 20.5k in 4 requests
+Figure 1: The agent on a WebQSP test question (WebQTest-306), one column per step. Each card of the navigator (top) shows what the
+navigator sees, the question and topic entity a1 or the result of the previous step, and the tool it then calls. The workspace (middle) turns
+the call into options (left box), asks the decision model (bottom) to choose among them, and builds the next object from its answer (right
+box); only a compact summary of this object returns to the navigator (grey arrows), as input to its next call. The decision model ranks the
+199 relations of Inter Milan, judges each of the 73 manager records against the condition and keeps 3, then selects the latest; finish needs no
+decision-model request, since the workspace checks that the answer occurs in the cited evidence. The navigator never sees the relation list or
+the 73 records. Bars show the decision model’s probabilities. Relation names are shown without their domain prefix (such as soccer.).
+Our contributions are the following:
+1. A KGQA agent in which an LLM navigator directs the
+search and a decision model evaluates what the search
+retrieves, such as which relation to follow or which rows
+meet a condition (Section 4).
+2. A controlled comparison with ToG and SoG on four
+benchmarks, showing that our agent matches the accu-
+racy of SoG at a fraction of its cost, also on entities with
+large neighborhoods (Sections 5 to 5.4).
+3. Ablations of both models, showing that the decision
+model needs only 4B parameters, while the navigator
+needs about 27B (Sections 5.5 to 5.7).
+2
+Related Work
+Semantic parsing and subgraph retrieval.
+Earlier KGQA
+systems either translate the question into a logical form or
+SPARQL query that is executed on the graph [41, 43, 16], or
+retrieve a question-specific subgraph and rank its entities [27,
+9, 13]; see [14, 8] for surveys. Both are trained on the ques-
+tions of each benchmark, and both fix what they look at be-
+fore reasoning: a parser commits to a full query, and a re-
+triever to a subgraph. LLM agents instead explore the graph
+step by step and decide each step from what the previous one
+returned.
+Training-free LLM agents.
+Think-on-Graph (ToG) lets a
+frozen LLM run a beam search, scoring candidate relations
+and entities in its prompt [30]. Later agents add planning
+and memory [4], generated facts [38], text retrieval [17], tree
+search [26] or retrieved exemplars [36].
+StructGPT [11],
+Interactive-KBQA [34] and Search-on-Graph (SoG) [28] give
+the LLM tools over the graph, and SoG lets it choose every
+step from the full history and the current neighborhood. All
+of them put what they retrieve into the LLM’s prompt and
+differ in how they bound it: they show relation names before
+triples [11], rank candidates with embeddings [34], sample or
+prune candidates [30], or, in SoG, return only the relation list
+for entities with more than 50 neighbors and truncate results
+at 1,000 rows [28]. EffiQA [5] hands pruning to a second,
+fine-tuned model, but the LLM still reads the relations that
+remain. Our agent is training-free as well, but its LLM reads
+no relation list and no large result.
+Fine-tuned LLM agents.
+A second line moves the knowl-
+edge of the graph into the LLM’s weights. KG-Agent [12]
+fine-tunes a 7B LLM on synthesized tool-use programs, and
+keeps entity sets in variables that its tools act on, as our col-
+lections do. GraphWalker [37] trains a 7B model on synthetic
+random-walk trajectories and then with reinforcement learn-
+ing on CWQ, using tools that return the relations of an entity
+and the triples of chosen relations. SoG-R1 [29] keeps the in-
+terface of SoG and trains an 8B model on each dataset, first on
+traces of a 235B teacher and then with reinforcement learn-
+ing; above 50 rows its tool returns a paged list of relations.
+These agents are the most accurate on WebQSP and CWQ
+(Table 1), but they need training questions and must be re-
+trained for another graph or model, and the trained model still
+
+
+reads the relations and triples its tools return. We train nei-
+ther model, and change the navigator or the decision model
+by changing an API call (Sections 5.5 and 5.6).
+Separating planning from reading.
+General tool-using
+agents also read every observation in their prompt [40,
+22]. Since long and noisy prompts lower accuracy [15, 25,
+10], they truncate tool outputs [40, 21] or redesign them:
+SWE-agent resolves more issues when its tools return short
+summaries [39]. These remedies, like those of the KGQA
+agents above, decide what the LLM reads; we change who
+reads. Delegation itself is not new: LLMs call specialist mod-
+els for subtasks [24, 31], plan all steps before seeing any ob-
+servation [35], or route whole queries to cheaper models [3,
+19]. Our agent differs from these in three ways. First, the
+LLM still decides after every step, but sees only the shape of
+each result: its size, the chosen relation with two alternatives,
+and the rows only when there are few. Second, a single deci-
+sion model answers all reading questions, as choices among
+given options, instead of one module per subtask; it acts like a
+reranker that scores each candidate [18], but also judges rows
+against a condition and selects among them. Third, neither
+model is trained for KGQA.
+3
+Preliminaries
+Knowledge graph and records.
+A knowledge graph G is
+a set of facts (s, r, o), where s is an entity, r a relation and
+o an entity or a literal (a date, number or string). Freebase
+stores many n-ary facts, such as a term in office or a film role,
+through unnamed mediator nodes (CVTs) [2]. We call these
+nodes records and their outgoing relations fields. In Figure 1,
+each of the 73 values of soccer.football team.manager is a
+record with the fields manager, team, from and to, and the
+answer is a field value of one of them. Because the Freebase
+dump does not mark mediator types, we treat an unnamed
+entity as a record when, for one of its types, fewer than half
+of 200 sampled instances have a name.
+Task.
+Given a question q and its topic entities T, the agent
+returns a set of answers A and a set of evidence facts F ⊆G
+such that every answer in A occurs in a fact of F. As in prior
+work [30, 28], we use gold topic entities, so entity linking is
+outside the scope of this paper.
+Decision model.
+A decision model D reads a context x and
+a finite set of options O and returns a probability distribution
+p = D(x, O) over O, without generating text [33]. Its deci-
+sion is the most probable option, and the probabilities order
+the remaining options. One request may contain several inde-
+pendent choice questions that share a context.
+4
+Methods
+The agent rests on one division of labour: the navigator de-
+cides what to look for, and the decision model decides which
+of the retrieved items fits. The navigator is an LLM agent
+that plans the search, writes goals and conditions, and cites
+evidence. It never sees the lists that it would otherwise have
+to read, such as the 199 relations of Inter Milan or its 73 man-
+ager records in Figure 1; it sees only the shape of each re-
+sult. The decision model reads these lists, but only to answer
+choice questions that the tools ask it. Below, we describe the
+workspace that keeps results out of the navigator’s prompt,
+the three operations through which the decision model reads,
+and the navigator, with its loop and the tools built on these
+operations, following the question of Figure 1 throughout.
+4.1
+Workspace and Result Shapes
+The workspace holds the state of one question outside the
+navigator’s prompt. It stores three kinds of objects, each with
+an identifier that the navigator uses in tool calls: answer ref-
+erences to an entity or a literal; evidence references to a re-
+trieved fact; and collections, which are lists of rows. A row
+holds an answer reference, the evidence reference of the fact
+that retrieved it, its origin (the row of the previous collection
+from which it was reached), and any fields attached to it. We
+call the entities in the rows of a collection its members. At
+the start, the workspace holds one answer reference per topic
+entity.
+After every tool call, the navigator receives the shape of the
+result (Figure 1, top): the collection identifier and its number
+of rows; the relation that was followed and the next two re-
+lations as alternatives; for records, the names of the fields
+already attached and of those still available; and a flag when
+the result was cut at the member budget. A result with at most
+five rows is shown in full, with references, names and fields.
+For a larger result, the navigator sees only the names of at
+most 20 named rows and the number of the others; records
+have no names and are not listed. The navigator therefore
+never receives relation lists or the fields of large collections,
+and the size of what a tool returns to it is bounded by these
+constants rather than by the size of the result.
+4.2
+Reading with the Decision Model: Choose,
+Judge, Reduce
+The decision model reads data through three operations only
+(Algorithm 2, bottom). Every request contains the question
+and the navigator’s goal or condition, and counts against the
+budget of decision-model requests (Section 4.3).
+Choose.
+Given a goal and options O, the decision model
+returns p = D(x, O), and the workspace orders the options
+by p. Where stated below, O contains a none option, so that
+the decision model can reject all candidates.
+Judge.
+Given a condition and a list of items, the decision
+model answers one independent question per item, with the
+options match (the evidence supports the condition), no match
+(the evidence contradicts it) and unknown (the evidence is in-
+sufficient). Up to 64 items share a request; a request larger
+than 60 kB is split in half, and a single item that is too large
+is unknown.
+Reduce.
+A list of more than 250 options, or one whose re-
+quest would exceed 60 kB, is split in half recursively into
+batches that fit. The decision model ranks each batch, the
+workspace keeps the most probable 20% of each batch (at
+least one option), and the procedure repeats on the survivors
+until a single batch remains, on which Choose makes the fi-
+nal decision. Probabilities are compared only within a batch.
+Unlike a cut to a fixed number of candidates before the model
+
+
+Algorithm 1 Navigator loop for one question.
+Require: question q, topic entities T, budgets B
+1: W ←workspace with answer references for T
+2: M ←[ system prompt, (q, references of T) ]
+3: while true do
+4:
+f ←(a budget in B is spent)
+5:
+if f then
+6:
+append a request to finish to M; allow only finish
+7:
+end if
+8:
+c ←LLM(M)
+▷one tool call
+9:
+o ←RUN(W, c)
+▷Algorithm 2
+10:
+if c is finish and o accepts it then
+11:
+return (A, F) resolved by W
+▷empty if abstained
+12:
+end if
+13:
+if f then
+14:
+return (∅, ∅)
+15:
+end if
+16:
+append c without its reasoning text to M
+17:
+append the shape of o, or an error, to M
+▷not o
+18: end while
+sees them, Reduce reads every option; it still prunes, since an
+option ranked low in its batch cannot return.
+4.3
+The Navigator
+The navigator is an LLM agent that answers a question by
+exploring the graph from its topic entities. It works in a loop
+(Algorithm 1): at each turn, it reads the question and the his-
+tory of its previous calls, reasons about what is still missing,
+and makes one tool call, for example to follow the relation
+from Inter Milan to its managers, to keep the managers whose
+term is current, or to answer. The workspace runs the call,
+asks the decision model wherever the call needs a choice, and
+returns the shape of the result, from which the navigator plans
+its next call. The navigator thus builds the answer step by step
+as a chain of collections, each derived from the previous one,
+without reading any of them in full. From the size of a re-
+sult, the relation that produced it and the fields it offers, it
+judges whether the search is on track; if not, it tries an al-
+ternative relation or another condition. Its history keeps the
+system prompt, the question with the references of its topic
+entities, and each tool call with the shape of its result; the
+reasoning text of earlier turns is not kept. The system prompt
+describes the tools and gives a few short rules, such as that
+a record is not an answer. The loop ends when the navigator
+calls finish with an answer that passes the check described be-
+low. Budgets on navigator calls, decision-model requests and
+time bound the loop (Appendix A); when one is spent, the
+navigator gets one final turn in which it can only call finish.
+The navigator has four tools: step follows a relation, fil-
+ter keeps the rows that meet a condition, select picks the one
+row that best meets a criterion, and finish returns the answer.
+In each, the navigator states what it needs and the decision
+model makes the choice; finish is checked in code. Algo-
+rithm 2 shows how the workspace runs each tool and what it
+asks the decision model; we describe the tools in turn.
+step(source, goal).
+The source is an answer reference or a
+collection. The workspace lists the relations of the source,
+each as an option with its name, direction, number of values,
+Algorithm 2 How the workspace W runs a tool call c of the
+navigator for question q, and the operations through which
+the decision model D reads.
+function RUN(W, c)
+if c = step(s, g) then
+if g names a relation offered as an alternative then
+r ←g
+▷no request to D
+else
+O ←relations of s ▷collection: of 3 members, with none
+r ←CHOOSE((q, g), O)
+if r = none then
+r ←CHOOSE((q, g), O ∪relations of 3 more members)
+end if
+end if
+retrieve r for every member of s
+return entities as a new collection, or literals as a field of s
+else if c = filter(C, k, Φ) then
+attach the fields Φ to the rows of C; apply the code checks
+if the rows are plain entities then
+attach CHOOSE((q, k), relations of C) to every row
+end if
+return rows x ∈C with JUDGE((q, k), C)[x] = match
+else if c = select(C, k, Φ) then
+attach the fields Φ to the rows of C
+return CHOOSE((q, k), C ∪{none})
+else if c = finish(A, E) then
+return accept iff every answer in A occurs in a fact of E
+end if
+function CHOOSE(x, O)
+while |O| > 250 or the request exceeds 60 kB do
+split O in half recursively into batches that fit
+▷Reduce
+O ←top 20% of each batch b by D(x, b)
+end while
+return arg maxo∈O D(x, O)[o]
+function JUDGE(x, I)
+for each item i ∈I, in batches of at most 64 do
+ℓ[i] ←arg max D((x, i), {match, no match, unknown})
+end for
+return ℓ
+and whether the values are entities or literals, and the decision
+model chooses one for the goal with Choose. For a collection,
+the options come from three evenly spaced members (first,
+middle, last) instead of all members, and include none; if
+the decision model chooses none, three further evenly spaced
+members are added and the decision model must choose from
+the merged list. This keeps the request small but can miss a
+relation that only other members have. The chosen relation is
+retrieved for every member. Entity values form a new collec-
+tion whose rows keep their origin; literal values are instead
+attached as a field to each member, so that a later select or
+filter returns the members themselves (the book with the ear-
+liest publication date rather than the date). The two runner-
+up relations are returned to the navigator by name, without
+probabilities; if the chosen relation answers a different ques-
+tion, the navigator can repeat the step naming an alterna-
+tive, or a field of the collection’s records, and no decision-
+model request is made. When the result contains records,
+
+
+the workspace reads the outgoing relations of three evenly
+spaced records, ignores schema relations, and reports them
+as available fields; a result of at most five records gets all
+fields attached. In Figure 1, the decision model chooses soc-
+cer.football team.manager among the 199 relations of Inter
+Milan for the goal “head coach”, and the navigator receives a
+collection of 73 records with the fields manager, team, from
+and to.
+filter(collection, condition, fields).
+The navigator states the
+condition and names the fields it needs, which the workspace
+attaches to every row, one bulk query per field.
+Two op-
+tional checks in code then remove rows that cannot match,
+at no decision-model cost: a field must contain a given text
+(match), or a record’s period or date must overlap a given year
+or date (during); a row whose values cannot be read is kept.
+The decision model judges the rows with Judge. If the rows
+are literals or carry fields, it judges them as they are. If they
+are plain entities, the decision model first chooses a relation
+for checking the condition, as in step; the workspace retrieves
+it for every member, and each member is judged on its val-
+ues, a member without values being unknown. The matching
+rows form a new collection. Unknown rows are dropped and
+counted; when more than half of the rows are unknown, the
+navigator also receives the fields that could still be attached.
+In Figure 1, the navigator uses neither check, and the deci-
+sion model judges all 73 records against the condition that
+the term has no end date or the latest one, keeping 3.
+select(collection, criterion, fields).
+With Choose, the de-
+cision model picks the one row that best meets a criterion
+such as “the latest from date”, judged on the named fields,
+with none among the options; Reduce applies to long collec-
+tions. The navigator receives the selected row in full, or an
+error with a short summary of the rows’ contents if the deci-
+sion model chooses none. The prompt tells the navigator to
+use select only when the question asks for a single answer.
+In Figure 1, the decision model selects the record of Walter
+Mazzarri, who started in 2013, among the 3.
+finish(answer, evidence, text).
+The navigator answers with
+one answer reference and the evidence references that support
+it, or with a collection, in which case every row becomes an
+answer supported by the fact that retrieved it and the facts of
+its fields. The workspace rejects an answer that does not oc-
+cur in the cited evidence, a record given as an answer (and
+lists its field values instead), and a collection whose rows are
+mostly records. A rejection returns an error, and the navigator
+may try again. An answer without a reference is an absten-
+tion.
+This check grounds the answer references: every entity or
+value in A occurs in a retrieved fact of F. The navigator also
+writes the answer as text in braces, which Hits@1 scores as in
+prior work (Section 5.1); this text is not checked against the
+references.
+5
+Results
+We first describe the setup and report accuracy, then how
+much the navigator and the decision model read, how both
+change with the size of the neighborhoods the search ex-
+plores, and what the agent costs on paid APIs. We then vary
+the decision model, the navigator and its thinking, and anal-
+yse accuracy by question type and where the agent fails.
+5.1
+Experimental Setup
+Datasets.
+Following ToG [30] and SoG [28], we evaluate
+on four Freebase-based benchmarks that span a wide range of
+reasoning depth: from single-fact questions in SimpleQues-
+tions [2], through the one- and two-hop questions of We-
+bQSP [42], to the compositional questions with constraints
+and comparisons of CWQ [32], while GrailQA [7] addition-
+ally tests generalization to unseen schema items. We use the
+full test sets of WebQSP (1,639 questions) and CWQ (3,531),
+and the 1,000-question samples of GrailQA and SimpleQues-
+tions drawn by ToG. No question is filtered out: topic entities
+are given, and every query runs against the complete Freebase
+dump (Appendix B).
+Models.
+Our navigator is GLM-5.3-Flash1, a mixture-of-
+experts LLM with 18B active parameters, run at temperature
+0 with low reasoning effort. The decision model is d3 [33], a
+27B model used off the shelf, without fine-tuning. Both roles
+are interchangeable: Section 5.5 swaps the decision model
+for smaller models of its family and for Jev-1.142, and Sec-
+tion 5.6 swaps the navigator for five LLMs from 2B to 763B
+parameters.
+Metrics.
+Following prior work [30, 28], we report Hits@1,
+scored with ToG’s answer matching (Appendix B).
+Baselines.
+We
+compare
+against
+published
+results
+of
+training-free and fine-tuned methods, although these use
+other LLMs and, in part, other question samples. For a con-
+trolled comparison, we also run ToG from its released code
+and SoG from our reimplementation, as no code is public,
+giving both the same navigator LLM, graph and questions as
+our agent (Appendix B).
+5.2
+Accuracy
+We first compare the three training-free methods run with our
+LLM, graph and questions (Table 1, bottom group), where
+differences can only come from the method.
+Our method matches SoG, the strongest of the three, al-
+though its LLM reads none of the relation lists and neighbor
+tables that SoG places in its prompt. On WebQSP, GrailQA
+and SimpleQuestions the two methods are within 1.2 points
+of each other and no difference is significant (exact McNe-
+mar test, p ≥0.21); on CWQ, whose questions need the most
+steps, our method is 2.2 points higher (p < 0.001). Delegat-
+ing the reading thus costs no accuracy: of 50 inspected wrong
+answers on CWQ, only 4 come from the decision model’s fil-
+tering and selection, and at most 6 more from a wrong relation
+(Appendix D). ToG instead keeps its prompt small by keep-
+ing at most three relations and entities per step, and it is 18 to
+27 points below both methods. What each method spends on
+this accuracy is the subject of Section 5.3.
+The published results use other LLMs, graph versions and
+in part other test samples, so they compare the methods only
+1https://huggingface.co/zai-org/GLM-5.3-Flash
+2https://openrouter.ai/typesafe/jev-1.14
+
+
+Method
+LLM
+WebQSP CWQ GrailQA
+SQ
+Fine-tuned
+DecAF [43]
+–
+82.1
+70.4
+–
+–
+ChatKBQA [16]
+Llama-2
+83.2
+82.7
+–
+–
+GraphWalker [37]
+Qwen2.5-7B
+91.5
+79.6
+86.3
+–
+SoG-R1 [29]
+Llama-3.1-8B
+91.7
+88.7
+90.0
+–
+Training-free, published
+ToG [30]
+GPT-3.5
+76.2
+57.1
+68.7
+53.6
+ToG
+GPT-4
+82.6
+67.6
+81.4
+66.7
+ToG (by SoG)
+GPT-4o
+80.2
+48.9
+65.5
+57.2
+PoG [4]
+GPT-4
+87.3
+75.0
+84.7
+–
+REKG-MCTS [26]
+GPT-4
+86.0
+76.3
+–
+–
+PoG-EGP [36]
+Gemini-2.5-F
+88.6
+75.4
+–
+–
+Residual-guided [23] Qwen3-8B
+86.0
+73.0
+–
+–
+SoG [28]
+GPT-4o
+91.3
+75.1
+86.9
+84.8
+SoG
+Qwen3-235B
+89.3
+77.1
+83.9
+86.4
+Training-free, our LLM, graph and questions
+ToG (our run)
+GLM-5.3-F
+71.8
+54.7
+66.7
+49.7
+SoG (our reimpl.)
+GLM-5.3-F
+90.4
+79.4
+86.2
+73.9
+Ours
+GLM-5.3-F
+89.7
+81.6
+87.4
+73.9
+Table 1: Hits@1 (%) on the test sets of WebQSP and CWQ and
+on ToG’s samples of GrailQA and SimpleQuestions (SQ). Valid
+Hits@1 on SQ is in Appendix C. Published results are copied from
+the cited papers; they use other LLMs and, in part, other test sam-
+ples and answer-matching rules, and DecAF and ChatKBQA link
+entities themselves. GraphWalker and SoG-R1 fine-tune their LLM
+with supervised and reinforcement learning on training questions;
+SoG-R1 trains one model per dataset. SoG (our reimpl.): our im-
+plementation of SoG (Appendix B). Our runs use GLM-5.3-Flash at
+low reasoning effort. Within each group, bold marks the best result
+per benchmark and underline the second best. GLM-5.3-F: GLM-
+5.3-Flash.
+loosely. Our reimplementation of SoG comes close to its pub-
+lished results on WebQSP and GrailQA, which suggests it is
+faithful. Against the published training-free methods, ours
+is competitive with the best on WebQSP and GrailQA and
+above all of them on CWQ. On SimpleQuestions it is below
+the published SoG, but our reimplementation of SoG shows
+the same gap, which therefore comes from the setup rather
+than the method (Appendix C).
+Fine-tuned methods remain stronger where they have train-
+ing data: SoG-R1, which trains one 8B model per dataset
+with supervised and reinforcement learning, leads on all three
+benchmarks it reports, by up to 7.1 points on CWQ. Our
+method fine-tunes neither of its models, and the same two
+models answer all four benchmarks.
+5.3
+Cost
+In our method, the decision model reads most of the input,
+53 to 70% of all input tokens (Table 2), while the navigator
+reads 3.9k to 10.6k tokens per question, of which about 1.5k
+per call are the fixed system prompt and tool descriptions.
+The two loads behave differently. The decision model’s in-
+put spans two orders of magnitude, from 0.6k to 76k tokens
+per question between the 5th and 95th percentiles, because
+a relation list has a median of 168 to 178 entries and a fil-
+ter can judge hundreds of rows. The navigator’s input does
+not follow this variation, because a tool returns the size of a
+collection and at most a few of its rows, not its content.
+WebQSP CWQ GrailQA SimpleQ.
+Our method
+Navigator (GLM-5.3-Flash)
+LLM Calls
+3.0
+5.2
+3.2
+2.4
+Input tokens, total (k)
+5.5
+10.6
+5.9
+3.9
+Output tokens (k)
+0.13
+0.26
+0.15
+0.10
+Decision model (d3)
+Requests
+2.6
+5.4
+2.1
+1.8
+Input tokens (k)
+13.7
+25.1
+7.8
+7.1
+Share of all input tokens (%)
+69.9
+66.2
+53.3
+63.1
+Baselines, same LLM
+ToG (our run)
+LLM calls
+5.8
+8.7
+4.5
+3.9
+Input tokens, total (k)
+6.1
+8.6
+3.6
+2.7
+Output tokens (k)
+0.69
+1.19
+0.55
+0.43
+SoG (our reimpl.)
+LLM calls
+5.5
+10.0
+4.2
+3.1
+Input tokens, total (k)
+25.8
+64.3
+25.3
+20.5
+Output tokens (k)
+0.25
+0.51
+0.19
+0.13
+Table 2: Cost per question, as means. All our runs use the navigator
+at low reasoning effort. Input tokens, total: the input of all LLM calls
+of a question, summed. Output tokens include reasoning tokens.
+Navigator tokens are as reported by the provider. Decision-model
+input tokens: the state and questions of each request, counted once
+per request. Bold: lowest LLM cost per column among the three
+methods (navigator for ours); underline: second lowest.
+SoG puts all of this reading into the LLM, which reads 4.3
+to 6.1 times as many input tokens as our navigator, in line with
+its published runs with GPT-4o (15.0k to 54.6k tokens). Even
+counting the decision model, our method reads fewer tokens
+than SoG (11.0k to 35.7k per question), and most of them
+go to a smaller model that generates no text. ToG’s LLM
+reads about as few input tokens as our navigator, but it gets
+there by pruning: it generates 3.7 to 5.3 times more output
+tokens and answers 18 to 27 points fewer questions correctly.
+The three methods thus make different trade-offs: ToG keeps
+the LLM’s input small by reading less, SoG reaches high ac-
+curacy by letting the LLM read everything, and our method
+keeps both the accuracy and the small input by letting another
+model read.
+Token counts do not price the two models alike, so we
+also price a whole run on paid APIs (Table 3). For this we
+replace d3 by Jev-1.14, a decision model served through a
+paid API, which reaches the same Hits@1 on WebQSP (Sec-
+tion 5.5). At OpenRouter list prices, 1,000 WebQSP ques-
+tions cost $1.85 with our method and $3.99 with SoG, 2.2
+times as much, at the same accuracy (p = 0.36). The differ-
+ence comes from SoG’s prompt: our method moves most of
+the reading to a model whose input costs 3.6 times less per
+token and whose output is not billed. With the self-hosted d3
+of the other runs, counting only the LLM, SoG costs 4.0 to
+5.8 times as much as our method on the four benchmarks.
+5.4
+Large Neighborhoods
+Large neighborhoods are where reading costs the most, so
+they test whether delegating it holds up.
+To compare the
+methods on the same questions without grouping them by our
+
+
+40
+60
+80
+100
+Hits@1 (%)
+WebQSP
+40
+60
+80
+100
+CWQ
+40
+60
+80
+100
+GrailQA
+1–5
+6–20
+21–100 101–500
+>500
+1
+3
+10
+30
+100
+LLM prompt per
+question (k tokens)
+1–5
+6–20
+21–100 101–500
+>500
+1
+3
+10
+30
+100
+1–5
+6–20
+21–100 101–500
+>500
+1
+3
+10
+30
+100
+Rows in the largest search result SoG received
+Ours
+SoG (our reimpl.)
+ToG (our run)
+Figure 2: ToG, SoG and our agent, all with GLM-5.3-Flash, on questions grouped by the size of the largest search result SoG received (rows
+before truncation), a measure of the neighborhoods on the question’s path that does not depend on our agent’s search. Top: Hits@1. Bottom:
+mean LLM prompt tokens per question (log scale); for our agent, the navigator only. Groups contain 41 to 1,288 questions. SimpleQuestions
+is left out, because there the size of a result mostly reflects how many objects answer the question (Appendix C).
+LLM (k)
+DM $ per
+Hits@1
+in
+out in (k) 1k q.
+Ours (Jev-1.14)
+89.7
+6.2 0.14
+20.3
+1.85
+SoG (reimpl.)
+90.4 25.8 0.25
+–
+3.99
+Table 3: API cost on WebQSP, both with GLM-5.3-Flash at low
+reasoning effort, at OpenRouter list prices of 17 November 2026:
+GLM-5.3-Flash $0.15 and $0.50 per 1M input and output tokens,
+Jev-1.14 $0.042 per 1M input tokens, output not billed. Tokens are
+means per question as reported by the APIs; Jev’s count uses its
+own tokenizer and is therefore higher than the counts of Table 2.
+Since tokens are in thousands per question, 1k questions use them
+in millions; for example, our cost per 1k questions is 6.2 × $0.15 +
+0.14×$0.50 = $1.00 for the LLM plus 20.3×$0.042 = $0.85 for
+Jev, $1.85 in total, and SoG’s is 25.8×$0.15+0.25×$0.50 ≈$3.99
+(computed from unrounded means). No prompt-cache discount is
+applied. DM: decision model.
+own search, we group the questions by the largest search re-
+sult SoG received, i.e. the largest neighborhood on the path
+SoG took (Figure 2).
+Large neighborhoods make questions harder for every
+method. From the smallest to the largest group, the Hits@1
+of SoG and of our method falls by 6 to 11 points, about in
+parallel, and on the questions above 100 rows neither method
+is significantly better (p ≥0.08). What differs is the cost of
+this accuracy. From the smallest to the largest group, SoG’s
+prompt per question grows 9 to 14 times, to 51k to 121k to-
+kens, while the navigator’s grows at most 2.1 times, so on
+Decision model Params Hits@1 Navigator calls DM req.
+d3-edge
+0.6B
+77.8
+5.4
+3.9
+d3-lite
+0.8B
+81.6
+4.8
+3.5
+d3-nano
+2B
+84.3
+4.3
+3.2
+d3-mini
+4B
+88.7
+3.4
+2.9
+d3-flash
+9B
+89.4
+3.1
+2.7
+d3-turbo
+27B
+90.1
+3.0
+2.6
+d3 (Table 1)
+27B
+89.7
+3.0
+2.6
+Jev-1.14
+n/a
+89.7
+3.2
+2.7
+Table 4: WebQSP test results (%) with d3 replaced by other decision
+models: the other models of its family, and Jev-1.14, used through its
+API, whose size is not published. The navigator (GLM-5.3-Flash),
+budgets and protocol are unchanged. Calls and requests are means
+per question. Bold: best per column; underline: second best (higher
+Hits@1, fewer calls and requests). Tied values are marked alike.
+DM: decision model.
+the largest neighborhoods SoG’s LLM reads 7 to 12 times as
+many tokens as our navigator. In our method the extra read-
+ing goes to the decision model. ToG keeps its prompt small
+by keeping at most three relations per step, and it is 10 to
+31 points below both methods in every group. Large collec-
+tions built by our own search are a different matter, which we
+discuss in Section 7.
+5.5
+Reading Needs Only a Small Model
+The decision model does the reading, so its quality bounds
+what the navigator can find. To measure how much capac-
+ity the reading needs, we replace d3 by the other decision
+
+
+Navigator
+Params Hits@1 Calls Input No answer
+GLM-5.3-Flash
+320B
+88.7
+3.4
+6.5
+1.3
+GLM-5.3
+753B
+87.6
+3.2
+5.8
+1.8
+DeepSeek-V4.1-Flash
+763B
+87.9
+3.7
+8.2
+1.6
+Qwen3.8-27B
+27B
+87.1
+3.3
+7.4
+1.9
+Qwen3.5-9B
+9B
+84.6
+4.7
+10.9
+2.8
+Qwen3.5-2B
+2B
+70.0
+10.1
+26.9
+10.5
+Table 5: WebQSP test results (%) with other navigators and d3-mini
+(4B) as the decision model; the GLM-5.3-Flash row is the d3-mini
+run of Table 4. Calls and the total navigator input tokens (thousands)
+are means per question; No answer is the share of questions without
+an answer (abstained, or no answer when a budget ran out). Params
+are total parameters. The Qwen3.5 navigators run with thinking on
+(Section 5.7). Bold: best per column; underline: second best (higher
+Hits@1; fewer calls, input tokens and questions without an answer).
+models of its family [33] and run WebQSP with everything
+else unchanged (Table 4). The reading needs only a small
+model: from 4B parameters upward, including the newer
+27B d3-turbo, the decision models are within one point of
+d3 (p ≥0.13), while those of 2B and fewer parameters lose
+5.4 to 11.9 points (p < 0.001). A weaker reader also makes
+the navigator work more: the smaller the decision model, the
+more calls the navigator makes and the more requests the de-
+cision model receives, and with the 0.6B model the agent
+gives no answer on 7.1% of the questions instead of 0.7%.
+Reading errors thus cost twice, in accuracy and in naviga-
+tor calls. The agent does not depend on d3 either: Jev-1.14
+reaches the same Hits@1 (p = 1.0) with about the same num-
+ber of calls.
+5.6
+Navigating Needs a Larger Model
+Directing the search is the LLM’s job, so we next measure
+how much capacity it needs. We replace GLM-5.3-Flash by
+five LLMs from 2B to 763B parameters and keep d3-mini,
+the smallest decision model within one point of d3, with ev-
+erything else unchanged (Table 5). Navigating needs a larger
+model than reading: navigators of 27B parameters and more
+are within 1.6 points of GLM-5.3-Flash, and only Qwen3.8-
+27B is significantly lower (p = 0.016), while the 9B naviga-
+tor loses 4.1 points and the 2B navigator 18.7 (p < 0.001).
+A larger LLM brings nothing: GLM-5.3, more than twice the
+size of GLM-5.3-Flash, does not improve on it. Since the
+navigator reads no large results, the smaller navigators lose
+their way more often: they make up to three times as many
+calls and more often end without an answer. Reading thus
+works from 4B parameters while navigating needs about 27B,
+and the split puts the larger model only where it is needed.
+The whole agent can therefore run on two small open mod-
+els: with Qwen3.8-27B as the navigator and d3-mini (4B) as
+the decision model, it reaches 87.1% on WebQSP, 2.6 points
+below our main configuration and 3.3 points below SoG with
+a 320B LLM. Both models together can be self-hosted on a
+single GPU server, and since smaller models need less com-
+putation per token, this configuration should also lower the
+energy use and emissions per question, although we did not
+measure them.
+Navigator
+Thinking Hits@1 Calls Input Output No answer
+Qwen3.5-9B off
+79.0
+5.5
+14.9
+0.4
+8.3
+on
+84.6
+4.7
+10.9
+1.2
+2.8
+Qwen3.5-2B off
+57.4
+11.0 35.2
+2.0
+28.7
+on
+70.0
+10.1 26.9
+3.6
+10.5
+Table 6: WebQSP test results (%) of the Qwen3.5 navigators with
+thinking off (greedy decoding) and on (the sampling recommended
+for thinking), with d3-mini as the decision model. Input and output
+are navigator tokens per question in thousands; No answer is the
+share of questions without an answer; the other columns are as in
+Table 5. Bold: best per column; underline: second best (higher
+Hits@1; lower values in the other columns).
+Dataset
+Type
+n
+ToG
+SoG
+Ours
+CWQ
+Composition
+1,546
+55.6
+79.6
+82.0
+Conjunction
+1,575
+56.1
+81.1
+82.1
+Comparative
+213
+59.2
+80.3
+87.3
+Superlative
+197
+33.0
+63.5
+67.5
+GrailQA
+I.i.d.
+240
+62.5
+85.0
+86.7
+Compositional
+198
+51.0
+75.3
+79.3
+Zero-shot
+562
+74.0
+90.6
+90.6
+Table 7: Hits@1 (%) by question type. ToG (our run) and SoG (our
+reimpl.) use the same LLM, graph and questions as our agent. Bold:
+best per row; underline: second best; tied values are marked alike.
+5.7
+Thinking Helps Small Navigators, but Does
+Not Replace Size
+Since small LLMs fail at planning the search, we test whether
+thinking helps them plan, running the two Qwen3.5 naviga-
+tors also with thinking off (Table 6). Thinking raises Hits@1
+by 5.6 points for the 9B navigator and by 12.6 points for the
+2B navigator (p < 0.001), mainly because they less often end
+without an answer. Even with thinking, both stay below the
+navigators of 27B parameters and more: thinking narrows the
+gap but does not replace capacity.
+5.8
+Question Types
+By question type (Table 7), our method is above SoG on every
+CWQ type, most on comparative and superlative questions,
+which compare or rank candidates by a value and which our
+navigator delegates to the decision model with filter and se-
+lect, although these groups are small. Superlative and com-
+positional questions remain the hardest for all three methods,
+and on GrailQA zero-shot questions are not harder than i.i.d.
+ones for either training-free method.
+6
+Discussion
+Reading and directing are separable.
+Our results suggest
+that a KGQA agent does two jobs that need different models.
+Reading, i.e. choosing relations and judging rows, is a narrow
+decision over given candidates, and a 4B decision model does
+it as well as a 27B one. Directing the search, i.e. deciding
+which step to take next and when to stop, needs an LLM of
+about 27B parameters, and thinking does not make up for a
+smaller one. A method that puts both jobs into one LLM must
+
+
+size it for the harder job and then pays its price for the easier
+one as well. Splitting them lets each job run on the smallest
+model that does it well.
+Delegate or pay.
+The three training-free methods trade ac-
+curacy against LLM input in different ways. ToG keeps the
+prompt small by pruning and loses accuracy; SoG keeps the
+accuracy by letting the LLM read everything and pays with
+a prompt that grows with the neighborhood; our agent keeps
+both by moving the reading to a model that is cheaper per to-
+ken and generates no text. The saving thus comes not from
+reading less but from reading elsewhere, and it is largest
+where reading costs most: on large neighborhoods the nav-
+igator’s prompt barely grows while SoG’s grows about ten-
+fold. Since the decision model’s cost does not depend on the
+navigator, the saving would grow further with a stronger and
+more expensive LLM as the navigator.
+The interface becomes the bottleneck.
+Once the navigator
+no longer reads, its errors come from planning: in our sam-
+ple of wrong answers, the decision model causes few, and the
+agent’s other errors are wrong relations, early stops and loops.
+Several of them trace back to the interface, such as the miss-
+ing tool to intersect two collections, and the largest failures
+arise when the agent’s own search builds collections too large
+for its request budget (Section 7). What the navigator can do
+is thus bounded by the tools it is given, and improving them
+looks like a cheaper lever than a larger LLM, which brought
+no gain in our experiments.
+Training and other sources.
+Fine-tuned methods remain
+more accurate where training data exist. The split suggests
+where training would pay off: the reading is already handled
+by a general decision model, so training could target the nav-
+igator alone, whose job is smaller than answering from the
+raw graph. More generally, the same division applies wher-
+ever an agent searches structured data larger than its context,
+such as tables, relational databases or APIs, with an LLM that
+plans over the shape of results and a smaller model that reads
+them.
+7
+Limitations
+We use gold topic entities, as ToG and SoG do, so the re-
+sults do not include entity linking. Our main results use one
+navigator LLM at low reasoning effort; we vary the decision
+model and the navigator only on WebQSP, run the two small-
+est navigators, which have no effort levels, with thinking on
+and off under different decoding, and have not measured how
+the results change with a navigator that reads the raw results
+itself. Some published baselines use other question samples
+or graph versions, so only the rows marked as run by us are a
+controlled comparison. Our SoG is a reimplementation with
+our own few-shot examples, since its code and examples are
+not published. Our agent fails most often when its own search
+builds large collections: on CWQ, Hits@1 falls from 85%
+when every collection has at most five rows to 42% when one
+has more than 500 rows, and on these questions, which partly
+reflect the navigator’s own wrong steps, it is 17.1 points be-
+low SoG (p < 0.001). The cause is the scale of the reading
+rather than its quality: filtering 2,000 records at 64 rows per
+request needs more decision-model requests than a question
+may use, a single request over such a collection can time out,
+and the navigator may repeat a step until a budget runs out;
+larger request budgets, batched requests or a tool that inter-
+sects collections could address this. Finally, the per-question
+budgets were set during development on training and valida-
+tion questions and were not tuned per dataset.
+8
+Conclusion
+This paper asked whether an LLM agent that navigates a
+knowledge graph must also read the hundreds of relations and
+records that its search retrieves, and our results suggest that
+it need not. Most of this reading serves to choose among
+given options, such as which relation to follow or which
+records meet a condition, and a decision model can make
+such choices at a fraction of the cost. In our agent, an LLM
+navigator directs the search through four tools and sees only
+a compact summary of each result, while a decision model
+behind the tools evaluates what the search retrieves. On four
+Freebase benchmarks, our agent matches the accuracy of SoG
+while its LLM reads 4 to 6 times fewer tokens. Even adding
+the decision model’s tokens, the agent reads fewer tokens than
+SoG, and a run of 1,000 WebQSP questions on paid APIs
+costs less than half as much. The ablations also show that the
+decision model needs only 4B parameters, while the naviga-
+tor needs about 27B. Future work will give the navigator tools
+for the large collections that its own search can build, and
+bring the same division of labour to other structured sources,
+such as tables and relational databases.
+References
+[1]
+Kurt Bollacker, Colin Evans, Praveen Paritosh, Tim
+Sturge, and Jamie Taylor. Freebase: A collaboratively
+created graph database for structuring human knowl-
+edge. In Proceedings of the 2008 ACM SIGMOD In-
+ternational Conference on Management of Data, SIG-
+MOD ’08, pages 1247–1250, Vancouver, Canada, 2008.
+ACM.
+[2]
+Antoine Bordes, Nicolas Usunier, Sumit Chopra, and
+Jason Weston.
+Large-scale simple question an-
+swering with memory networks.
+arXiv preprint
+arXiv:1506.02075, 2015.
+[3]
+Lingjiao Chen, Matei Zaharia, and James Zou. Frugal-
+GPT: How to use large language models while reducing
+cost and improving performance. Transactions on Ma-
+chine Learning Research, 2024. Featured Certification.
+[4]
+Liyi Chen, Panrong Tong, Zhongming Jin, Ying Sun,
+Jieping Ye, and Hui Xiong.
+Plan-on-graph:
+Self-
+correcting adaptive planning of large language model on
+knowledge graphs. In A. Globerson, L. Mackey, D. Bel-
+grave, A. Fan, U. Paquet, J. Tomczak, and C. Zhang, ed-
+itors, Advances in Neural Information Processing Sys-
+tems, volume 37, pages 37665–37691. Curran Asso-
+ciates, Inc., 2024.
+[5]
+Zixuan Dong, Baoyun Peng, Yufei Wang, Jia Fu,
+Xin Zhou, Yongxue Shan, Weiguo Chen, Kangchen
+
+
+Zhu, and Xiaodong Wang. EffiQA: Efficient question-
+answering with strategic multi-model collaboration on
+knowledge graphs.
+In Owen Rambow, Leo Wanner,
+Marianna Apidianaki, Hend Al-Khalifa, Barbara Di Eu-
+genio, and Steven Schockaert, editors, Proceedings of
+the 31st International Conference on Computational
+Linguistics, pages 7180–7194, Abu Dhabi, UAE, 2025.
+Association for Computational Linguistics.
+[6]
+GLM-5 Team.
+GLM-5: from vibe coding to agentic
+engineering, 2026.
+[7]
+Yu Gu, Sue Kase, Michelle Vanni, Brian Sadler, Percy
+Liang, Xifeng Yan, and Yu Su. Beyond I.I.D.: Three
+levels of generalization for question answering on
+knowledge bases. In Proceedings of the Web Conference
+2021, WWW ’21, pages 3477–3488, Ljubljana, Slove-
+nia, 2021. ACM.
+[8]
+Yu Gu, Vardaan Pahuja, Gong Cheng, and Yu Su.
+Knowledge base question answering: A semantic pars-
+ing perspective.
+In 4th Conference on Automated
+Knowledge Base Construction (AKBC 2022), 2022.
+[9]
+Gaole He, Yunshi Lan, Jing Jiang, Wayne Xin Zhao,
+and Ji-Rong Wen. Improving multi-hop knowledge base
+question answering by learning intermediate supervi-
+sion signals.
+In Proceedings of the 14th ACM Inter-
+national Conference on Web Search and Data Mining,
+WSDM ’21, pages 553–561. ACM, 2021.
+[10] Cheng-Ping Hsieh, Simeng Sun, Samuel Kriman, Shan-
+tanu Acharya, Dima Rekesh, Fei Jia, Yang Zhang, and
+Boris Ginsburg. RULER: What’s the real context size
+of your long-context language models? In First Confer-
+ence on Language Modeling (COLM), 2024.
+[11] Jinhao Jiang, Kun Zhou, Zican Dong, Keming Ye,
+Wayne Xin Zhao, and Ji-Rong Wen. StructGPT: A gen-
+eral framework for large language model to reason over
+structured data. In Houda Bouamor, Juan Pino, and Ka-
+lika Bali, editors, Proceedings of the 2023 Conference
+on Empirical Methods in Natural Language Process-
+ing, pages 9237–9251, Singapore, 2023. Association for
+Computational Linguistics.
+[12] Jinhao Jiang, Kun Zhou, Wayne Xin Zhao, Yang Song,
+Chen Zhu, Hengshu Zhu, and Ji-Rong Wen.
+KG-
+agent: An efficient autonomous agent framework for
+complex reasoning over knowledge graph. In Wanxiang
+Che, Joyce Nabende, Ekaterina Shutova, and Moham-
+mad Taher Pilehvar, editors, Proceedings of the 63rd
+Annual Meeting of the Association for Computational
+Linguistics (Volume 1: Long Papers), pages 9505–9523,
+Vienna, Austria, 2025. Association for Computational
+Linguistics.
+[13] Jinhao Jiang, Kun Zhou, Wayne Xin Zhao, and Ji-Rong
+Wen. UniKGQA: Unified retrieval and reasoning for
+solving multi-hop question answering over knowledge
+graph.
+In The Eleventh International Conference on
+Learning Representations (ICLR), 2023.
+[14] Yunshi Lan, Gaole He, Jinhao Jiang, Jing Jiang,
+Wayne Xin Zhao, and Ji-Rong Wen.
+A survey on
+complex knowledge base question answering: Meth-
+ods, challenges and solutions.
+In Proceedings of the
+Thirtieth International Joint Conference on Artificial
+Intelligence, IJCAI-21, pages 4483–4491. International
+Joint Conferences on Artificial Intelligence Organiza-
+tion, 2021. Survey Track.
+[15] Nelson F. Liu, Kevin Lin, John Hewitt, Ashwin Paran-
+jape, Michele Bevilacqua, Fabio Petroni, and Percy
+Liang. Lost in the middle: How language models use
+long contexts. Transactions of the Association for Com-
+putational Linguistics, 12:157–173, 2024.
+[16] Haoran Luo, Haihong E, Zichen Tang, Shiyao Peng,
+Yikai Guo, Wentai Zhang, Chenghao Ma, Guanting
+Dong, Meina Song, Wei Lin, Yifan Zhu, and Anh Tuan
+Luu. ChatKBQA: A generate-then-retrieve framework
+for knowledge base question answering with fine-tuned
+large language models. In Lun-Wei Ku, Andre Martins,
+and Vivek Srikumar, editors, Findings of the Associa-
+tion for Computational Linguistics: ACL 2024, pages
+2039–2056, Bangkok, Thailand, 2024. Association for
+Computational Linguistics.
+[17] Shengjie Ma, Chengjin Xu, Xuhui Jiang, Muzhi Li,
+Huaren Qu, Cehao Yang, Jiaxin Mao, and Jian Guo.
+Think-on-graph 2.0: Deep and faithful large language
+model reasoning with knowledge-guided retrieval aug-
+mented generation.
+In The Thirteenth International
+Conference on Learning Representations (ICLR), 2025.
+arXiv:2407.10805.
+[18] Rodrigo Nogueira, Zhiying Jiang, Ronak Pradeep, and
+Jimmy Lin.
+Document ranking with a pretrained
+sequence-to-sequence model.
+In Trevor Cohn, Yu-
+lan He, and Yang Liu, editors, Findings of the Asso-
+ciation for Computational Linguistics: EMNLP 2020,
+pages 708–718, Online, November 2020. Association
+for Computational Linguistics.
+[19] Isaac Ong, Amjad Almahairi, Vincent Wu, Wei-Lin
+Chiang, Tianhao Wu, Joseph E. Gonzalez, M. Waleed
+Kadous, and Ion Stoica. RouteLLM: Learning to route
+LLMs from preference data.
+In Y. Yue, A. Garg,
+N. Peng, F. Sha, and R. Yu, editors, International Con-
+ference on Learning Representations (ICLR), volume
+2025, pages 34433–34448, 2025.
+[20] Michael Petrochuk and Luke Zettlemoyer. SimpleQues-
+tions nearly solved: A new upperbound and baseline ap-
+proach. In Proceedings of the 2018 Conference on Em-
+pirical Methods in Natural Language Processing, pages
+554–558, Brussels, Belgium, October-November 2018.
+Association for Computational Linguistics.
+[21] Yujia Qin, Shihao Liang, Yining Ye, Kunlun Zhu, Lan
+Yan, Yaxi Lu, Yankai Lin, Xin Cong, Xiangru Tang, Bill
+Qian, Sihan Zhao, Lauren Hong, Runchu Tian, Ruob-
+ing Xie, Jie Zhou, Mark Gerstein, Dahai Li, Zhiyuan
+Liu, and Maosong Sun.
+ToolLLM: Facilitating large
+language models to master 16000+ real-world APIs. In
+B. Kim, Y. Yue, S. Chaudhuri, K. Fragkiadaki, M. Khan,
+and Y. Sun, editors, International Conference on Learn-
+
+
+ing Representations (ICLR), volume 2024, pages 9695–
+9717, 2024.
+[22] Timo Schick, Jane Dwivedi-Yu, Roberto Dessi, Roberta
+Raileanu, Maria Lomeli, Eric Hambro, Luke Zettle-
+moyer, Nicola Cancedda, and Thomas Scialom. Tool-
+former: Language models can teach themselves to use
+tools. In A. Oh, T. Naumann, A. Globerson, K. Saenko,
+M. Hardt, and S. Levine, editors, Advances in Neu-
+ral Information Processing Systems, volume 36, pages
+68539–68551. Curran Associates, Inc., 2023.
+[23] Keito Sei, Sunil Kumar Maurya, Yohei Kobashi, and
+Yutaka Matsuo. Training-free residual-guided retrieval
+for multi-hop KGQA with single-step LLM inference.
+In Yue Zhang, Ruifeng Xu, Ayu Purwarianti, Tong
+Rong, and Jun Suzuki, editors, Proceedings of the 15th
+International Joint Conference on Natural Language
+Processing and the 5th Conference of the Asia-Pacific
+Chapter of the Association for Computational Linguis-
+tics (Volume 2: Short Papers), pages 430–442, Hengqin,
+China, 2026. Association for Computational Linguis-
+tics.
+[24] Yongliang Shen, Kaitao Song, Xu Tan, Dongsheng Li,
+Weiming Lu, and Yueting Zhuang. HuggingGPT: Solv-
+ing AI tasks with ChatGPT and its friends in hugging
+face. In A. Oh, T. Naumann, A. Globerson, K. Saenko,
+M. Hardt, and S. Levine, editors, Advances in Neu-
+ral Information Processing Systems, volume 36, pages
+38154–38180. Curran Associates, Inc., 2023.
+[25] Freda Shi, Xinyun Chen, Kanishka Misra, Nathan
+Scales, David Dohan, Ed H. Chi, Nathanael Sch¨arli, and
+Denny Zhou. Large language models can be easily dis-
+tracted by irrelevant context. In Andreas Krause, Emma
+Brunskill, Kyunghyun Cho, Barbara Engelhardt, Sivan
+Sabato, and Jonathan Scarlett, editors, Proceedings of
+the 40th International Conference on Machine Learn-
+ing, volume 202 of Proceedings of Machine Learning
+Research, pages 31210–31227. PMLR, 23–29 Jul 2023.
+[26] Xiaozhuang Song, Shufei Zhang, and Tianshu Yu.
+ReKG-MCTS: Reinforcing LLM reasoning on knowl-
+edge graphs via training-free Monte Carlo tree search.
+In Wanxiang Che, Joyce Nabende, Ekaterina Shutova,
+and Mohammad Taher Pilehvar, editors, Findings of the
+Association for Computational Linguistics: ACL 2025,
+pages 9288–9306, Vienna, Austria, 2025. Association
+for Computational Linguistics.
+[27] Haitian Sun, Bhuwan Dhingra, Manzil Zaheer, Kathryn
+Mazaitis, Ruslan Salakhutdinov, and William Cohen.
+Open domain question answering using early fusion
+of knowledge bases and text.
+In Proceedings of the
+2018 Conference on Empirical Methods in Natural Lan-
+guage Processing, pages 4231–4242, Brussels, Bel-
+gium, October-November 2018. Association for Com-
+putational Linguistics.
+[28] Jia Ao Sun, Hao Yu, Fabrizio Gotti, Fengran Mo, Yi-
+hong Wu, Yuchen Hui, Zhan Su, Lingfeng Xiao, and
+Jian-Yun Nie. Search-on-graph: Iterative informed nav-
+igation for large language model reasoning on knowl-
+edge graphs. In Proceedings of the 32nd ACM SIGKDD
+Conference on Knowledge Discovery and Data Mining
+V.2 (KDD ’26), Jeju Island, Republic of Korea, 2026.
+ACM. arXiv:2510.08825.
+[29] Jia Ao Sun, Hao Yu, Fengran Mo, Zhan Su, Yuchen
+Hui, Bang Liu, and Jian-Yun Nie.
+Search-on-Graph-
+R1: Training large language models to search knowl-
+edge graphs with reinforcement learning. arXiv preprint
+arXiv:2607.18481, 2026.
+[30] Jiashuo Sun, Chengjin Xu, Lumingyuan Tang, Saizhuo
+Wang, Chen Lin, Yeyun Gong, Lionel M. Ni, Heung-
+Yeung Shum, and Jian Guo.
+Think-on-graph: Deep
+and responsible reasoning of large language model on
+knowledge graph.
+In The Twelfth International Con-
+ference on Learning Representations (ICLR), 2024.
+arXiv:2307.07697.
+[31] D´ıdac Sur´ıs,
+Sachit Menon,
+and Carl Vondrick.
+ViperGPT: Visual inference via python execution for
+reasoning. In Proceedings of the IEEE/CVF Interna-
+tional Conference on Computer Vision (ICCV), pages
+11888–11898, October 2023.
+[32] Alon Talmor and Jonathan Berant.
+The web as a
+knowledge-base for answering complex questions. In
+Proceedings of the 2018 Conference of the North
+American Chapter of the Association for Computa-
+tional Linguistics: Human Language Technologies, Vol-
+ume 1 (Long Papers), pages 641–651, New Orleans,
+Louisiana, June 2018. Association for Computational
+Linguistics.
+[33] vLLM Semantic Router Team. d3: A multimodal foun-
+dation decision model. https://huggingface.co/vllm-sr/
+d3, 2026.
+[34] Guanming Xiong,
+Junwei Bao,
+and Wen Zhao.
+Interactive-KBQA: Multi-turn interactions for knowl-
+edge base question answering with large language mod-
+els. In Lun-Wei Ku, Andre Martins, and Vivek Sriku-
+mar, editors, Proceedings of the 62nd Annual Meeting of
+the Association for Computational Linguistics (Volume
+1: Long Papers), pages 10561–10582, Bangkok, Thai-
+land, 2024. Association for Computational Linguistics.
+[35] Binfeng Xu, Zhiyuan Peng, Bowen Lei, Subhabrata
+Mukherjee, Yuchen Liu, and Dongkuan Xu. ReWOO:
+Decoupling reasoning from observations for efficient
+augmented language models, 2023.
+[36] Jingao Xu, Shuoyoucheng Ma, Xin Song, Rong Jiang,
+Hongkui Tu, and Bin Zhou.
+Exemplar-guided plan-
+ning: Enhanced LLM agent for KGQA. arXiv preprint
+arXiv:2510.15283, 2025.
+[37] Shuwen Xu, Yao Xu, Jiaxiang Liu, Chenhao Yuan,
+Wenshuo Peng, Jun Zhao, and Kang Liu.
+Graph-
+Walker: Agentic knowledge graph question answer-
+ing via synthetic trajectory curriculum. arXiv preprint
+arXiv:2603.28533, 2026.
+[38] Yao Xu, Shizhu He, Jiabei Chen, Zihao Wang, Yangqiu
+Song, Hanghang Tong, Guang Liu, Jun Zhao, and Kang
+
+
+Liu. Generate-on-graph: Treat LLM as both agent and
+KG for incomplete knowledge graph question answer-
+ing. In Yaser Al-Onaizan, Mohit Bansal, and Yun-Nung
+Chen, editors, Proceedings of the 2024 Conference on
+Empirical Methods in Natural Language Processing,
+pages 18410–18430, Miami, Florida, USA, 2024. As-
+sociation for Computational Linguistics.
+[39] John Yang, Carlos E. Jimenez, Alexander Wettig, Kil-
+ian Lieret, Shunyu Yao, Karthik Narasimhan, and Ofir
+Press. SWE-agent: Agent-computer interfaces enable
+automated software engineering.
+In A. Globerson,
+L. Mackey, D. Belgrave, A. Fan, U. Paquet, J. Tomczak,
+and C. Zhang, editors, Advances in Neural Information
+Processing Systems, volume 37, pages 50528–50652.
+Curran Associates, Inc., 2024.
+[40] Shunyu Yao, Jeffrey Zhao, Dian Yu, Nan Du, Izhak
+Shafran, Karthik Narasimhan, and Yuan Cao. ReAct:
+Synergizing reasoning and acting in language models.
+In The Eleventh International Conference on Learning
+Representations (ICLR), 2023. arXiv:2210.03629.
+[41] Xi Ye, Semih Yavuz, Kazuma Hashimoto, Yingbo
+Zhou, and Caiming Xiong.
+RNG-KBQA: Genera-
+tion augmented iterative ranking for knowledge base
+question answering.
+In Proceedings of the 60th An-
+nual Meeting of the Association for Computational Lin-
+guistics (Volume 1: Long Papers), pages 6032–6043,
+Dublin, Ireland, May 2022. Association for Computa-
+tional Linguistics.
+[42] Wen-tau Yih, Matthew Richardson, Chris Meek, Ming-
+Wei Chang, and Jina Suh. The value of semantic parse
+labeling for knowledge base question answering.
+In
+Proceedings of the 54th Annual Meeting of the Associa-
+tion for Computational Linguistics (Volume 2: Short Pa-
+pers), pages 201–206, Berlin, Germany, August 2016.
+Association for Computational Linguistics.
+[43] Donghan Yu, Sheng Zhang, Patrick Ng, Henghui Zhu,
+Alexander Hanbo Li, Jun Wang, Yiqun Hu, William
+Wang, Zhiguo Wang, and Bing Xiang. DecAF: Joint
+decoding of answers and logical forms for question an-
+swering over knowledge bases. In The Eleventh Interna-
+tional Conference on Learning Representations (ICLR),
+2023.
+[44] Liangliang Zhang, Zhuorui Jiang, Hongliang Chi,
+Haoyang Chen, Mohammed Elkoumy, Fali Wang,
+Qiong Wu, Zhengyi Zhou, Shirui Pan, Suhang Wang,
+and Yao Ma.
+Diagnosing and addressing pitfalls in
+KG-RAG datasets: Toward more reliable benchmark-
+ing. In Advances in Neural Information Processing Sys-
+tems (NeurIPS 2025), Datasets and Benchmarks Track,
+2025.
+A
+Budgets and Interface Constants
+We set the budgets of the navigator loop and the constants
+of the interface (Table 8) during development on training and
+validation questions and use the same values for all datasets.
+The final turn of Section 4.3 also starts 30 seconds before
+Budgets per question
+Interface
+Navigator calls
+30 Rows shown in full
+5
+Navigator tokens (input)
+60k Row names shown
+20
+DM requests
+25 Alternatives returned
+2
+DM request size
+60 kB Options per Choose request 250
+Graph queries
+2,000 Items per Judge request
+64
+Members per step
+2,000 Kept per Reduce batch
+20%
+Retrieved facts
+20,000 Sampled members, records
+3
+Time
+10 min
+Table 8: Budgets and interface constants, fixed for all datasets. DM:
+decision model.
+the time limit. The budgets interact: filtering a collection
+of 2,000 records takes 32 Judge requests, more than the 25
+decision-model requests allowed, which is one source of the
+errors on large collections discussed in Section 7. The navi-
+gator is called with native function calling, one tool call per
+turn. Identical tool calls are answered from a cache, and a
+malformed call returns an error message to the navigator at
+the cost of one navigator call. The system prompt gives its
+rules without examples, for example that a filter on records
+for a question that names a year should check that year with
+during.
+B
+Experimental Details
+Datasets.
+CWQ builds its questions from WebQSP by com-
+position, conjunction, comparison and superlatives. ToG’s
+GrailQA sample comes from the development set, since the
+test answers are hidden, and contains 562 zero-shot, 240 i.i.d.
+and 198 compositional questions. Topic entities are the gold
+entities of the ToG release for CWQ, GrailQA and Simple-
+Questions, and for WebQSP the topic entity of the first com-
+plete parse of each question.
+Graph.
+We query the full Freebase dump prepared by the
+Freebase-Setup project3 in Virtuoso 7.2.5, read-only through
+SPARQL. ToG’s setup loads the same Freebase release into
+the same Virtuoso version but removes non-English triples;
+our graph keeps them.
+Navigator.
+GLM-5.3-Flash belongs to the GLM-5 se-
+ries [6] and has 320B total and 18B active parameters. It
+always generates reasoning tokens before its answer, which
+we count as output tokens. Its API offers three reasoning ef-
+forts (low, high and max) and uses max by default. We use
+low effort for all runs, ours and both baselines’; at the default
+effort, many calls take minutes, which makes full runs of ToG
+impractical.
+Decision models.
+d3 is built on Qwen3.8-27B and returns a
+probability for every option of a choice question without gen-
+erating text; we serve it with vLLM on one NVIDIA B200
+GPU. The ablation of Section 5.5 uses the five smaller models
+of the family (0.6B to 9B) and the newer 27B model d3-turbo,
+all without fine-tuning; d3-turbo runs in its reference imple-
+mentation in Transformers, since vLLM does not support its
+attention, and the others run in vLLM. Jev-1.14, whose size is
+not published, is called through OpenRouter’s decisions API.
+3https://github.com/dki-lab/Freebase-Setup
+
+
+Other navigators.
+The navigator ablation of Section 5.6
+keeps d3-mini (4B) as the decision model and uses GLM-
+5.34 (753B parameters), DeepSeek-V4.1-Flash5 (763B), the
+dense Qwen3.8-27B6, and Qwen3.5-9B7 and Qwen3.5-2B.
+The first three run through their APIs at low reasoning ef-
+fort. Qwen3.5 has no effort levels, only thinking on or off; we
+serve the 9B and 2B models with vLLM and run them with
+thinking on, using the recommended sampling (temperature
+1.0, top-p 0.95, top-k 20, presence penalty 1.5) and up to 16k
+output tokens, because at temperature 0 some calls repeated
+their reasoning until the output limit and ended without a tool
+call; we compare them with thinking off and greedy decoding
+in Section 5.7.
+Metrics.
+The agent writes its answer as text in braces;
+Hits@1 lower-cases the answer and the gold names and re-
+moves spaces before matching. We reproduce ToG’s eval-
+uation code with one change: an empty answer is wrong,
+whereas ToG’s code counts it as a match. An answer counts
+as correct if, after this normalization, it equals or contains a
+gold answer name, or is contained in one. A brace list of
+several names thus matches as soon as it contains one gold
+name. On SimpleQuestions, we also report Valid Hits@1
+(Appendix C).
+ToG.
+We run ToG’s released code and change only the end-
+points, add bounded retries, and treat malformed SPARQL
+queries as empty results instead of stopping the run. We keep
+its settings: beam width 3, depth 3, and temperature 0.4 for
+exploration and 0 for reasoning. ToG makes 4 to 9 LLM calls
+per question.
+SoG.
+SoG has published no code, so we reimplement it
+from its paper [28]: one search tool returns an entity’s outgo-
+ing or incoming triples as a table, only the distinct relations
+when there are more than 50 rows and no relation filter is
+given, and at most 1,000 rows; the system prompt and tool de-
+scription are copied verbatim, and the LLM keeps the whole
+search history in its prompt. Where the paper leaves details
+open, we use five few-shot examples written by us in the
+paper’s format from WebQSP and SimpleQuestions training
+questions; entity labels from English Freebase names, with
+“-” for unnamed nodes; rows sorted by relation and value be-
+fore truncation; temperature 0; and a cap of 30 searches, after
+which the LLM is asked once to answer without the tool. To
+stay within the query limits of our Virtuoso server, a filtered
+search runs one query per relation and looks up names in a
+separate query; this does not change the returned rows.
+Protocol.
+Five CWQ questions of our agent ended with a
+provider error; they count as wrong. Our agent abstains on
+0.7% (WebQSP) to 3.7% (CWQ) of the questions. A budget
+is exhausted on 0.9% (WebQSP) to 6.5% (CWQ) of the ques-
+tions; the navigator then answers with the evidence it has. At
+least one tool call fails on 7.9% (SimpleQuestions) to 31.2%
+(CWQ) of the questions, most often because the navigator
+4https://huggingface.co/zai-org/GLM-5.3
+5https://huggingface.co/deepseek-ai/DeepSeek-V4.
+1-Flash-1017
+6https://huggingface.co/Qwen/Qwen3.8-27B
+7https://huggingface.co/Qwen/Qwen3.5-9B
+cites a wrong reference, names a relation that was not offered,
+or names a field the rows do not have; each error costs one
+navigator call.
+C
+SimpleQuestions Labels
+n
+Hits@1
+Valid
+Ours, by rows in the largest collection
+1–5 rows
+710
+90.0
+90.3
+6–100 rows
+134
+64.2
+81.3
+>100 rows
+156
+9.0
+80.8
+All
+1,000
+73.9
+87.6
+All systems, name-based Valid
+ToG (our run)
+1,000
+49.7
+79.4
+SoG (our reimpl.)
+1,000
+73.9
+92.5
+Ours
+1,000
+73.9
+92.0
+Table 9: SimpleQuestions (%). Hits@1 counts only the annotated
+object as correct; Valid counts any object of the gold subject and
+relation, e.g. any film directed by X. Top: the first returned entity
+must be valid. Bottom: the answer text must match the name of a
+valid object, which also applies to ToG and SoG, since they return
+only text.
+Each SimpleQuestions question was written from one
+Freebase fact (subject, relation, object), and only that object
+is labelled as the answer [2]. Many questions, however, have
+several correct answers: for “name a film directed by X”, ev-
+ery film directed by X is correct, but Hits@1 accepts only the
+one the annotator picked [20]. Valid Hits@1 instead counts
+an answer as correct if the first returned entity or value is
+an object of the gold subject and relation in our graph. It
+checks only the first answer, so a list counts as correct if its
+first item is valid. ToG and SoG return only text, so for them
+we use a name-based version: the answer counts as correct
+if it matches, with ToG’s text match, the name of any object
+of the gold subject and relation. This version is more lenient;
+we report it for our agent too, so that the three systems are
+compared under the same check.
+We group the questions by the size of their largest collec-
+tion, which for these one-relation questions is roughly the
+number of candidate answers (Table 9, top). With at most
+five candidates, the two metrics agree (90.0 vs. 90.3%). With
+more than 100 candidates, 80.8% of the agent’s answers are
+valid, but only 9.0% are the annotated one. On such ques-
+tions, Hits@1 measures whether the agent guesses the anno-
+tator’s choice among equally correct answers, not whether it
+answers the question. Overall, 168 of the 261 questions that
+miss the annotated object (64%) still have a valid answer.
+The baselines are affected in the same way (Table 9, bot-
+tom). Under the name-based check, which we can apply to all
+three systems, our agent reaches 92.0%, on par with SoG at
+92.5% (p ≥0.21) and above ToG at 79.4% (158 vs. 32 ques-
+tions answered validly by only one of the two, p < 0.001).
+The gap to SoG’s published 84.8% Hits@1 is therefore not
+specific to our agent; we attribute it to differences in the
+LLM and the graph, and possibly in how the answer is chosen
+among valid objects.
+
+
+Cause
+Questions
+Gold or question problem, or answer also correct
+26
+Tool-call errors, loops or exhausted budget
+8
+Wrong relation, or no path found
+6
+Search stopped early or a condition not applied
+6
+Wrong filter or select decision
+2
+Decision-model request timed out
+2
+Table 10: Causes of 50 randomly sampled wrong answers on CWQ.
+Valid Hits@1 does not check whether the question asks
+for one object or for all of them. The agent returns a list on
+37% of the questions; 230 of its 739 Hits@1 hits are lists that
+contain the annotated name.
+D
+Error Analysis
+To see why answers are wrong, we inspected the traces of 50
+randomly sampled wrong answers on CWQ (Table 10). The
+decision model’s filtering and selection are rarely the cause:
+only 2 errors come from a wrong filter or select decision,
+and 2 from requests over collections of more than 1,000 rows
+that timed out; a wrong relation, which the decision model
+chooses unless the navigator names an alternative, accounts
+for at most 6 more. About half are not errors of the agent:
+the gold answer does not answer the question as worded, the
+question is ambiguous, or the agent’s answer is also correct,
+as for “Which movie featuring Charlie Hunnam was released
+most recently?”, where the gold answer is Pacific Rim and the
+agent answered the later Crimson Peak. This matches a recent
+audit, which found the gold answers of about half of the sam-
+pled WebQSP and CWQ questions to be incorrect [44]. The
+remaining errors come from the navigation: a wrong relation
+or a missed path, a search that stopped early or ignored a con-
+dition, and tool-call errors and loops, for instance when the
+navigator tries to intersect two collections, for which it has
+no tool.

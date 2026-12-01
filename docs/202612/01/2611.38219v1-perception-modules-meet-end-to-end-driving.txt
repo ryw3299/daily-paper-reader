@@ -1,0 +1,2370 @@
+Perception Modules Meet End-to-End Driving
+Fuyang Zhang1∗
+Artur Parkhimchyk1∗
+Mehdi Esmaeilzadeh1∗
+Eddie Sheung1
+Zhengqing Wang1
+Yasutaka Furukawa1,2
+1Simon Fraser University
+2Wayve
+∗Equal contribution
+Abstract
+This paper presents a method that bridges modular and
+end-to-end autonomous driving by using perception mod-
+ules as training-time teachers to compress visual backbone
+tokens into compact, driving-focused representations, im-
+proving end-to-end driving models without requiring per-
+ception at inference. Concretely, we introduce two tech-
+niques: 1) semantic-segmentation guidance, which uses
+a gated autoencoder to remove driving-irrelevant back-
+ground components from image patch tokens; and 2) object-
+detection guidance, which pulls together scene-level reg-
+ister tokens across driving scenes that share similar driv-
+ing conditions in terms of detected objects and planned
+trajectories. Our methodology is agnostic to the driving
+model backbone, and we apply our techniques to six end-
+to-end driving models across ViT and ResNet-34 architec-
+tures. Extensive experiments on the NAVSIM benchmarks
+show that our method consistently improves all six mod-
+els (+1.4 EPDMS on DrivoR and +1.0 on DiffusionDrive),
+while keeping inference overhead minimal.
+1. Introduction
+Autonomous driving first succeeded with modular pipelines
+where a dedicated perception module parses sensor in-
+puts before planning, whereas recent end-to-end models
+[9, 17, 19, 27] map camera images directly to driving ac-
+tions. While end-to-end driving avoids hand-crafted inter-
+faces, perception modules such as semantic segmentation
+and object detection offer natural supervision for compress-
+ing visual representations. Semantic segmentation could se-
+lect driving-relevant regions while discarding background
+textures like sky and buildings. Object detection combined
+with routes and waypoints could identify when visually dif-
+ferent scenes share a similar driving condition. Using these
+perception modules to compress high-dimensional visual
+features in end-to-end driving models will produce compact
+representations that improve driving robustness and gener-
+alization.
+Standard end-to-end driving models instead pass all to-
+kens from a pretrained visual encoder, such as DINO [5, 28]
+or JEPA [2, 35], directly to the driving policy. Since these
+general-purpose encoders retain fine-grained background
+details alongside driving cues, a policy trained on limited
+demonstrations easily latches onto background appearance
+as spurious shortcuts [14]. Naively masking out background
+tokens on sky, vegetation, or buildings fails to resolve this
+issue: self-attention has already mixed global background
+context into every patch token, yielding no planning gain
+even with segmentation masks at test time.
+This paper presents a method that bridges modular and
+end-to-end autonomous driving, using perception modules
+as training-time teachers to compress visual representations
+and improve end-to-end driving models without requiring
+perception at inference. Our approach introduces two tech-
+niques: 1) semantic-segmentation guidance (Figure 1a),
+where a gated autoencoder expands each image patch to-
+ken into a higher-dimensional latent dictionary and learns
+a gate—supervised by an offline segmentation teacher—to
+subtract background components such as sky, vegetation,
+and buildings in place while preserving driving-relevant se-
+mantics without dropping tokens; and 2) object-detection
+guidance (Figure 1b), where a contrastive objective pulls
+together scene-level register tokens of driving scenes that
+share similar driving conditions, as measured in the latent
+space of a frozen teacher encoding detected 3D objects
+along the ego’s path, navigation routes, and future way-
+points. Our methodology is agnostic to the driving model
+backbone: we apply it to six end-to-end driving models
+(DrivoR [19], Drive-JEPA [35], LTF [9], MeanFuser [34],
+DiffusionDrive [27], and PRIX [39]) across ViT and ResNet
+architectures, consistently improving driving performance
+on the NAVSIM benchmarks.
+In summary, our contributions are threefold:
+• Semantic-segmentation guidance: A gated autoencoder
+that suppresses driving-irrelevant background components
+inside each patch token without dropping tokens.
+1
+arXiv:2611.38219v1  [cs.CV]  27 Nov 2026
+
+
+• Object-detection guidance:
+A contrastive alignment
+method that pulls together scene-level register tokens across
+similar driving conditions, judged by a frozen teacher of de-
+tected objects, routes, and future trajectories.
+• Broad architectural gains: Consistent improvements on
+NAVSIM-v2 across six base models with ViT and ResNet
+backbones and no test-time perception overhead.
+2. Related Work
+2.1. End-to-End Autonomous Driving
+End-to-end driving methods map sensor inputs directly to
+future trajectories. UniAD [17] unifies intermediate per-
+ception, prediction, and planning within a single network,
+whereas later works such as TransFuser [9] directly fuse
+sensor features for planning without explicit perception
+stages. Building on this paradigm, recent studies have ex-
+plored many different directions, such as multimodal tra-
+jectory generation and scoring [15, 21, 24, 25, 27], world-
+action models [23, 40, 44], and vision–language–action
+models [18, 30, 46]. Yet despite their different formula-
+tions, these approaches focus on the downstream policy or
+reasoning module while taking the image encoder represen-
+tation as given. In contrast, we focus on the visual repre-
+sentation itself before it reaches the policy head, learning a
+compact, driving-focused representation that plugs directly
+into existing end-to-end models.
+2.2. Visual Foundation Models in Driving
+Self-supervised pretraining has produced general-purpose
+visual foundation models, such as MAE [16], DINOv2 [5,
+28], and JEPA [2], that yield dense patch tokens with rich
+semantic features.
+In end-to-end driving, recent models
+increasingly replace conventional CNNs with these pre-
+trained models, either adopting DINOv2 or video JEPA as
+the visual backbone [12, 19, 35, 42] or distilling founda-
+tion model priors into latent world models [45]. By using
+these pretrained visual encoders, these models can leverage
+rich visual priors to improve sample efficiency and general-
+ize better to unseen driving scenes. Despite these benefits,
+general-purpose encoders retain visual details across the en-
+tire image, including background regions such as sky, vege-
+tation, and buildings, which can lead the policy head to rely
+on background shortcuts [14].
+2.3. Token and Feature Compression
+Compressing visual tokens is a widely used strategy to re-
+duce redundancy and computation in vision systems, pio-
+neered in vision transformers by dropping uninformative
+patches as in DynamicViT [29] or merging similar tokens
+as in EViT [26] and ToMe [3]. Such token reduction tech-
+niques have been widely applied across domains, including
+pooling or pruning visual tokens in vision-language mod-
+els [6, 31, 41], condensing multi-view tokens in novel view
+synthesis [1, 36], and merging redundant multi-view tokens
+in feed-forward 3D reconstruction [7, 32, 37]. Similarly,
+end-to-end driving methods compress visual features by re-
+placing dense BEV grids with sparse instance queries [33]
+or summarizing camera patches into a small set of regis-
+ter tokens [19, 20]. Whereas these methods reduce token
+count or dimensionality to save compute, we preserve the
+token interface and instead compress the information con-
+tent of the representation in place. Inspired by sparse au-
+toencoders [22] that decompose the features of a frozen
+model with top-k sparsity for interpretability, our gated
+autoencoder is trained jointly with the base model.
+In-
+stead of enforcing per-token code sparsity, it uses semantic-
+segmentation guidance to learn a global gate that subtracts
+driving-irrelevant latents in place. Object-detection guid-
+ance complements this by compressing cross-scene varia-
+tion in the register tokens, pulling together scenes that share
+similar driving conditions.
+3. Method
+Our method compresses the visual representations of end-
+to-end driving models using perception modules as training-
+time teachers. The approach is architecture-agnostic and
+applies to any base driving model, including ViT mod-
+els (DrivoR [19], Drive-JEPA [35]) and ResNet-34 models
+(LTF [9], MeanFuser [34], DiffusionDrive [27], PRIX [39]).
+Each base model consists of an image encoder and a pol-
+icy head (Figure 1, top). Preserving token count and di-
+mensionality while keeping the policy head unchanged, we
+compress the information content of the encoder’s tokens
+via semantic-segmentation guidance on patch tokens (Fig-
+ure 1a, Section 3.1) and object-detection guidance on regis-
+ter tokens (Figure 1b, Section 3.2), trained jointly with the
+driving objective (Section 3.3).
+3.1. Semantic-Segmentation Guidance
+Visual details such as the color and texture of the sky or
+buildings do not matter for driving. Semantic-segmentation
+guidance compresses each patch token in place onto a
+driving-relevant subspace by removing these irrelevant de-
+tails while keeping driving-relevant features (Figure 1a).
+Specifically, a gated autoencoder expands each patch token
+into a wider latent space with a learnable gate to separate
+relevant and irrelevant features across channels. A segmen-
+tation teacher optimizes this gate using patch-level seman-
+tic labels via a removal loss and a preservation loss.
+Gated autoencoder. We insert the gated autoencoder be-
+fore the final block on ViTs (so the final block passes com-
+pressed patch tokens into the register tokens) or after the
+final stage on ResNets (Figure 1, top). Inspired by sparse
+autoencoders [22], a linear autoencoder maps each patch
+token xi ∈Rd into m > d latent codes zi ∈Rm and de-
+2
+
+
+Figure 1. Overview of our perception-guided representation compression method. Top (inference path, shown on a ViT encoder): A
+gated autoencoder inserted into the image encoder compresses each patch token xi into x′
+i in place by subtracting latent channels closed
+by the gate g, before the policy head reads the output tokens. (a) Semantic-segmentation guidance (patch tokens): Offline segmentation
+separates driving-relevant classes (R) from background (U, in black) to close background channels (Lseg rm) while preserving relevant
+semantics (Lseg pre). (b) Object-detection guidance (register tokens): A frozen teacher encodes detected objects, routes, and future
+trajectories into zt, and a triplet loss (Ldet) pulls together register embeddings e of scenes with similar driving conditions (scenes 1–3 and
+4–5) while pushing distinct conditions apart. All teachers, heads, and losses are discarded at inference.
+codes them back to ˆxi via unit-norm columns of Wdec ∈
+Rd×m, trained with the reconstruction and ℓ1 sparsity loss
+Lgate dict = ∥ˆxi −xi∥2
+2 + 10−3∥zi∥1 (normalized over the
+batch). Each latent j has a learnable gate gj = σ(aj)/σ(a0)
+(forming g ∈[0, 1]m shared across patches and scenes),
+where aj ∈R is a gate logit initialized to a0 so all gates
+start open (gj = 1) and σ(·) is the sigmoid function. The
+module updates xi in place by subtracting the decoded con-
+tribution of closed latents (1 ∈Rm is the all-ones vector
+and ⊙is element-wise multiplication):
+x′
+i = xi −Wdec [(1 −g) ⊙zi] .
+(1)
+During training, we regularize the gate logits with a gate
+regularization loss Lgate reg =
+  1
+m
+Pm
+j=1 σ(aj) −ρt
+2 +
+1
+m
+Pm
+j=1 σ(aj)
+ 1 −σ(aj)
+
+, where the first term drives the
+fraction of open gates toward a target ratio ρt and the second
+term pushes each gate to 0 or 1.
+Segmentation teacher.
+An offline Mask2Former [8]
+teacher predicts pixel-level semantic labels and assigns
+each patch its majority class, grouped into driving-relevant
+classes R (road, vehicles, pedestrians, signs, and lights)
+and irrelevant background classes U (sky, vegetation, and
+buildings). Using these patch labels, the teacher supervises
+the module through two opposite losses on the gates (Fig-
+ure 1a): 1) a removal loss (Lseg rm), which pushes to close
+the gates of channels linked to background classes U us-
+ing forward-pass activation statistics; and 2) a preservation
+loss (Lseg pre), which pushes to open the gates for driving-
+relevant classes R by applying a semantic segmentation
+cross-entropy loss to x′
+i over only R.
+Concretely, Lseg rm weights each gate activation σ(aj)
+by a per-channel score sj:
+Lseg rm = 1
+m
+m
+X
+j=1
+sj σ(aj).
+(2)
+From the mean forward-pass activations ¯zU
+j and ¯zR
+j of latent
+j on patches in U and R, we define sj by centering their
+relative difference ˜sj at the median across all m latents:
+˜sj = ¯zU
+j −¯zR
+j
+¯zU
+j + ¯zR
+j
+,
+sj = ˜sj −median
+k
+˜sk.
+(3)
+3
+
+
+Figure 2. Object-detection guidance. Top: the BEV traffic map is
+unrolled from the Cartesian frame into a 32 × 32 polar frame only
+within the field of view of the camera frustum. Middle: its four
+traffic map channels, the teacher inputs. Bottom: the detection
+teacher encodes the polar BEV traffic map and the future trajectory
+into the latent zt and is frozen after pretraining.
+Latents firing more strongly on background receive sj > 0
+and are pushed closed. Meanwhile, Lseg pre applies a linear
+classification head h and cross-entropy loss CE(·, ·) to x′
+i
+over the relevant classes C ⊆R present in the batch (Ic
+denotes patches with label c):
+Lseg pre = 1
+|C|
+X
+c∈C
+1
+|Ic|
+X
+i∈Ic
+CE
+ h(x′
+i), c
+
+.
+(4)
+3.2. Object-Detection Guidance
+Scenes share similar driving conditions when the ego ve-
+hicle faces similar traffic layouts along its intended path.
+Object-detection guidance compresses cross-scene varia-
+tion in the register tokens rk by pulling such scenes into
+compact clusters in latent space while pushing distinct con-
+ditions apart (Figure 1b). Our approach has three steps (Fig-
+ure 2): 1) we represent driving conditions (detected 3D
+boxes, navigation route, and future trajectory) as a four-
+channel BEV traffic map; 2) a pretrained detection teacher
+autoencoder compresses each scene into a latent ˆzt; and 3)
+a contrastive triplet loss aligns the register tokens using co-
+sine similarity of ˆzt.
+BEV traffic map. The BEV traffic map (Figure 2, top and
+middle) has four channels: important objects (3D detection
+boxes within a 3.5 m-wide strip along the ego’s 4 s future
+trajectory), other objects (all remaining detected boxes), the
+navigation route, and the ego’s future trajectory; static road
+layout is omitted as it does not improve driving. We unroll
+this map from the Cartesian frame into a 32×32 polar frame
+within the camera frustum (±32◦, 2–48 m).
+Detection teacher. The detection teacher is a lightweight
+autoencoder pretrained on navtrain for 60 epochs and
+frozen (Figure 2, bottom). A 4-layer ConvNet encodes the
+4 × 32 × 32 polar traffic map into a 64 × 2 × 2 feature
+map, which is flattened and projected to a 512-D vector.
+Since future ego motion is critical yet occupies only a few
+pixels in the map, we also flatten the 8 future ego poses
+(x, y, ψ) ∈R8×3 into a 24-D vector, concatenate it with the
+512-D ConvNet vector, and pass the 536-D vector through
+an MLP to obtain the unit-norm latent ˆzt ∈R32 (decoded
+by a 4-layer transposed-ConvNet and an MLP). The cosine
+similarity St
+ab = ˆzt⊤
+a ˆzt
+b then measures driving-condition
+similarity.
+Contrastive triplet loss. During driving model training,
+we average the register tokens rk, project the average to 32
+dimensions with a linear layer, and ℓ2-normalize it to ob-
+tain the mean register token ea ∈R32 (with cosine distance
+Dab = 1−e⊤
+a eb). For each anchor scene a in a batch of size
+B, we sample pairs of scenes (p, q) from the current batch
+and a queue of past scenes, ordering each pair by teacher
+similarity so St
+ap ≥St
+aq (forming the set Pa). An adaptive-
+margin triplet loss [13] then pulls the more similar scene p
+closer to a than q by a margin proportional to their teacher
+similarity gap (St
+ap −St
+aq):
+Ldet = 1
+B
+B
+X
+a=1
+1
+|Pa|
+X
+(p,q)∈Pa
+h
+Dap−Daq+µ
+ St
+ap−St
+aq
+γi
++,
+(5)
+where [·]+ = max(·, 0) and µ, γ control the margin scale
+and exponent. This alignment acts on the native register
+tokens in DrivoR and on 16 learnable register tokens ap-
+pended to Drive-JEPA (fed to its policy head via a zero-
+initialized cross-attention layer).
+3.3. Training Objective
+Our training consists of two stages. First, we pretrain the
+detection teacher autoencoder (Figure 2, bottom) using a bi-
+nary cross-entropy loss to reconstruct the 4 × 32 × 32 polar
+BEV traffic map and an ℓ1 loss to reconstruct the 8×3 future
+ego poses, and then freeze it. Second, with both the segmen-
+tation teacher and detection teacher frozen, we jointly train
+the image encoder, gated autoencoder, and policy head with
+the total objective:
+L = Ldrive+Lseg rm+Lseg pre+Lgate reg+Lgate dict+Ldet,
+(6)
+4
+
+
+where
+Ldrive
+is
+the
+base
+model’s
+native
+trajectory
+loss (e.g., ℓ1 distance between predicted and ground-
+truth future waypoints), and the five auxiliary losses
+(Lseg rm, Lseg pre, Lgate reg, Lgate dict, Ldet) are weighted
+by scalar coefficients 10, 1, 20, 1, and 1, respectively (full
+formulation and teacher training details in supplementary
+Section 6). At inference, both teachers and auxiliary heads
+are discarded, leaving only the gated autoencoder with min-
+imal overhead (supplementary Table 5).
+4. Experiments
+We evaluate our approach on NAVSIM-v1 and NAVSIM-
+v2 across six end-to-end driving base models with ViT and
+ResNet backbones. We first introduce the benchmarks and
+experimental setup (Sections 4.1 and 4.2), then present the
+main results (Section 4.3), and finally conduct ablation stud-
+ies and representation analysis (Sections 4.4 and 4.5).
+4.1. Benchmarks and Metrics
+NAVSIM-v1. To verify whether nominal driving perfor-
+mance is preserved, we report the Predictive Driver Model
+Score (PDMS) on the navtest split of NAVSIM-v1 [11].
+NAVSIM-v2. While NAVSIM-v1 [11] is a standard bench-
+mark for end-to-end driving, it evaluates policies only from
+nominal expert states in a single stage; as a result, its
+navtest split is largely saturated (with top methods ex-
+ceeding 90 PDMS) and does not test recovery when a policy
+drifts off the expert trajectory or relies on background short-
+cuts. We therefore use NAVSIM-v2 [4] on the challenging
+navhard-two-stage split as our primary benchmark.
+NAVSIM-v2 evaluates policies in a two-stage closed-loop
+pseudo-simulation that renders novel camera views from
+perturbed ego poses via 3D Gaussian Splatting, directly
+testing out-of-distribution generalization and recovery un-
+der the Extended Predictive Driver Model Score (EPDMS).
+Reporting protocol. Unless otherwise stated, NAVSIM-v2
+results are reported at the final epoch as mean and standard
+deviation across five random seeds. Baselines and their cor-
+responding variants follow identical training recipes, with-
+out test-set checkpoint selection.
+4.2. Experimental Setup
+Base models. DrivoR [19] is a recent end-to-end driving
+model with state-of-the-art performance and serves as our
+primary base model.
+It uses a DINOv2 ViT-S/14 back-
+bone with rank-32 LoRA and 16 register tokens, trained
+on navtrain for 10 epochs with AdamW, learning rate
+2 × 10−4 (10% linear warm-up and cosine decay), and
+batch size B = 64.
+To assess generality, we integrate
+our method into a second ViT model, Drive-JEPA [35] (20
+epochs, batch size 64, 16 added register tokens), and four
+ResNet-34 base models (Latent TransFuser (LTF) [9], Dif-
+fusionDrive [27], PRIX [39], and MeanFuser [34]) trained
+for 100 epochs on the 8 × 32 spatial tokens of the final
+ResNet stage, each following its official training recipe.
+Guidance and training. For semantic-segmentation guid-
+ance (Section 3.1), the gated autoencoder is placed at ViT
+block 10 on DrivoR and block 22 on Drive-JEPA (or after
+the final ResNet stage) with m = 4d latents (m = 1536
+for DrivoR with d = 384; m = 2048 for ResNet-34 with
+d = 512), initial gate logit a0 = 2, and gate learning rate
+6×10−3. We anneal ρt from 1 to ρ = 0.6 between 10% and
+40% of training and use binary STE gates in the final 25%
+(with EMA decay 0.99 for activation statistics). For object-
+detection guidance (Section 3.2), the linear projection head
+uses learning rate 5 × 10−3 with margin µ = 0.4, exponent
+γ = 1, 64 sampled pairs per anchor, and a FIFO queue of
+512 past scenes (full implementation details in supplemen-
+tary Section 7.2).
+4.3. Main Results
+Figure 3 shows how our two guidance components change
+navhard EPDMS and its stage-wise multiplier and weighted
+metrics across six base models (two ViT and four ResNet-
+34), each relative to its own baseline trained with the same
+recipe (absolute scores in supplementary Table 6). The two
+components act on different token streams, and each helps
+when applied to the tokens it is designed for.
+Semantic-segmentation guidance (Seg.) acts on the
+patch tokens through the gated autoencoder and improves
+EPDMS on all six base models, by +0.31 to +1.01 points.
+On DrivoR, it raises navhard EPDMS from 46.3 to 46.7.
+Its gains come mainly from the Stage 2 multiplier metrics,
+which improve on five of the six base models, while the
+weighted metrics change by less than one point. Figure 4
+shows perturbed-start scenes on DrivoR, LTF, and Diffu-
+sionDrive where the baseline collides in at least four of five
+seeds and our model drives safely in at least four.
+Object-detection guidance (Det.) acts on scene-level to-
+kens. On DrivoR, guidance on scene register tokens raises
+EPDMS by +1.41, from 46.3 to 47.7.
+Drive-JEPA has
+no such tokens, so we append 16 learnable register tokens
+to its encoder, raising EPDMS by +1.31, from 32.2 to
+33.5. Combining both components (Seg. + Det.) also im-
+proves both ViT base models, whose dedicated register to-
+kens let the two guidance branches operate on separate to-
+ken streams (+1.07 on DrivoR and +0.49 on Drive-JEPA),
+but stays below Det. alone. By contrast, the four ResNet-
+34 base models have no register tokens, so object-detection
+guidance acts on their mean-pooled spatial features, which
+the policy head also reads. On its own, its gradient changes
+the image encoder and lowers EPDMS on all four (−0.14 to
+−0.94). In Seg. + Det., we therefore stop this gradient at the
+encoder features so that the detection teacher only refines
+the gate learned with semantic-segmentation guidance (sup-
+plementary Section 6). This keeps Seg. + Det. above the
+5
+
+
+−3
+0
++3
+DrivoR
+Drive-JEPA
+LTF
+MeanFuser
+DiffusionDrive
+PRIX
+DrivoR
+Drive-JEPA
+LTF
+MeanFuser
+DiffusionDrive
+PRIX
+DrivoR
+Drive-JEPA
+LTF
+MeanFuser
+DiffusionDrive
+PRIX
+Multipliers · Stage 1
++0.44
++2.38
+0.00
+-0.58
+-1.66
++0.10
+-0.09
++0.87
++0.55
++0.28
++0.01
+-0.12
++0.62
++1.30
++0.93
++0.92
+-0.11
++0.23
+−3
+0
++3
+Multipliers · Stage 2
++2.71
++0.90
+-1.45
+-1.29
+-0.34
+-0.76
++0.69
++0.76
++0.95
++0.61
++0.18
+-0.07
++1.78
++0.92
++0.42
+-0.08
+-0.34
+-0.47
+−1
+0
++1
+Weighted · Stage 1
+-0.36
++0.51
+-0.17
+-0.48
+-0.14
+-0.21
+-0.23
++0.03
+-0.12
++0.11
+-0.04
+-0.13
+-0.22
+-0.23
++0.20
++0.15
++0.04
+-0.27
+−1
+0
++1
+Weighted · Stage 2
+-0.18
++0.85
+-0.33
+-0.28
++0.31
+-0.37
++0.19
++0.65
+-0.08
++0.28
++0.54
+-0.29
+-0.20
++0.18
++0.04
++0.21
++0.33
+-0.20
+−2
+0
++2
+EPDMS
++1.41
++1.31
+-0.94
+-0.68
+-0.93
+-0.14
++0.43
++0.31
++0.45
++0.51
++1.01
++0.39
++1.07
++0.49
++0.48
++0.32
++0.02
++0.06
+Det.
+Seg.
+Seg. + Det.
+ViT base models
+ResNet base models
+Figure 3. Effect of each guidance component. Each bar shows the difference from the base model’s performance, averaged over five
+seeds (three for all Drive-JEPA variants and for DrivoR with Det. due to computational expenses). Multiplier metrics (Multipliers) are
+the product of NC, DAC, DDC, and TLC; weighted metrics (Weighted) are the weighted average of EP (5), TTC (5), LK (2), HC (2),
+and EC (2). Together they form the official NAVSIM EPDMS [4]; higher is better for all metrics. Seg.: semantic-segmentation guidance
+(Section 3.1); Det.: object-detection guidance (Section 3.2).
+baselines but adds no gain over Seg. alone. On NAVSIM-
+v1 navtest, every variant stays within 0.3 PDMS of its
+baseline on all base models (supplementary Table 7). Thus,
+both guidance components largely preserve nominal driving
+performance.
+Table 1 compares our single-camera runs with published
+multi-camera results, though sensor differences preclude di-
+rect comparison. NAVSIM-v1 is largely saturated and does
+not test how prediction errors affect subsequent planning,
+motivating our focus on NAVSIM-v2. Nevertheless, our
+single-camera approach performs well: while DrivoR re-
+ports 93.1 PDMS, our reproduction achieves 91.2 ± 0.2,
+which our guidance improves to 91.5±0.2. The gain comes
+mainly from ego progress (84.8 to 85.3), with safety and
+comfort essentially unchanged, preserving nominal perfor-
+mance alongside the NAVSIM-v2 robustness gains.
+4.4. Ablation Studies
+Comparison with heuristic token-masking baselines. A
+simple way to remove background information is to mask
+patch tokens using semantic segmentation. In Table 2, we
+compare our semantic-segmentation guidance on DrivoR
+against four token-masking baselines applied at either the
+Table 1. NAVSIM-v1 results on navtest. PDMS multiplies the
+two multiplier metrics (NC, DAC) by the weighted average of the
+weighted metrics TTC (5), Comf. (2), and EP (5); C: camera, L:
+LiDAR. Rows above the last block are as reported in [19] (four
+cameras). Our rows: last epoch, mean ± std over five seeds.
+Multipliers (×)
+Weighted
+Method
+Inp. NC↑
+DAC↑
+TTC↑Comf.↑EP↑PDMS↑
+PDM-Closed [10]
+–
+94.6
+99.8
+89.9
+86.9
+99.9
+89.1
+Human [11]
+–
+100
+100
+100
+99.9
+87.5
+94.8
+TransFuser [9]
+C+L 97.7
+92.8
+92.8
+100
+79.2
+84.0
+DiffusionDrive [27]
+C+L 98.2
+96.2
+94.7
+100
+82.2
+88.1
+Ego-status MLP [11] C
+93.0
+77.3
+83.6
+100
+62.8
+65.6
+UniAD [17]
+C
+97.8
+91.9
+92.9
+100
+78.8
+83.4
+LTF [9]
+C
+97.4
+92.8
+92.4
+100
+79.0
+83.8
+PARA-Drive [38]
+C
+97.9
+92.4
+93.0
+99.8
+79.3
+84.0
+PRIX [39]
+C
+98.1
+96.3
+94.1
+100
+82.3
+87.8
+Hydra-MDP++ [21] C
+98.6
+98.6
+95.1
+100
+85.7
+91.0
+iPad [15]
+C
+98.6
+98.3
+94.9
+100
+88.0
+91.7
+DriveSuprim [43]
+C
+98.6
+98.6
+95.5
+100
+91.3
+93.5
+DrivoR [19]
+C
+98.9
+98.3
+96.2
+100
+89.1
+93.1
+DrivoR (1 cam, ours) C
+99.1
+98.2
+96.9
+100
+84.8 91.2 ±0.2
+Ours (1 cam)
+C
+99.1
+98.3
+96.9
+100
+85.3 91.5 ±0.2
+6
+
+
+DrivoR
+Baseline: EPDMS 0 (collision)
++ Ours: EPDMS 100
+Baseline: EPDMS 0 (collision)
++ Ours: EPDMS 86
+LTF
+Baseline: EPDMS 0 (collision)
++ Ours: EPDMS 96
+Baseline: EPDMS 0 (collision)
++ Ours: EPDMS 100
+DiffusionDrive
+Baseline: EPDMS 0 (collision)
++ Ours: EPDMS 100
+Baseline: EPDMS 0 (collision)
++ Ours: EPDMS 100
+Figure 4. Navhard scene visualization. Each example shows the front-camera rendering and BEV rollout. Red and green trajectories
+denote the baseline and our method (Seg. + Det. for DrivoR; Seg. for LTF and DiffusionDrive). The black rectangle marks the ego’s
+current pose; colored rectangles along each trajectory show its predicted footprint at 1 s intervals. Other agents are shown by their current
+positions (blue), trajectories (gray), and 4 s positions (dashed), with the agent struck by the baseline highlighted in dark gray at contact. In
+each scene, the baseline collides in at least four of five seeds while our method avoids collision in at least four; one seed is shown with its
+per-scene EPDMS below.
+Query
+DrivoR (baseline)
+DrivoR + Ours (Seg. + Det.)
+query
+0.44 / 19.6 m
+0.38 / 15.7 m
+0.31 / 20.6 m
+0.97 / 1.5 m
+0.90 / 2.0 m
+0.92 / 2.6 m
+query
+0.39 / 16.1 m
+0.34 / 14.7 m
+0.54 / 11.0 m
+0.92 / 3.1 m
+0.98 / 1.8 m
+0.89 / 6.7 m
+Figure 5. Scene retrieval on navtest scenes. For each query, we show the three nearest neighbors retrieved using DrivoR’s register
+tokens before (DrivoR, gray) and after applying our method with both semantic-segmentation and object-detection guidance (DrivoR +
+Ours, green). Each scene is visualized by its front-camera image and BEV traffic map (detected objects, navigation route, and the scene’s
+future trajectory in solid black, with the query’s future trajectory in dashed red). Numbers report teacher cosine similarity ↑/ mean 4 s
+waypoint distance ↓. Our method retrieves neighbors with closer driving conditions and future trajectories.
+7
+
+
+Table 2. Comparison with heuristic token-masking baselines on
+navhard-two-stage using DrivoR as the base model. Rule
+scales patch tokens by 1 −fi using the background pixel fraction
+fi; Random zeroes out round(P
+i fi) random tokens.
+Method
+Masking
+Where
+EPDMS↑
+Heuristic token-masking
+Random
+Input
+39.7
+Random
+Block 10
+45.3
+Rule
+Input
+42.9
+Rule
+Block 10
+45.1
+DrivoR
+–
+–
+46.3 (1.0)
+DrivoR + Ours (Seg.)
+–
+–
+46.7 (1.4)
+−0.2
+−0.1
+0.0
+0.1
+0.2
+removal score sj
+0
+25
+50
+75
+# latents
+←road, vehicles, signs
+sky, veg., buildings →
+kept (929)
+removed (607)
+Figure 6. Latent channel selection by the gates. Distribution of the
+removal score sj (Equation (3)) for latent channels removed and
+retained in DrivoR with semantic-segmentation guidance.
+ViT input or block 10. Rule scales each patch token xi by
+(1 −fi), where fi ∈[0, 1] is the fraction of background
+pixels (sky, vegetation, and buildings) from Mask2Former
+in patch i (e.g., if 90% of a patch belongs to sky pixels,
+its token is multiplied by 0.1).
+Random instead zeroes
+out an equivalent total number of randomly selected tokens
+k = round(P
+i fi). Masking at the input substantially de-
+grades performance (39.7 random and 42.9 rule vs. 46.3
+for DrivoR), suggesting early self-attention blocks benefit
+from full-image context. Masking at block 10 also under-
+performs DrivoR (45.1 rule and 45.3 random), since self-
+attention has already mixed background and foreground
+features across all patch tokens. In contrast, our semantic-
+segmentation guidance suppresses background channels in
+the expanded latent space of each token, improving over
+DrivoR (46.7 vs. 46.3), consistent with the gains across all
+six base models in Figure 3.
+4.5. Representation Analysis
+Driving-condition retrieval on unseen scenes. We evalu-
+ate whether scenes with similar register-token features also
+share similar driving conditions on 3000 unseen navtest
+scenes from 135 drives. For DrivoR, we average the final-
+block register tokens; for Seg. + Det., we additionally apply
+the learned 32-dimensional projection used by Ldet. We
+compare scene similarities in these feature spaces against
+those in the detection teacher’s embedding space.
+For
+Table 3. Driving-condition retrieval on 3000 unseen navtest
+scenes.
+Features: mean-pooled final-block register tokens for
+DrivoR; the learned 32-D projection of these tokens for DrivoR
++ Ours (Seg. + Det.).
+Rank corr.: Spearman correlation be-
+tween feature-based and teacher-based scene-pair similarities. 5-
+NN sim.: mean teacher similarity between each query and its five
+feature-retrieved neighbors. Traj.: mean 4 s waypoint distance be-
+tween their future ego trajectories and the query’s. Retrieval ex-
+cludes scenes from the query’s driving run.
+Method
+Rank corr.↑
+5-NN sim.↑
+Traj.↓
+Random
+–
+0.534
+8.31 m
+DrivoR
+0.351
+0.787
+4.05 m
+DrivoR + Ours
+0.649
+0.812
+3.44 m
+retrieval, we select the five nearest neighbors, excluding
+scenes from the query’s driving run.
+Table 3 shows that Seg. + Det. increases pairwise simi-
+larity rank correlation with the teacher from 0.351 to 0.649.
+Its retrieved neighbors have higher mean teacher similar-
+ity (0.787 to 0.812) and closer future trajectories (4.05 m to
+3.44 m). These results indicate that the learned projected
+embedding groups scenes by teacher-defined driving con-
+ditions.
+Figure 5 illustrates examples where DrivoR re-
+trieves visually similar scenes with different driving condi-
+tions, while Seg. + Det. retrieves scenes with more closely
+matching conditions and trajectories.
+Latent channel selection by the gates.
+Figure 6 com-
+pares the removal scores sj (Equation (3)) of latent chan-
+nels retained and removed by the learned gate.
+Posi-
+tive scores indicate stronger association with background
+classes, whereas negative scores reflect stronger associa-
+tion with driving-relevant classes. Removed latent chan-
+nels tend to have positive scores:
+54% have sj
+> 0,
+compared with 15% of retained channels.
+Furthermore,
+the gate removes 89% of the top 10% most background-
+associated channels. These findings suggest that semantic-
+segmentation guidance encourages the gate to selectively
+suppress background-associated latent channels.
+5. Conclusion
+This paper presents a method that bridges modular and
+end-to-end autonomous driving by using perception mod-
+ules as training-time teachers to compress the visual rep-
+resentations of end-to-end driving models.
+Specifically,
+semantic-segmentation guidance uses a gated autoencoder
+to remove driving-irrelevant background components inside
+image patch tokens, while object-detection guidance con-
+trastively pulls together scene-level register tokens across
+driving scenes that share similar traffic layouts, routes, and
+future trajectories. Evaluated across six end-to-end driv-
+ing models spanning ViT and ResNet backbones on the
+NAVSIM benchmarks, our approach consistently improves
+8
+
+
+out-of-distribution driving performance without requiring
+any perception modules at inference. We hope these find-
+ings inspire further research at the intersection of structured
+perception and end-to-end learning toward more robust and
+generalizable embodied AI.
+LLM Usage Statement
+We used the LLM-based coding assistants Codex (OpenAI)
+and Claude Code (Anthropic) in this work. In the research,
+they assisted with coding, including the implementation,
+training, and evaluation code.
+In the writing, they as-
+sisted with grammar, LATEX formatting, drafting text, and
+creating figure illustrations. The authors checked all LLM-
+generated output, including code, results, text, and figures,
+and take full responsibility for the content of this paper.
+References
+[1] Mohammad Asim,
+Christopher Wewer,
+and Jan Eric
+Lenssen. SceneTok: A compressed, diffusable token space
+for 3D scenes. In Proceedings of the IEEE/CVF Conference
+on Computer Vision and Pattern Recognition, pages 5870–
+5880, 2026. 2
+[2] Mahmoud Assran, Quentin Duval, Ishan Misra, Piotr Bo-
+janowski, Pascal Vincent, Michael Rabbat, Yann LeCun, and
+Nicolas Ballas. Self-supervised learning from images with a
+joint-embedding predictive architecture. In Proceedings of
+the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition, pages 15619–15629, 2023. 1, 2
+[3] Daniel Bolya, Cheng-Yang Fu, Xiaoliang Dai, Peizhao
+Zhang, Christoph Feichtenhofer, and Judy Hoffman. Token
+merging: Your ViT but faster. In International Conference
+on Learning Representations, 2023. 2
+[4] Wei Cao, Marcel Hallgarten, Tianyu Li, Daniel Dauner,
+Xunjiang Gu, Caojun Wang, Yakov Miron, Marco Aiello,
+Hongyang Li, Igor Gilitschenski, Boris Ivanovic, Marco
+Pavone, Andreas Geiger, and Kashyap Chitta.
+Pseudo-
+simulation for autonomous driving. In Proceedings of the
+Conference on Robot Learning, pages 4709–4722. PMLR,
+2025. 5, 6, 13, 14
+[5] Mathilde Caron, Hugo Touvron, Ishan Misra, Herv´e J´egou,
+Julien Mairal, Piotr Bojanowski, and Armand Joulin. Emerg-
+ing properties in self-supervised vision transformers.
+In
+Proceedings of the IEEE/CVF International Conference on
+Computer Vision, pages 9650–9660, 2021. 1, 2
+[6] Liang Chen, Haozhe Zhao, Tianyu Liu, Shuai Bai, Junyang
+Lin, Chang Zhou, and Baobao Chang. An image is worth 1/2
+tokens after layer 2: Plug-and-play inference acceleration for
+large vision-language models. In European Conference on
+Computer Vision, pages 19–35. Springer, 2024. 2
+[7] Yutian Chen, Yuheng Qiu, Ruogu Li, Jay Patrikar, and Se-
+bastian Scherer.
+Co-Me: Confidence guided token merg-
+ing for visual geometric transformers.
+In Proceedings of
+the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition, pages 14590–14599, 2026. 2
+[8] Bowen Cheng, Ishan Misra, Alexander G. Schwing, Alexan-
+der Kirillov, and Rohit Girdhar.
+Masked-attention mask
+transformer for universal image segmentation. In Proceed-
+ings of the IEEE/CVF Conference on Computer Vision and
+Pattern Recognition, pages 1290–1299, 2022. 3, 15
+[9] Kashyap Chitta, Aditya Prakash, Bernhard Jaeger, Zehao Yu,
+Katrin Renz, and Andreas Geiger.
+TransFuser: Imitation
+with transformer-based sensor fusion for autonomous driv-
+ing. IEEE Transactions on Pattern Analysis and Machine
+Intelligence, 45(11):12878–12895, 2023. 1, 2, 5, 6, 15, 17,
+18
+[10] Daniel Dauner, Marcel Hallgarten, Andreas Geiger, and
+Kashyap Chitta. Parting with misconceptions about learning-
+based vehicle motion planning.
+In Conference on Robot
+Learning, 2023. 6
+[11] Daniel Dauner, Marcel Hallgarten, Tianyu Li, Xinshuo
+Weng, Zhiyu Huang, Zetong Yang, Hongyang Li, Igor
+Gilitschenski, Boris Ivanovic, Marco Pavone, Andreas
+Geiger, and Kashyap Chitta.
+NAVSIM: Data-driven non-
+reactive autonomous vehicle simulation and benchmarking.
+In Advances in Neural Information Processing Systems,
+2024. 5, 6, 13, 14
+[12] Lan Feng, Yang Gao, Eloi Zablocki, Quanyi Li, Wuyang
+Li, Sichao Liu, Matthieu Cord, and Alexandre Alahi. RAP:
+3D rasterization augmented end-to-end planning. In Interna-
+tional Conference on Learning Representations, 2026. 2
+[13] Yushu Feng, Huan Wang, Haoji Roland Hu, Lu Yu, Wei
+Wang, and Shiyan Wang. Triplet distillation for deep face
+recognition. In 2020 IEEE International Conference on Im-
+age Processing (ICIP), pages 808–812, 2020. 4
+[14] Robert Geirhos, J¨orn-Henrik Jacobsen, Claudio Michaelis,
+Richard Zemel, Wieland Brendel, Matthias Bethge, and Fe-
+lix A. Wichmann. Shortcut learning in deep neural networks.
+Nature Machine Intelligence, 2(11):665–673, 2020. 1, 2
+[15] Ke Guo, Haochen Liu, Xiaojun Wu, Jia Pan, and Chen Lv.
+iPad: Iterative proposal-centric end-to-end autonomous driv-
+ing. IEEE Robotics and Automation Letters, 11(10):11142–
+11149, 2026. 2, 6
+[16] Kaiming He, Xinlei Chen, Saining Xie, Yanghao Li, Piotr
+Doll´ar, and Ross Girshick. Masked autoencoders are scalable
+vision learners. In Proceedings of the IEEE/CVF Conference
+on Computer Vision and Pattern Recognition, pages 16000–
+16009, 2022. 2
+[17] Yihan Hu, Jiazhi Yang, Li Chen, Keyu Li, Chonghao Sima,
+Xizhou Zhu, Siqi Chai, Senyao Du, Tianwei Lin, Wenhai
+Wang, Lewei Lu, Xiaosong Jia, Qiang Liu, Jifeng Dai, Yu
+Qiao, and Hongyang Li. Planning-oriented autonomous driv-
+ing. In Proceedings of the IEEE/CVF Conference on Com-
+puter Vision and Pattern Recognition, pages 17853–17862,
+2023. 1, 2, 6
+[18] Jyh-Jing Hwang, Runsheng Xu, Hubert Lin, Wei-Chih Hung,
+Jingwei Ji, Kristy Choi, Di Huang, Tong He, Paul Covington,
+Benjamin Sapp, Yin Zhou, James Guo, Dragomir Anguelov,
+and Mingxing Tan. EMMA: End-to-end multimodal model
+for autonomous driving. Transactions on Machine Learning
+Research, 2025. 2
+[19] Ellington Kirby, Alexandre Boulch, Yihong Xu, Yuan Yin,
+Gilles Puy, ´Eloi Zablocki, Andrei Bursuc, Spyros Gidaris,
+9
+
+
+Renaud Marlet, Florent Bartoccioni, Anh-Quan Cao, Nermin
+Samet, Tuan-Hung Vu, and Matthieu Cord. Driving on reg-
+isters. In Proceedings of the IEEE/CVF Conference on Com-
+puter Vision and Pattern Recognition, pages 32058–32069,
+2026. 1, 2, 5, 6, 14, 15, 17, 18
+[20] Jiahui Li, Jiawei Sun, Zixiang Ren, Ming Liu, Jiamin Shi,
+Ruiteng Zhao, Zhiyang Liu, Liying Liu, Zuoguan Wang,
+and Kaidi Yang.
+NTR: Neural token reconstruction for
+scene token bottleneck in end-to-end driving. arXiv preprint
+arXiv:2605.31116, 2026. 2
+[21] Kailin Li, Zhenxin Li, Shiyi Lan, Yuan Xie, Zhizhong
+Zhang, Jiayi Liu, Zuxuan Wu, Zhiding Yu, and Jose M.
+Alvarez.
+Hydra-MDP++:
+Advancing end-to-end driv-
+ing via expert-guided hydra-distillation.
+arXiv preprint
+arXiv:2503.12820, 2025. 2, 6
+[22] Tang Li, Yanlin Chen, Mengmeng Ma, and Xi Peng.
+In-
+side the visual mind: Neuroscience-motivated concept cir-
+cuits for interpreting and steering vision transformers. In In-
+ternational Conference on Machine Learning (ICML), 2026.
+2
+[23] Yingyan Li, Shuyao Shang, Weisong Liu, Bing Zhan,
+Haochen Wang, Yuqi Wang, Yuntao Chen, Xiaoman Wang,
+Yasong An, Chufeng Tang, Lu Hou, Lue Fan, and Zhaoxiang
+Zhang. DriveVLA-W0: World models amplify data scaling
+law in autonomous driving. In International Conference on
+Learning Representations, pages 7890–7911, 2026. 2
+[24] Zhenxin Li, Kailin Li, Shihao Wang, Shiyi Lan, Zhiding
+Yu, Yishen Ji, Zhiqi Li, Ziyue Zhu, Jan Kautz, Zuxuan Wu,
+Yu-Gang Jiang, and Jose M. Alvarez. Hydra-MDP: End-to-
+end multimodal planning with multi-target hydra-distillation.
+arXiv preprint arXiv:2406.06978, 2024. 2
+[25] Zhenxin Li, Wenhao Yao, Zi Wang, Xinglong Sun, Joshua
+Chen, Nadine Chang, Maying Shen, Zuxuan Wu, Shiyi
+Lan, and Jose M. Alvarez.
+Generalized trajectory scor-
+ing for end-to-end multimodal planning.
+arXiv preprint
+arXiv:2506.06664, 2025. 2
+[26] Youwei Liang, Chongjian Ge, Zhan Tong, Yibing Song,
+Jue Wang, and Pengtao Xie. Not all patches are what you
+need: Expediting vision transformers via token reorganiza-
+tions. In International Conference on Learning Representa-
+tions, 2022. 2
+[27] Bencheng Liao, Shaoyu Chen, Haoran Yin, Bo Jiang, Cheng
+Wang, Sixu Yan, Xinbang Zhang, Xiangyu Li, Ying Zhang,
+Qian Zhang, and Xinggang Wang. DiffusionDrive: Trun-
+cated diffusion model for end-to-end autonomous driving. In
+Proceedings of the IEEE/CVF Conference on Computer Vi-
+sion and Pattern Recognition, pages 12037–12047, 2025. 1,
+2, 5, 6, 15, 17, 18
+[28] Maxime Oquab, Timoth´ee Darcet, Th´eo Moutakanni, Huy V.
+Vo, Marc Szafraniec, Vasil Khalidov, Pierre Fernandez,
+Daniel Haziza, Francisco Massa, Alaaeldin El-Nouby, Mah-
+moud Assran, Nicolas Ballas, Wojciech Galuba, Russell
+Howes, Po-Yao Huang, Shang-Wen Li, Ishan Misra, Michael
+Rabbat, Vasu Sharma, Gabriel Synnaeve, Hu Xu, Herv´e
+J´egou, Julien Mairal, Patrick Labatut, Armand Joulin, and
+Piotr Bojanowski. DINOv2: Learning robust visual features
+without supervision. Transactions on Machine Learning Re-
+search, 2024. 1, 2
+[29] Yongming Rao, Wenliang Zhao, Benlin Liu, Jiwen Lu, Jie
+Zhou, and Cho-Jui Hsieh.
+DynamicViT: Efficient vision
+transformers with dynamic token sparsification. In Advances
+in Neural Information Processing Systems, 2021. 2
+[30] Katrin Renz, Long Chen, Elahe Arani, and Oleg Sinavski.
+SimLingo:
+Vision-only closed-loop autonomous driving
+with language-action alignment.
+In Proceedings of the
+IEEE/CVF Conference on Computer Vision and Pattern
+Recognition, pages 11993–12003, 2025. 2
+[31] Yuzhang Shang, Mu Cai, Bingxin Xu, Yong Jae Lee, and
+Yan Yan. LLaVA-PruMerge: Adaptive token reduction for
+efficient large multimodal models.
+In Proceedings of the
+IEEE/CVF International Conference on Computer Vision,
+pages 22857–22867, 2025. 2
+[32] Zhijian Shu, Cheng Lin, Tao Xie, Wei Yin, Ben Li, Zhiyuan
+Pu, Weize Li, Yao Yao, Xun Cao, Xiaoyang Guo, and
+Xiao-Xiao Long. LiteVGGT: Boosting vanilla VGGT via
+geometry-aware cached token merging. In Proceedings of
+the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition, pages 36422–36432, 2026. 2
+[33] Wenchao Sun, Xuewu Lin, Yining Shi, Chuang Zhang,
+Haoran Wu, and Sifa Zheng.
+SparseDrive:
+End-to-end
+autonomous driving via sparse scene representation.
+In
+IEEE International Conference on Robotics and Automation,
+pages 8795–8801, 2025. 2
+[34] Junli Wang, Yinan Zheng, Xueyi Liu, Zebin Xing, Pengfei
+Li, Kun Ma, Hangjun Ye, Guang Chen, Guang Li, Long
+Chen, Zhongpu Xia, and Qichao Zhang. MeanFuser: Fast
+one-step multi-modal trajectory generation and adaptive re-
+construction via MeanFlow for end-to-end autonomous driv-
+ing. In Proceedings of the IEEE/CVF Conference on Com-
+puter Vision and Pattern Recognition, pages 17884–17893,
+2026. 1, 2, 5, 15, 17, 18
+[35] Linhan Wang, Zichong Yang, Chen Bai, Guoxiang Zhang,
+Xiaotong Liu, Xiaoyin Zheng, Xiao-Xiao Long, Chang-Tien
+Lu, and Cheng Lu. Drive-JEPA: Video JEPA meets multi-
+modal trajectory distillation for end-to-end driving. arXiv
+preprint arXiv:2601.22032, 2026. 1, 2, 5, 15, 17, 18
+[36] Weijie Wang, Donny Y Chen, Zeyu Zhang, Duochao Shi,
+Akide Liu, and Bohan Zhuang. ZPressor: Bottleneck-aware
+compression for scalable feed-forward 3DGS. In Advances
+in Neural Information Processing Systems, 2025. 2
+[37] Weitian Wang,
+Lukas Meiner,
+Rai Shubham,
+Cecilia
+De La Parra, and Akash Kumar. HTTM: Head-wise tem-
+poral token merging for faster VGGT.
+In Proceedings of
+the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition, pages 26379–26388, 2026. 2
+[38] Xinshuo Weng, Boris Ivanovic, Yan Wang, Yue Wang,
+and Marco Pavone.
+PARA-Drive: Parallelized architec-
+ture for real-time autonomous driving.
+In Proceedings of
+the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition, pages 15449–15458, 2024. 6
+[39] Maciej K. Wozniak, Lianhang Liu, Yixi Cai, and Patric Jens-
+felt. PRIX: Learning to plan from raw pixels for end-to-end
+autonomous driving. IEEE Robotics and Automation Letters,
+11(5):6400–6407, 2026. 1, 2, 5, 6, 15, 17, 18
+[40] Tianze Xia, Yongkang Li, Lijun Zhou, Jingfeng Yao, Kaixin
+Xiong, Haiyang Sun, Bing Wang, Kun Ma, Guang Chen,
+10
+
+
+Hangjun Ye, Wenyu Liu, and Xinggang Wang. DriveLaW:
+Unifying planning and video generation in a latent driving
+world. In Proceedings of the IEEE/CVF Conference on Com-
+puter Vision and Pattern Recognition, pages 39701–39712,
+2026. 2
+[41] Long Xing, Qidong Huang, Xiaoyi Dong, Jiajie Lu, Pan
+Zhang, Yuhang Zang, Yuhang Cao, Conghui He, Jiaqi Wang,
+Feng Wu, and Dahua Lin. Conical visual concentration for
+efficient large vision-language models.
+In Proceedings of
+the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition, pages 14593–14603, 2025. 2
+[42] Jiawei Yang, Ziyu Chen, Yurong You, Yan Wang, Yiming
+Li, Yuxiao Chen, Boyi Li, Boris Ivanovic, Marco Pavone,
+and Yue Wang.
+Towards efficient and effective multi-
+camera encoding for end-to-end driving.
+arXiv preprint
+arXiv:2512.10947, 2025. 2
+[43] Wenhao Yao, Zhenxin Li, Shiyi Lan, Zi Wang, Xinglong
+Sun, Jose M. Alvarez, and Zuxuan Wu. DriveSuprim: To-
+wards precise trajectory selection for end-to-end planning.
+In Proceedings of the AAAI Conference on Artificial Intelli-
+gence, pages 11910–11918, 2026. 6
+[44] Kaiwen Zhang, Zhenyu Tang, Xiaotao Hu, Xingang Pan,
+Xiaoyang Guo, Yuan Liu, Jingwei Huang, Li Yuan, Qian
+Zhang, Xiao-Xiao Long, Xun Cao, and Wei Yin. Epona: Au-
+toregressive diffusion world model for autonomous driving.
+In Proceedings of the IEEE/CVF International Conference
+on Computer Vision, pages 27220–27230, 2025. 2
+[45] Yupeng Zheng, Pengxuan Yang, Zebin Xing, Qichao Zhang,
+Yuhang Zheng, Yinfeng Gao, Pengfei Li, Teng Zhang,
+Zhongpu Xia, Peng Jia, XianPeng Lang, and Dongbin Zhao.
+World4Drive: End-to-end autonomous driving via intention-
+aware physical latent world model. In Proceedings of the
+IEEE/CVF International Conference on Computer Vision,
+pages 28632–28642, 2025. 2
+[46] Xin Zhou, Zongchuang Zhao, Zhibo Yang, Mingsheng Li,
+Humen Zhong, Shuai Bai, Du Chu, Ruizhe Chen, Zhao-
+hai Li, Jun Tang, Qiuyue Wang, Mingkun Yang, Jiazhao
+Zhang, Dayiheng Liu, Dingkang Liang, and Xiang Bai.
+Qwen-Drive-1.0: An initial step towards a vision-language
+foundation model for autonomous driving. arXiv preprint
+arXiv:2609.00111, 2026. 2
+11
+
+
+Perception Modules Meet End-to-End Driving
+Supplementary Material
+6. Method Details
+This section provides the full formulations and training de-
+tails of Section 3 for reproducibility.
+Autoencoder pre-fitting.
+In Section 3.1, a linear autoen-
+coder with encoder weights Wenc
+∈
+Rm×d, decoder
+weights Wdec ∈Rd×m, and biases benc ∈Rm and
+bdec ∈Rd decomposes each patch token xi ∈Rd into
+m > d latents:
+zi = Wenc(xi −bdec) + benc,
+ˆxi = Wdeczi + bdec.
+(7)
+Each column of Wdec is normalized to unit norm so the
+code magnitude |zi,j| measures the contribution of latent j
+to token i and the ℓ1 sparsity penalty cannot be bypassed by
+rescaling the decoder. The autoencoder is trained with
+Lgate dict =
+P
+i ∥ˆxi −xi∥2
+2
+P
+i ∥xi −¯x∥2
+2 + ϵ
+|
+{z
+}
+Lrec
++λ1
+1
+Nm
+X
+i
+∥zi∥1
+|
+{z
+}
+L1
+, (8)
+where ¯x is the batch mean of the N patch tokens, ϵ = 10−8
+is a numerical stability constant, and λ1 weights the ℓ1
+sparsity loss L1. Before the joint training stage of Sec-
+tion 3.3, we pre-fit the autoencoder on patch tokens from
+the frozen, pretrained image encoder prior to training. Pre-
+fitting uses 8.2 × 105 tokens (512 per frame from 1,600
+navtrain frames for ViT base models, and 256 per frame
+from 3,200 frames for ResNet-34) with Adam (learning
+rate 10−3, batch size 8,192, 8,000 steps, or 12,000 for
+Drive-JEPA). We keep the checkpoint with the lowest re-
+construction error on held-out frames. During joint train-
+ing, Lgate dict keeps training the autoencoder but does not
+update the image encoder (we stop gradients on xi in Equa-
+tion (8)).
+Gate schedule and hard gate.
+The gate regularization
+Lgate reg of Section 3.1 has two terms: a compression loss
+Lbudget (its first term) and a binarization loss Lbin (its sec-
+ond term). Lbudget drives the mean gate activation toward
+a target keep ratio ρt annealed linearly from 1 to ρ = 0.6
+between 10% and 40% of training, while Lbin pushes each
+gate toward 0 or 1. Since Lbudget alone could be satisfied
+by setting every gate to ρ, we enable Lbin once ρt reaches
+ρ, ramping its weight linearly from zero over the following
+30% of training. In the final quarter of training, we switch
+from the soft gate gs
+j = σ(aj)/σ(a0) to the binary gate
+gh
+j = 1{σ(aj) > 0.5} with a straight-through estimator:
+gj = gs
+j + sg
+ gh
+j −gs
+j
+
+,
+(9)
+where sg denotes stop-gradient. In Equation (1), 1 −g is
+clamped to [0, 1], so a gate logit above a0 leaves its latent
+unchanged. At inference, the binary gate gh
+j is used, so the
+module is a fixed affine map of each patch token.
+Removal score.
+The segmentation pseudo-labels are
+grouped into seven classes: road and markings, vehicles
+and people, signs and lights, sky, vegetation, buildings, and
+other. Each patch takes its majority class. Patches whose
+majority class covers less than half of their pixels are la-
+beled other and enter neither Lseg rm nor Lseg pre.
+The
+head h is a single linear layer with one output per class.
+Let yi denote the semantic class label of patch i. For each
+token i, we normalize the code magnitudes across the m
+latents as ˜zi,j = |zi,j|/
+  Pm
+k=1 |zi,k| + ϵ
+
+so each patch
+contributes its relative share independent of the token norm.
+The class means in Equation (3) are ¯zR
+j = meani: yi∈R ˜zi,j
+and ¯zU
+j
+= meani: yi∈U ˜zi,j, tracked with an exponential
+moving average over training batches. Centering by the me-
+dian gives a positive score to the half of the latents that leans
+most toward the driving-irrelevant classes regardless of the
+class balance. In Equation (2), sj is detached so that Lseg rm
+updates only the gate logits.
+Loss weights.
+DrivoR and Drive-JEPA use the loss
+weights of Section 3.3, with the two terms of Lgate reg
+weighted equally.
+On the ResNet-34 base models, the
+gate penalties are scaled to each base model’s driving loss.
+Lseg rm and Lgate reg are weighted by 57 and 114 for LTF
+and MeanFuser, and by 200 and 400 for DiffusionDrive and
+PRIX.
+BEV traffic map.
+The detection teacher encodes two in-
+puts. The first is the future trajectory T ∈R8×3, which
+holds the ego poses (x, y, ψ) at 0.5 s intervals. The second
+is the polar BEV traffic map M of Section 3.2. The map is
+first rasterized in the Cartesian frame at 0.25 m resolution,
+with the navigation route and the future trajectory drawn as
+0.5 m-wide lines. Each cell of the polar frame, with uni-
+form range and bearing bins, then stores the fraction it cov-
+ers. Both T and M are derived from the annotations, maps,
+and logs of navtrain and used only during training. The
+important-object strip test is applied to the current 3D de-
+tection boxes and, for vehicles, pedestrians, and bicycles, to
+12
+
+
+their boxes over the next 4 s. Objects whose bounding box
+comes within 1 m of the ego vehicle within 4 s are also la-
+beled important. When the ego vehicle is nearly stationary,
+the strip is extended straight ahead to at least 15 m.
+Detection teacher.
+The map encoder has four 3 × 3 con-
+volutions of stride 2 with 16, 32, 64, and 64 channels, fol-
+lowed by a linear layer. Its output and the flattened T feed
+an MLP of widths 536–512–256–32 that outputs zt, nor-
+malized to ˆzt = zt/∥zt∥2. From the unnormalized zt, an
+MLP of widths 32–256–512–24 reconstructs the poses ˆT.
+A decoder outputs the map logits ˆM with a linear projec-
+tion to 64 × 4 × 4, three 4 × 4 transposed convolutions of
+stride 2 with 32, 32, and 16 channels, and a 3 × 3 convolu-
+tion. All hidden layers use GELU activations.
+Detection teacher pretraining.
+The detection teacher is
+trained with the binary cross-entropy loss Lbce and the ℓ1
+loss Lℓ1 of Section 3.3, and two auxiliary terms:
+Lteacher = Lbce + Lℓ1 + Ldisp + 3 Ldist,
+(10)
+where Lℓ1 = 1
+8
+P8
+k=1 ∥ˆTk −Tk∥1, Ldisp applies the same
+norm to the displacements between consecutive poses, and
+Lbce =
+P
+c wc BCE
+  ˆMc, Mc
+P
+c wc
+,
+Ldist = mean
+a̸=b
+ℓs
+ 1 −St
+ab −qab
+
+.
+(11)
+Here, BCE is the binary cross-entropy of channel c against
+the covered fractions, ℓs is the smooth-ℓ1 penalty, and the
+mean runs over all pairs of distinct scenes in a batch. The
+target qab combines trajectory and map distances:
+dab = dtraj
+ab
+¯dtraj + dmap
+ab
+¯dmap ,
+qab =
+dab/ ¯d
+1 + dab/ ¯d ∈[0, 1), (12)
+where dtraj
+ab is the mean ℓ2 distance between the future (x, y)
+waypoints and dmap
+ab
+= P
+c wc δc
+ab/ P
+c wc. Here δc
+ab is the
+mean squared difference between channel c of the two maps
+after 4 × 4 average pooling, and bars denote means over
+the distinct pairs of the batch. We set wc ∝1/sc, with sc
+the coverage share of channel c, and wc = 0 for the four
+road channels (Section 6.1 compares alternative weight-
+ings). The detection teacher is trained on navtrain for
+60 epochs with AdamW (learning rate 10−3, weight decay
+10−4, batch size 256, gradient-norm clipping at 1). The
+learning rate warms up linearly over the first 10% of steps
+and then follows cosine decay. We keep the final check-
+point. On held-out navtrain scenes, it reconstructs T
+with an average displacement error of 0.02 m, and its cosine
+distances 1 −St
+ab correlate with dab at Pearson r = 0.79.
+Pair sampling.
+We maintain a first-in-first-out queue of
+512 past detached mean register tokens e paired with their
+teacher latents ˆzt. For each anchor, we draw 64 pairs uni-
+formly from the current batch and the queue, excluding
+the anchor itself. We set the margin hyperparameters of
+Equation (5) to µ = 0.4 and γ = 1.
+Register tokens and ResNet-34 base models.
+DrivoR
+natively provides 16 register tokens. On Drive-JEPA, the
+Det. and Seg. + Det. variants add register tokens. They are
+concatenated to the patch tokens after the patch embedding
+and pass through all encoder blocks. The planner queries
+read them before each refinement step.
+ResNet-34 base
+models have no register tokens, so Ldet acts on the mean-
+pooled spatial features that the policy head also reads. With
+Det. alone, its gradient changes the image encoder, which
+does not help on any of the four ResNet-34 base models. In
+Seg. + Det., we therefore stop this gradient at the encoder
+features, so it updates only the gate, autoencoder, and pro-
+jection head.
+6.1. Detection Teacher and Road-Layout Ablation
+This ablation varies the channel weights wc of the padded
+eight-channel polar BEV traffic map (Fig. 7), which set the
+contribution of each channel to Lbce in Equation (11) and
+to the target distance dab in Equation (12). The teacher is
+otherwise unchanged.
+Conditions.
+The channel weights wc define which spa-
+tial cues count toward driving-condition similarity.
+Raw
+coverage is dominated by the drivable area (75%). Every
+other channel covers 3–5%, except important objects (1%).
+We compare four weightings. Unweighted sets wc = 1.
+Equal-share sets wc ∝1/sc, where sc is the coverage
+share of the channel. Objects ×3 is equal-share with impor-
+tant objects tripled. No road is our main detection teacher
+and gives zero weight to the four road channels. The control
+is No teacher, trained with the driving loss only.
+Table 4 reports last-epoch navhard EPDMS for front-
+camera DrivoR. Only No road beats the control (47.7 vs.
+46.3). Equal-share matches it, and Unweighted and Objects
+×3 fall below it.
+7. Experimental Details
+7.1. Benchmarks and Evaluation Protocol
+NAVSIM-v1.
+To verify that robustness improvements do
+not compromise nominal driving, we evaluate the Predic-
+tive Driver Model Score (PDMS) on the navtest split of
+NAVSIM-v1 [11].
+NAVSIM-v2.
+Our
+primary
+benchmark
+is
+NAVSIM-
+v2 [4], built on nuPlan and evaluated through pseudo-
+13
+
+
+Figure 7. Object-detection guidance: the detection teacher. Top: the BEV traffic map is unrolled from the Cartesian frame into a 32 × 32
+polar frame only within the field of view of the camera frustum. Middle: the traffic map channels, the teacher inputs. Bottom: the detection
+teacher encodes the polar BEV traffic map and the future trajectory into the latent zt and is frozen after pretraining. Used during training
+only.
+Table 4. Detection-teacher channel weighting. Navhard EPDMS
+at the last training epoch of front-camera DrivoR, for each channel
+weighting of the detection teacher (Section 6.1, Figure 7). The
+control is trained on the driving loss only. The best value is in
+bold.
+Teacher
+EPDMS
+Equal-share
+46.3
+Unweighted
+44.9
+Objects ×3
+45.8
+No road
+47.7
+No teacher (control)
+46.3
+simulation. The navhard-two-stage split first evalu-
+ates a driving policy on real observations and subsequently
+on views rendered using 3D Gaussian Splatting from per-
+turbed ego poses. This two-stage evaluation tests both nom-
+inal driving and recovery from states outside the expert dis-
+tribution.
+We report the Extended Predictive Driver Model Score
+(EPDMS) using the official NAVSIM-v2 evaluator.
+For
+DrivoR, proposals are ranked using the NAVSIM-v2 scor-
+ing weights: wNC = 10, wDAC = 13, wDDC = 6,
+wTTC = 14, wEP = 15, and wcomfort = 2.
+To validate our scoring pipeline, we evaluate the released
+four-camera DrivoR checkpoint and obtain an EPDMS of
+48.31, consistent with the 48.3 reported in [19].
+Metrics.
+EPDMS [4] combines four multiplier metrics
+with five weighted metrics. The multiplier metrics are no
+at-fault collisions (NC), drivable area compliance (DAC),
+driving direction compliance (DDC), and traffic light com-
+pliance (TLC). The weighted metrics are ego progress (EP),
+time to collision (TTC), lane keeping (LK), history comfort
+(HC), and extended comfort (EC):
+EPDMS = NC · DAC · DDC · TLC
+· 5 EP + 5 TTC + 2 LK + 2 HC + 2 EC
+16
+,
+(13)
+where a metric is set to 1 in scenes in which the human
+driver also violates it.
+On navhard-two-stage, the
+Stage 2 scores of a scene are averaged and the result is
+multiplied by the Stage 1 score.
+The averaging weights
+decay with the distance between the Stage 2 start pose
+and the Stage 1 end pose of the evaluated policy. PDMS
+on NAVSIM-v1 [11] is NC · DAC · (5 EP + 5 TTC +
+2 Comf.)/12, with Comf. the comfort metric.
+Reporting protocol.
+No checkpoints are selected using
+the test split.
+Unless otherwise specified, each reported
+NAVSIM-v2 result corresponds to the final training epoch
+and is expressed as the mean and standard deviation across
+five random seeds.
+14
+
+
+Each base model and its corresponding baseline use
+identical training recipes to ensure controlled comparisons.
+We observe that NAVSIM-v2 navhard EPDMS fluctu-
+ates by approximately ±1 point across runs and by as much
+as ±2 points across epochs within a single run. Conse-
+quently, single-run differences below one EPDMS point are
+treated as evaluation noise rather than conclusive perfor-
+mance improvements.
+7.2. Implementation and Training Details
+DrivoR.
+Our primary base model is DrivoR [19],
+equipped with a DINOv2 ViT-S/14 visual backbone and
+rank-32 LoRA adaptation. DrivoR processes the current
+front-camera frame, resized to 1148 × 672 (48 × 82 patch
+tokens).
+Both the baseline and our modified model are trained
+on navtrain for 10 epochs using the official DrivoR
+NAVSIM-v2 training recipe. Optimization uses AdamW
+with an initial learning rate of 2×10−4, batch size 64, and a
+learning-rate schedule consisting of a 10% linear warm-up
+followed by cosine decay.
+Additional base models.
+To examine generality across
+different visual representations, we integrate our module
+into Drive-JEPA [35] and four ResNet-34-based base mod-
+els:
+Latent TransFuser (LTF) [9], DiffusionDrive [27],
+PRIX [39], and MeanFuser [34].
+For Drive-JEPA, the module is inserted after visual en-
+coder block 22.
+Drive-JEPA encodes the front-camera
+frames at t −1 and t (512 × 256) with a ViT-L of 24 blocks
+into 16 × 32 patch tokens of dimension d = 1024, giving
+m = 4096 latents. Training follows the authors’ official
+recipe for 20 epochs (Adam, learning rate 10−4, scaled by
+0.1 for the encoder, batch size 64).
+For the four ResNet-based base models, the visual in-
+put consists of stitched front-left, front, and front-right cam-
+era views from the current frame. The module operates on
+the 8 × 32 spatial tokens extracted after the final ResNet
+stage. Each base model is trained for 100 epochs using
+its corresponding official training recipe. All four are run
+camera-only. LTF uses Adam (learning rate 10−4, batch
+size 64) with a cosine schedule. DiffusionDrive and PRIX
+use AdamW (learning rate 6 × 10−4, warm-up and cosine
+decay, effective batch size 512). MeanFuser uses AdamW
+(learning rate 2 × 10−4, warm-up and cosine decay, batch
+size 32).
+Latents and gating.
+For DrivoR, the module is inserted
+after DINOv2 block 10, where the feature dimension is
+d = 384. Blocks are indexed from 0, so the module acts on
+the output of the penultimate block of both ViT encoders.
+The autoencoder has m = 1536 latents. For the ResNet-
+based base models, the number of latents is increased to
+m = 2048.
+We employ the subtractive gate defined in Equation (1),
+initializing all gate logits to a0 = 2.
+Gate logits are optimized with a learning rate of 6×10−3
+and no weight decay.
+Segmentation and removal supervision.
+Segmentation
+pseudo-labels are generated offline using Mask2Former
+with a Swin-L backbone pretrained on Mapillary Vistas [8].
+Labels are predicted per camera and pooled to the token
+grid of each base model (48 × 82 for DrivoR, 16 × 32 for
+Drive-JEPA, and 8×32 on the stitched 1024×256 view for
+ResNet-34).
+The removal loss Lseg rm is activated after 20 optimiza-
+tion steps, allowing the moving averages defined in Equa-
+tion (3) to warm up. These moving averages use a decay
+factor of 0.99.
+Object-detection guidance.
+The contrastive projection
+head is optimized with a learning rate of 5 × 10−3.
+Compute overhead.
+Table 5 measures the cost of our
+module on front-camera DrivoR for the four DrivoR config-
+urations of Figure 3: the baseline, segmentation guidance,
+detection guidance, and both. All configurations are mea-
+sured on one A100-80GB with the same input resolution,
+the trained checkpoint of each configuration, and the same
+real navtrain samples. Inference is measured in evalua-
+tion mode at batch size 1 in fp32 (TF32 off) over 200 timed
+forward passes after 20 warm-up passes, counting only the
+modules that execute at inference. The segmentation head
+and the detection teacher are used only in the training loss
+and are excluded. Training is measured as the mean of 30
+full optimizer steps (forward, all losses, backward, update)
+at the training batch size 64 in mixed precision, as in all our
+runs. GPU-hours extrapolate this step time to the 13,290
+steps of a 10-epoch run and exclude data loading.
+The
+gated autoencoder adds 1.18M parameters (two 384 × 1536
+matrices with biases and gate logits) and about 3% to the
+inference FLOPs and latency. The detection teacher adds
+no inference cost because only the register tokens it su-
+pervises remain in the model. During training, segmenta-
+tion guidance raises peak memory by 29% because the m-
+dimensional latents of every patch are kept for the backward
+pass, and either teacher adds 5–7% to the step time.
+7.3. Ablation and Analysis Details
+Token-masking baselines.
+The baselines of Table 2 use
+the Mask2Former labels of the segmentation teacher: fi is
+the fraction of pixels of patch i labeled with a class in U. In-
+put scales the output of the patch embedding, and Block 10
+scales the patch tokens at the output of block 10, where our
+15
+
+
+Table 5. Compute overhead of our module on DrivoR. Inference at batch size 1 in fp32 and training at batch size 64 in mixed precision,
+both on one A100. Parentheses give the overhead relative to the baseline. Training-only modules (segmentation head, detection teacher)
+are excluded from the inference columns.
+Inference (batch 1)
+Training (batch 64)
+Configuration
+Params (M)
+GFLOPs
+Latency (ms)
+Memory (GB)
+Trainable (M)
+Step (s)
+Memory (GB)
+GPU-h (10 ep.)
+DrivoR
+40.8
+465
+34.1
+0.25
+17.7
+4.60
+34.3
+17.0
++ Seg.
+42.0 (+2.9%)
+479 (+3.0%)
+34.9 (+2.5%)
+0.27 (+11%)
+18.9 (+6.7%)
+4.84 (+5.1%)
+44.3 (+29%)
+17.9 (+5.1%)
++ Det.
+40.8 (+0.0%)
+465 (+0.0%)
+34.1 (+0.0%)
+0.25 (+2.4%)
+17.7 (+0.1%)
+4.93 (+7.2%)
+34.3 (+0.0%)
+18.2 (+7.2%)
++ Seg. + Det.
+42.0 (+2.9%)
+479 (+3.0%)
+35.0 (+2.6%)
+0.28 (+13%)
+18.9 (+6.8%)
+4.85 (+5.4%)
+44.3 (+29%)
+17.9 (+5.4%)
+gated autoencoder acts. Register tokens are left unchanged.
+Random draws a new set of round(P
+i fi) patch tokens for
+every frame. The masks are applied during training and at
+test time, where Mask2Former is run on the test images.
+The model and training recipe are otherwise those of the
+DrivoR baseline.
+Driving-condition retrieval.
+The 3,000 scenes of Table 3
+are sampled uniformly at random from navtest, and fea-
+tures are extracted with the last-epoch checkpoints of one
+seed. Teacher latents are computed from the navtest an-
+notations and logs. All similarities are cosine similarities,
+and the rank correlation is computed over all pairs of scenes
+from different drives. Neighbors are retrieved with at most
+one scene per drive, the trajectory distance is the mean ℓ2
+distance between the eight future waypoints, and the Ran-
+dom row averages over pairs of scenes from different drives.
+Latent channel selection.
+For Figure 6, the removal
+scores sj are recomputed on 200 navtrain frames with a
+last-epoch checkpoint, and a channel counts as removed if
+its binary gate is closed.
+8. NAVSIM-v2 Sub-Metrics
+Table 6 lists the per-metric navhard-two-stage scores
+behind Figure 3 for every base model and variant. The stan-
+dard deviation of DrivoR with Seg. + Det. (2.3) is driven
+by one seed at 43.9 EPDMS. The other four score between
+46.6 and 49.9.
+9. NAVSIM-v1 Results
+Table 7 reports NAVSIM-v1 PDMS on navtest for the
+base models and variants of Figure 3, with the same check-
+points (last epoch) and seeds.
+Unlike navhard-two-
+stage, navtest consists mostly of nominal scenes.
+10. Trajectory-Only and Road-Only Align-
+ment Variants
+In Figure 3, the detection teacher combines detected ob-
+jects, navigation route, and future trajectory in its po-
+lar grid.
+Table 8 compares this full detection teacher
+(Seg. + Det.) with two partial variants, both on top of
+semantic-segmentation guidance. In Seg. + traj. pairs, pos-
+itive pairs are defined by the future trajectory alone.
+In
+Seg. + road pairs, they are defined by road geometry alone.
+In both variants, the alignment gradient does not reach the
+image encoder.
+Over the baseline, trajectory pairs gain
++1.0 on LTF, and road pairs gain +0.9 on MeanFuser and
+DrivoR.
+11. More Navhard Scenes
+Figure 4 shows scenes in which our module consistently
+helps. Figures 8 to 10 show uncurated scenes. For each
+base model, we draw the same two runs as in Fig. 4: the
+baseline and our module (Seg. + Det. on DrivoR, Seg. on
+LTF and DiffusionDrive), on the 5,912 navhard scenes. A
+scene enters the pool if one of the two runs scores below 50
+EPDMS (scenes that both handle are too easy to tell them
+apart) and the two differ by more than 5 EPDMS (scenes
+that both fail alike show no difference). Wins and losses of
+our module enter the pool alike. We then shuffle the pool
+with a fixed seed and keep the first twelve scenes from dis-
+tinct drives, since many navhard scenes are perturbations of
+the same drive.
+Table 9 shows how the two models compare over all
+scenes, not only the sampled ones. The score of a single
+run on a single scene varies from seed to seed, so for each
+scene we average EPDMS over the five seeds of each model
+and compare the two averages. We count only the scenes in
+which the baseline or our module scores below 50 EPDMS,
+since both score at least 50 on the remaining scenes (for
+DrivoR, 2,081 of the 5,912 scenes are counted). On most
+counted scenes, the two models score within 5 EPDMS of
+each other (1,547 of the 2,081 on DrivoR). On the rest, our
+module is higher by more than 5 EPDMS in more scenes
+than it is lower, on every base model (e.g., 306 vs. 228 on
+DrivoR and 518 vs. 393 on LTF). The advantage is there-
+fore consistent across base models, though modest. Rather
+than eliminating most failures, our module improves the
+outcome on a subset of scenes. This is also why single
+scenes, such as those in the figures below, rarely show a
+16
+
+
+Table 6. NAVSIM-v2 sub-metrics on navhard-two-stage for the runs of Figure 3 (last epoch, five seeds unless marked). EPDMS
+is the mean with the standard deviation in parentheses. Cyan and orange mark the highest and second-highest EPDMS within each base
+model (ranked before rounding). Each sub-metric cell gives Stage 1 (real observations) / Stage 2 (synthetic observations), averaged over
+the seeds. EPDMS multiplies the four multiplier metrics (NC, DAC, DDC, TLC) by the weighted average of the weighted metrics EP
+(5), TTC (5), LK (2), HC (2), and EC (2). Top: ViT-based base models. Bottom: ResNet-34 base models. Seg.: semantic-segmentation
+guidance with the gated autoencoder (Section 3.1). Det.: object-detection guidance (Section 3.2), alone or jointly with it. On Drive-JEPA,
+Det. acts on 16 added register tokens.
+Multipliers (×), Stage 1 / Stage 2
+Weighted, Stage 1 / Stage 2
+Base model
+Variant
+NC↑
+DAC↑
+DDC↑
+TLC↑
+EP↑
+TTC↑
+LK↑
+HC↑
+EC↑
+EPDMS↑
+DrivoR [19]
+Baseline
+99.0 / 88.9 94.7 / 87.7 98.8 / 92.1 100.0 / 98.6 73.3 / 67.6 99.0 / 87.0 92.6 / 52.6 97.6 / 98.5 69.8 / 76.7
+46.3 (1.0)
+Seg.
+98.7 / 88.9 94.9 / 87.5 98.9 / 92.9
+99.9 / 99.0
+73.5 / 68.3 98.8 / 86.9 93.5 / 52.7 97.6 / 98.4 67.2 / 76.7
+46.7 (1.4)
+Det.
+99.0 / 89.5 94.9 / 89.7 99.1 / 92.8
+99.9 / 98.7
+72.7 / 65.3 98.7 / 87.7 93.8 / 54.1 97.6 / 98.9 67.9 / 77.3 47.7 (0.2)3
+Seg. + Det. 98.9 / 89.0 95.5 / 89.0 99.0 / 92.9
+99.7 / 98.7
+72.9 / 67.8 98.9 / 86.7 93.7 / 52.4 97.6 / 98.6 68.2 / 75.5
+47.3 (2.3)
+Drive-JEPA [35]
+Baseline
+93.1 / 82.4 93.0 / 84.0 96.3 / 85.4
+99.6 / 98.7
+74.4 / 51.9 92.3 / 77.1 98.0 / 54.6 97.1 / 93.9 37.8 / 24.5 32.2 (0.4)3
+Seg.
+93.4 / 82.7 93.2 / 84.2 96.9 / 86.0
+99.5 / 98.7
+73.6 / 51.9 93.0 / 77.1 97.9 / 55.6 97.3 / 94.6 38.1 / 27.7 32.5 (1.7)3
+Det.
+93.9 / 83.1 94.5 / 84.3 96.7 / 85.7
+99.6 / 98.7
+75.3 / 52.5 92.8 / 77.5 98.2 / 54.6 97.0 / 95.2 38.1 / 27.4 33.5 (1.7)3
+Seg. + Det. 92.9 / 82.8 94.4 / 84.2 96.6 / 86.1
+99.6 / 98.8
+73.9 / 52.3 92.4 / 77.0 98.6 / 55.4 97.2 / 94.2 36.3 / 23.7 32.7 (1.0)3
+LTF [9]
+Baseline
+96.0 / 79.7 80.0 / 68.5 98.6 / 83.7
+99.3 / 98.5
+83.9 / 85.2 94.8 / 76.4 93.2 / 45.3 97.6 / 96.3 79.5 / 75.4
+25.6 (0.9)
+Seg.
+95.8 / 79.6 80.5 / 70.5 98.7 / 83.6
+99.4 / 98.1
+83.9 / 85.2 94.8 / 76.4 93.0 / 45.9 97.7 / 96.1 78.8 / 74.5
+26.0 (1.1)
+Det.
+96.3 / 79.1 79.7 / 67.6 98.5 / 82.7
+99.4 / 98.5
+83.8 / 85.6 94.4 / 75.8 93.4 / 45.1 97.6 / 95.8 79.3 / 74.0
+24.6 (0.5)
+Seg. + Det. 96.5 / 79.5 80.0 / 69.3 98.9 / 83.8
+99.6 / 98.5
+83.8 / 85.7 95.2 / 76.0 94.6 / 45.8 97.7 / 96.2 79.0 / 75.0
+26.0 (0.9)
+MeanFuser [34]
+Baseline
+96.5 / 79.9 88.3 / 74.7 99.1 / 86.5
+99.4 / 98.3
+84.4 / 86.8 95.5 / 76.6 96.4 / 48.3 97.6 / 96.1 79.7 / 69.9
+32.5 (1.0)
+Seg.
+96.9 / 80.2 88.1 / 75.0 99.3 / 86.8
+99.3 / 98.3
+84.3 / 86.8 95.9 / 76.6 96.5 / 49.2 97.6 / 96.4 79.6 / 70.9
+33.0 (1.0)
+Det.
+96.9 / 79.8 87.6 / 74.0 98.9 / 85.3
+99.3 / 98.1
+84.5 / 88.1 95.2 / 75.6 95.6 / 48.1 97.6 / 96.6 77.1 / 66.5
+31.8 (1.0)
+Seg. + Det. 96.8 / 80.0 88.7 / 74.8 99.4 / 86.1
+99.5 / 98.3
+84.4 / 86.9 96.1 / 76.0 96.4 / 49.5 97.6 / 96.4 79.4 / 71.5
+32.8 (0.5)
+DiffusionDrive [27] Baseline
+96.7 / 78.8 83.1 / 71.2 98.4 / 83.5
+99.4 / 98.4
+83.9 / 86.0 95.0 / 75.8 95.1 / 45.8 97.6 / 96.0 78.8 / 73.5
+28.1 (1.1)
+Seg.
+96.4 / 79.4 83.0 / 70.9 98.9 / 83.4
+99.5 / 98.3
+83.9 / 86.3 95.0 / 76.4 94.8 / 47.1 97.6 / 96.4 78.8 / 73.8
+29.2 (1.7)
+Det.
+96.4 / 79.4 81.4 / 70.5 98.7 / 83.0
+99.4 / 98.4
+84.0 / 85.9 94.8 / 76.7 94.7 / 45.5 97.6 / 96.3 78.5 / 73.9
+27.2 (1.3)
+Seg. + Det. 96.6 / 79.6 83.0 / 70.2 98.6 / 83.2
+99.4 / 98.3
+84.1 / 85.9 94.8 / 76.4 95.1 / 46.4 97.6 / 96.4 79.0 / 73.9
+28.2 (1.0)
+PRIX [39]
+Baseline
+96.4 / 80.7 84.2 / 73.4 98.8 / 86.6
+99.3 / 98.3
+83.8 / 86.4 95.2 / 77.7 95.5 / 49.0 97.6 / 96.0 80.2 / 72.8
+30.6 (2.1)
+Seg.
+96.4 / 80.6 84.1 / 73.4 98.8 / 86.8
+99.4 / 98.2
+83.8 / 86.3 95.1 / 77.4 95.1 / 49.5 97.6 / 96.2 80.0 / 71.1
+31.0 (1.2)
+Det.
+96.3 / 80.1 84.5 / 73.3 98.6 / 86.3
+99.3 / 98.1
+83.9 / 86.5 95.1 / 76.3 95.7 / 49.9 97.6 / 96.3 78.7 / 72.1
+30.5 (1.4)
+Seg. + Det. 96.2 / 80.0 84.5 / 73.6 99.0 / 86.5
+99.3 / 98.1
+83.8 / 86.7 94.5 / 76.9 95.8 / 49.5 97.6 / 96.3 79.6 / 71.7
+30.7 (1.8)
+3Three seeds.
+large difference between the two models.
+Scores in the figures correspond to the displayed rollouts.
+Because DiffusionDrive sampling is stochastic, these scores
+can differ slightly from the evaluation run.
+17
+
+
+Table 7. NAVSIM-v1 results on navtest for the runs of Figure 3 (last epoch, mean with standard deviation in parentheses over five seeds,
+three for Drive-JEPA). PDMS multiplies the two multiplier metrics (NC, DAC) by the weighted average of the weighted metrics TTC (5),
+Comf. (2), and EP (5). Cyan and orange mark the highest and second-highest PDMS within each base model (ranked before rounding).
+DrivoR is scored with its own NAVSIM-v1 evaluator. The other base models are scored with the NAVSIM-v2 code and the same PDMS
+formula.
+Base model
+Variant
+NC↑
+DAC↑
+TTC↑
+Comf.↑
+EP↑
+PDMS↑
+DrivoR [19]
+Baseline
+99.1
+98.2
+96.9
+100.0
+84.8
+91.2 (0.2)
+Seg.
+99.1
+98.3
+96.8
+100.0
+85.2
+91.4 (0.2)
+Det.
+99.1
+98.3
+96.8
+100.0
+85.0
+91.3 (0.1)
+Seg. + Det.
+99.1
+98.3
+96.9
+100.0
+85.3
+91.5 (0.2)
+Drive-JEPA [35]
+Baseline
+97.5
+98.1
+96.8
+97.7
+88.9
+92.1 (0.1)
+Seg.
+97.7
+97.9
+96.9
+97.9
+88.6
+91.9 (0.6)
+Det.
+97.3
+98.4
+96.7
+98.0
+88.9
+92.2 (0.7)
+Seg. + Det.
+97.8
+98.1
+97.2
+98.0
+88.5
+92.1 (0.5)
+LTF [9]
+Baseline
+97.8
+93.4
+96.9
+98.3
+87.5
+86.1 (0.3)
+Seg.
+97.8
+93.7
+96.9
+98.3
+87.4
+86.3 (0.4)
+Det.
+97.8
+93.3
+96.9
+98.3
+87.5
+86.0 (0.3)
+Seg. + Det.
+97.8
+93.4
+97.0
+98.3
+87.4
+86.1 (0.4)
+MeanFuser [34]
+Baseline
+97.9
+96.8
+97.1
+98.3
+87.7
+89.3 (0.3)
+Seg.
+97.9
+96.7
+97.0
+98.3
+87.8
+89.2 (0.1)
+Det.
+98.0
+96.6
+97.1
+98.3
+87.8
+89.3 (0.2)
+Seg. + Det.
+97.9
+96.8
+97.1
+98.3
+87.7
+89.3 (0.2)
+DiffusionDrive [27]
+Baseline
+98.0
+95.0
+97.1
+98.3
+87.4
+87.7 (0.2)
+Seg.
+98.0
+95.2
+97.1
+98.3
+87.5
+87.9 (0.3)
+Det.
+98.1
+94.7
+97.2
+98.3
+87.5
+87.5 (0.2)
+Seg. + Det.
+98.0
+95.1
+97.1
+98.3
+87.5
+87.8 (0.3)
+PRIX [39]
+Baseline
+97.9
+95.7
+97.1
+98.3
+87.3
+88.2 (0.2)
+Seg.
+98.0
+95.5
+97.1
+98.4
+87.4
+88.1 (0.2)
+Det.
+97.9
+95.8
+97.1
+98.4
+87.4
+88.4 (0.3)
+Seg. + Det.
+97.9
+95.6
+97.1
+98.4
+87.5
+88.2 (0.1)
+Table 8. Partial alignment teachers (navhard two-stage EPDMS at
+the last epoch, mean with standard deviation in parentheses over
+five seeds). Traj./road pairs: positive pairs defined by future tra-
+jectory alone or by road geometry alone, with the segmentation-
+guided gate.
+Base model
+Seg. + Det.
+Seg. + traj. pairs
+Seg. + road pairs
+DrivoR [19]
+47.3 (2.3)
+–
+47.2 (0.4)
+LTF [9]
+26.0 (0.9)
+26.6 (1.7)
+26.2 (1.1)
+MeanFuser [34]
+32.8 (0.5)
+33.2 (0.4)
+33.4 (1.2)
+DiffusionDrive [27]
+28.2 (1.0)
+27.7 (1.3)
+28.4 (1.1)
+PRIX [39]
+30.7 (1.8)
+30.6 (0.5)
+30.7 (1.1)
+Table 9. Navhard scenes in which the baseline or our module
+scores below 50 EPDMS (5,912 scenes in total), and how the two
+compare on them. Each scene’s EPDMS is averaged over the five
+seeds of each model. Our module is as in Fig. 3 (Seg. + Det. on
+DrivoR, Seg. on the ResNet base models). Ours higher or lower
+means by more than 5 EPDMS. The last three columns add up to
+the first.
+Base model
+Below 50
+Ours higher
+Ours lower
+Within 5
+DrivoR
+2,081
+306
+228
+1,547
+LTF
+2,974
+518
+393
+2,063
+MeanFuser
+2,627
+362
+289
+1,976
+DiffusionDrive
+2,894
+426
+385
+2,083
+PRIX
+2,677
+374
+337
+1,966
+18
+
+
+Baseline: EPDMS 0 (off-road)
++ Ours: EPDMS 86
+Baseline: EPDMS 0 (off-road)
++ Ours: EPDMS 66
+Baseline: EPDMS 0 (off-road)
++ Ours: EPDMS 23
+Baseline: EPDMS 100
++ Ours: EPDMS 0 (red light)
+Baseline: EPDMS 0 (collision)
++ Ours: EPDMS 68
+Baseline: EPDMS 79
++ Ours: EPDMS 0 (off-road)
+Baseline: EPDMS 40
++ Ours: EPDMS 41
+Baseline: EPDMS 25
++ Ours: EPDMS 25
+Baseline: EPDMS 96
++ Ours: EPDMS 0 (off-road)
+Baseline: EPDMS 0 (off-road)
++ Ours: EPDMS 97
+Baseline: EPDMS 90
++ Ours: EPDMS 0 (off-road)
+Baseline: EPDMS 100
++ Ours: EPDMS 0 (off-road)
+Figure 8. DrivoR on 12 random navhard scenes (Sec. 11), drawn as in Fig. 4: baseline (red) and with our module (green; Seg. + Det.).
+Ours scores higher in 5 and lower in 5 of them; 2 are within 5 EPDMS in the re-run.
+19
+
+
+Baseline: EPDMS 89
++ Ours: EPDMS 0 (off-road)
+Baseline: EPDMS 0 (off-road)
++ Ours: EPDMS 83
+Baseline: EPDMS 34
++ Ours: EPDMS 66
+Baseline: EPDMS 86
++ Ours: EPDMS 0 (wrong direction)
+Baseline: EPDMS 0 (collision)
++ Ours: EPDMS 100
+Baseline: EPDMS 0 (collision, off-road)
++ Ours: EPDMS 29
+Baseline: EPDMS 0 (wrong direction)
++ Ours: EPDMS 43
+Baseline: EPDMS 79
++ Ours: EPDMS 37
+Baseline: EPDMS 0 (collision, off-road)
++ Ours: EPDMS 43
+Baseline: EPDMS 0 (off-road)
++ Ours: EPDMS 81
+Baseline: EPDMS 44
++ Ours: EPDMS 79
+Baseline: EPDMS 0 (off-road)
++ Ours: EPDMS 72
+Figure 9. LTF on 12 random navhard scenes (Sec. 11), drawn as in Fig. 4: baseline (red) and with our module (green; Seg.). Ours scores
+higher in 9 and lower in 3 of them.
+20
+
+
+Baseline: EPDMS 0 (off-road)
++ Ours: EPDMS 91
+Baseline: EPDMS 0 (off-road)
++ Ours: EPDMS 91
+Baseline: EPDMS 85
++ Ours: EPDMS 0 (off-road)
+Baseline: EPDMS 32
++ Ours: EPDMS 66
+Baseline: EPDMS 79
++ Ours: EPDMS 0 (off-road)
+Baseline: EPDMS 84
++ Ours: EPDMS 0 (off-road)
+Baseline: EPDMS 0 (wrong direction)
++ Ours: EPDMS 76
+Baseline: EPDMS 0 (off-road)
++ Ours: EPDMS 76
+Baseline: EPDMS 51
++ Ours: EPDMS 45
+Baseline: EPDMS 83
++ Ours: EPDMS 0 (off-road)
+Baseline: EPDMS 0 (off-road)
++ Ours: EPDMS 94
+Baseline: EPDMS 87
++ Ours: EPDMS 0 (off-road)
+Figure 10. DiffusionDrive on 12 random navhard scenes (Sec. 11), drawn as in Fig. 4: baseline (red) and with our module (green; Seg.).
+Ours scores higher in 6 and lower in 6 of them.
+21
