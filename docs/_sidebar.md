@@ -6,6 +6,9 @@
   * ICLR-ICML 2025, 2026 <!--dpr-conference:iclr-icml-2025-2026-->
   * ICLR-ICML 2026, 2024 <!--dpr-conference:iclr-icml-2026-2024-->
 * Daily Papers
+  * 2026-12-02 <!--dpr-date:20261202-->
+    * 速读区
+      * <a class="dpr-sidebar-item-link dpr-sidebar-item-structured" href="#/202612/02/2611.35414v1-shrek-scoring-hop-chains-for-retrieval-of-evidence-over-knowledge-graphs" data-sidebar-item="{&quot;title&quot;: &quot;SHREK: Scoring Hop-chains for Retrieval of Evidence over Knowledge Graphs&quot;, &quot;link&quot;: &quot;https://arxiv.org/abs/2611.35414v1-shrek-scoring-hop-chains-for-retrieval-of-evidence-over-knowledge-graphs&quot;, &quot;score&quot;: &quot;6.0&quot;, &quot;tags&quot;: [{&quot;kind&quot;: &quot;query&quot;, &quot;label&quot;: &quot;kg-rag-agent&quot;}], &quot;evidence&quot;: &quot;面向检索增强生成的免训练知识图谱跳链检索&quot;}">SHREK: Scoring Hop-chains for Retrieval of Evidence over Knowledge Graphs</a>
   * 2026-12-01 <!--dpr-date:20261201-->
     * 速读区
       * <a class="dpr-sidebar-item-link dpr-sidebar-item-structured" href="#/202612/01/2611.40897v1-gwmdrivevla-a-comprehensive-benchmark-for-driving-vision-language-action-models" data-sidebar-item="{&quot;title&quot;: &quot;GWMDriveVLA: A Comprehensive Benchmark for Driving Vision-Language-Action Models&quot;, &quot;link&quot;: &quot;https://arxiv.org/abs/2611.40897v1-gwmdrivevla-a-comprehensive-benchmark-for-driving-vision-language-action-models&quot;, &quot;score&quot;: &quot;7.0&quot;, &quot;tags&quot;: [{&quot;kind&quot;: &quot;query&quot;, &quot;label&quot;: &quot;kg-rag-agent&quot;}], &quot;evidence&quot;: &quot;评测将大模型世界知识引入轨迹规划的驾驶视觉-语言-动作模型&quot;}">GWMDriveVLA: A Comprehensive Benchmark for Driving Vision-Language-Action Models</a>

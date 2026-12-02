@@ -48,17 +48,17 @@
 <section class="dpr-home-dashboard-card dpr-home-report-card">
   <div class="dpr-home-dashboard-header">
     <div>
-      <span class="dpr-home-dashboard-kicker">2026-12-01</span>
+      <span class="dpr-home-dashboard-kicker">2026-12-02</span>
       <h3 class="dpr-home-dashboard-title">今日汇总</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">共 6 篇</strong>
+    <strong class="dpr-home-dashboard-count">共 1 篇</strong>
   </div>
   <dl class="dpr-home-dashboard-stats">
     <div class="dpr-home-dashboard-stat"><dt>累计更新</dt><dd>1 次</dd></div>
     <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>0</dd></div>
-    <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>6</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>1</dd></div>
   </dl>
-  <p class="dpr-home-dashboard-body">最近更新：2026-12-01 08:51:04 UTC<br>状态：成功</p>
+  <p class="dpr-home-dashboard-body">最近更新：2026-12-02 15:37:48 UTC<br>状态：成功</p>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-brief-card">
   <div class="dpr-home-dashboard-header">
@@ -69,7 +69,7 @@
     <strong class="dpr-home-dashboard-count">AI</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<p>今日完成6篇速读、0篇精读，重点扫过驾驶VLA基准、约束对齐检索与多LLM安全架构三个方向。最值得看的是7.0分的GWMDriveVLA——驾驶视觉-语言-动作模型的综合基准；其次可留意CA-RAG的约束对齐长文生成与Trident的三LLM智能体安全架构。建议普通读者先读GWMDriveVLA把握评测脉络，再按兴趣浏览另两篇的摘要与结论。</p>
+<p>今日速读 1 篇，聚焦知识图谱证据检索新方法 SHREK（6.0/10）。其“跳链打分”思路值得关注，适合想提升图谱检索证据排序的读者了解。建议普通读者先读摘要与实验部分，判断是否契合你的图谱问答场景。</p>
   </div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-deep-card">
@@ -91,12 +91,12 @@
       <span class="dpr-home-dashboard-kicker">今日累计</span>
       <h3 class="dpr-home-dashboard-title">速读推荐</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">6 篇</strong>
+    <strong class="dpr-home-dashboard-count">1 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="GWMDriveVLA: A Comprehensive Benchmark for Driving Vision-Language-Action Models">GWMDriveVLA: A Comprehensive Benchmark for Driving Vision-Language-Action Models</span></li><li><span class="dpr-home-dashboard-paper-title" title="CA-RAG: Constraint-Aligned Retrieval for Structurally Faithful Long-Form Generation">CA-RAG: Constraint-Aligned Retrieval for Structurally Faithful Long-Form Generation</span></li><li><span class="dpr-home-dashboard-paper-title" title="Trident: A Tri-LLM Architecture for Securing Dynamic Agentic AI Systems">Trident: A Tri-LLM Architecture for Securing Dynamic Agentic AI Systems</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="SHREK: Scoring Hop-chains for Retrieval of Evidence over Knowledge Graphs">SHREK: Scoring Hop-chains for Retrieval of Evidence over Knowledge Graphs</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">kg-rag-agent <strong>4</strong></span><span class="dpr-home-dashboard-tag">self-driving <strong>2</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">kg-rag-agent <strong>1</strong></span></div>
 </section>
 </div>
 
