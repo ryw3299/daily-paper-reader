@@ -1,0 +1,1691 @@
+Title: Loop2Scenic: A Self-Refining Agentic Framework with Closed-Loop Visual Feedback for Multimodal Safety-Critical Driving Scenario Generation
+
+URL Source: https://arxiv.org/pdf/2612.02878v1
+
+Published Time: Thu, 03 Dec 2026 01:36:38 GMT
+
+Number of Pages: 35
+
+Markdown Content:
+# Loop2Scenic: A Self-Refining Agentic Framework with Closed-Loop Visual Feedback for Multimodal Safety-Critical Driving Scenario Generation 
+
+## Yuan Gao 1,∗ Chen Li 1,∗ Lim Yung Loon 1 Finn Rasmus Schäfer 1 Felix Jahncke 1
+
+## Mattia Piccinini 1 Qunying Song 2 Sebastian Schmidt 3 Johannes Betz 1
+
+> 1
+
+Professorship of Autonomous Vehicle Systems, Technical University of Munich, Munich, Germany 
+
+> 2
+
+University College London, University of London, United Kingdom 
+
+> 3
+
+Data Analytics and Machine Learning Group, Technical University of Munich, Munich, Germany 
+
+## Abstract 
+
+Scenario-based testing of automated driving systems must cover safety-critical corner cases, which are difficult to col-lect on real roads and laborious to script in simulation. Ex-isting methods use language models to generate programs in Scenic, a human- and machine-readable domain-specific language (DSL) for representing driving scenarios. How-ever, generating diverse, executable scenarios that faithfully reflect the user’s query remains challenging. We present 
+
+Loop2Scenic , a self-refining agentic framework for mul-timodal driving scenario generation with closed-loop vi-sual feedback, uniquely combining text, image, and video inputs with retrieval-augmented generation. Given a text, image, or video query, it retrieves a Scenic program as a seed and executes it in CARLA. A vision-language model (VLM) critic evaluates rendered views and actor trajecto-ries against query-derived criteria, guiding program accep-tance, targeted repair, or regeneration. Further, we intro-duce a multimodal benchmark of 250 queries across five input modalities with human-written criteria for evaluat-ing whether generated scenarios match their queries. On this benchmark, five-round Loop2Scenic achieves a compi-lation success rate (CSR) of 100% and framework accuracy (FA) of 80 .2% , outperforming four state-of-the-art (SOTA) methods using the same underlying model. The strongest baseline achieves 65 .2% CSR and 54 .5% FA. Mean sce-nario quality rises from 70 .5% at zero rounds to 79 .0% at three and 80 .2% at five. Further, Loop2Scenic achieves ob-served mean SafeBench scores 2.7–14 .1% lower than the four baselines on matched queries, averaged over three re-inforcement learning (RL) policies, indicating more critical scenarios. We further evaluate driving systems on the gen-erated scenarios, extending Scenic-based closed-loop test-ing from modular systems to vision-language-action (VLA) driving stacks and from non-reactive to reactive traffic. Project page: https:// tum-avs.github.io/ Loop2Scenic/       
+
+> *Equal contribution. LLM Scenario DSL
+> VLM Scenario DSL
+> Loop2Scenic
+> Open-Loop
+> Simulator
+> Query VLM Scenario DSL Simulator
+> Code
+> Query
+> VLM Critic
+> Simulator
+> Video
+> SOTA
+> Query
+> Semi-Loop
+> Multimodal Retrieval
+> Repair Regenerate
+
+Figure 1. Scenic scenario generation with open-loop (top), semi-loop (middle), and Loop2Scenic’s multimodal retrieval and VLM-based visual feedback for repair and regeneration (bottom). 
+
+## 1. Introduction 
+
+Safety-critical scenarios can reveal failures in Autonomous Driving Systems (ADSs) that routine driving may not ex-pose, making them important for evaluating robustness. Collecting these rare events on public roads is costly, while deliberately reproducing them poses unacceptable safety risks. Simulation platforms such as CARLA [10] there-fore provide a controllable environment for safety-critical testing. Manual scenario creation, for example as Scenari-oRunner Python scenarios [6], is time-consuming, limiting benchmark coverage. CARLA Leaderboard 2.0 includes 39 
+
+predefined scenarios [5, 21], while Bench2Drive includes 
+
+44 [21]. To simplify scenario creation, Domain Specific Lan-guages (DSLs) such as Scenic [13] provide a structured representation of driving scenarios that both humans and language models can read. However, manually creating valid Scenic programs requires knowledge of Scenic syntax and simulator-specific constraints. Large Language Models 1arXiv:2612.02878v1 [cs.CV] 1 Dec 2026 (LLMs) offer a way to automate Scenic program generation. For example, in ChatScene [62], LLMs interpret natural-language scenario descriptions and guide the retrieval and assembly of validated code snippets into Scenic programs. However, existing language-model-based frameworks face two recurring limitations in generating executable Scenic programs that match multimodal queries (Fig. 1). 
+
+1) Limited query-alignment feedback. Open-loop meth-ods [17, 62] generate or assemble Scenic programs for exe-cution in CARLA without using rendered scenarios to guide refinement. Code-feedback loops [11, 36] use compiler or runtime errors to improve executability, but these checks do not establish whether the rendered scenario matches the query . 2) Limited multimodal retrieval. Methods such as Talk2Traffic [47] use a Vision-Language Model (VLM) to convert visual inputs into text and retrieve code snippets in-dexed by text alone , which ignores how a stored scenario unfolds in simulation. To address both, we present Loop2Scenic , a self-refining agentic framework combining multimodal retrieval with VLMs serving as Scenic generator and visual critic. The framework retrieves a Scenic program as a seed and ex-ecutes it in CARLA. Unlike compiler or runtime checks, the VLM critic evaluates query alignment using rendered bird’s-eye views (BEV) and first-person views (FPV), to-gether with actor trajectories. Its feedback guides iterative refinement loops with three options: use the retrieved pro-gram directly, repair specific scenario elements, or regen-erate the program. The generated scenarios also support closed-loop testing of Reinforcement Learning (RL) poli-cies and Vision-Language-Action (VLA) driving stacks un-der non-reactive and reactive traffic. Thus, Loop2Scenic combines closed-loop scenario generation with downstream closed-loop testing, uniquely supporting multimodal input, multimodal retrieval, visual self-refinement, and reactive traffic among the compared methods (Tab. 1). Our contri-butions are: 1. We propose Loop2Scenic, a self-refining, closed-loop pipeline for safety-critical driving scenario genera-tion , combining multimodal retrieval and VLM feed-back to refine Scenic programs. 2. We introduce a multimodal benchmark of 250 safety-critical queries across five input modalities from simulator-generated and real-world sources, and eval-uate Loop2Scenic and four State-of-the-Art (SOTA) methods on the same query set. 3. We evaluate Loop2Scenic against four SOTA scenario generation methods on executability, query alignment, and scenario criticality, and assess three modular driving systems and three VLA driving stacks through closed-loop testing on the generated scenarios under both non-reactive and reactive traffic. 
+
+Table 1. Comparison of Scenic scenario generation methods. 
+
+Loop2Scenic is the only compared method combining multi-modal input and RAG with iterative generation and reactive traffic.                                                            
+
+> Paper UI Input RAG G Loop Bench. TI V T C S V
+> Assemble  ChatScene (CVPR’24) ✗✓ ✗ ✗ ✗ ✓ ✗ ✗ CExt-Scenic (arXiv’26) ✗✓ ✓ ✗ ✗ ✗ ✗ ✗ CTrafficAlign (CVPR’26) ✗✓ ✗ ✗ ✗ ✗ ✗ ✗ C
+> Generation
+> ScenicNL (COLM’24) ✗✓ ✗ ✗ ✗ ✓ ✗ ✗ FDashcam2Sim (arXiv’24) ✗✗ ✗ ✓ ✗ ✗ ✗ ✗ FTalk2Traffic (CVPRW’25) ✓✓ ✓ ✗ ✗ ✓ ✗ ✗ CRubavicius et al. (ECAIW’25) ✓✓ ✗ ✗ ✗ ✓ ✗ ✗ FNL2Scenic (arXiv’25) ✗✓ ✗ ✗ ✗ ✓ ✗ ✗ FScenGE (AAAI’26) ✗✓ ✗ ✗ ✓ ✗ ✗ ✗ FARISE (IV’26) ✗✓ ✗ ✗ ✗ ✓ ✗ ✗ CChat2Scenic (IROS’26) ✓✓ ✗ ✗ ✓ ✓ ✗ ✗ ID-V2S (arXiv’26) ✗✗ ✗ ✓ ✗ ✗ ✗ ✗ F
+> Ours ✓✓ ✓ ✓ ✓ ✓ ✓ ✓ I
+> UI: user interaction. Input: T text, I image/sketch, V video. Retrieval-Augmented Generation (RAG): T text, C code examples, S seed program, V video. G: F full DSL, C separate scenario components, I iterative generation. Loop: open, code checks/human, indirect visual feedback, direct VLM feedback. Bench.: none, modular ADS, plus end-to-end (E2E) models, plus reactive traffic.
+
+## 2. Related Work 
+
+2.1. Language Models for Scenario Generation 
+
+Driving scenarios in CARLA [10] can be defined through the Python API [6], OpenSCENARIO XML [2], or Scenic [13]. We focus on Scenic, whose probabilistic DSL explicitly encodes scenario components and constraints, providing a common representation for program generation, targeted refinement, and execution in CARLA. Tab. 1 com-pares Scenic generation methods by multimodal input and retrieval, program construction, feedback, and ADS evalua-tion. 
+
+Program generation. ChatScene [62], Ext-Scenic [42], and TrafficAlign [52] assemble programs from prede-fined snippets, templates, or mappings, limiting gener-ation to what these resources support. ScenicNL [11], NL2Scenic [3], and D-V2S [26] generate complete pro-grams, requiring correct syntax and consistency across sce-nario components. Talk2Traffic [47] generates components separately. Chat2Scenic [17] uses iterative component gen-eration , conditioning each component on previously gen-erated code to improve compatibility and compilation suc-cess. However, generation remains open-loop and text-only. Programs are neither executed nor repaired, so incorrect or misaligned components persist in the output. Loop2Scenic addresses this through iterative self-refinement. 
+
+Feedback. Code checks: ScenicNL [11] and ARISE [36] use compiler or execution errors for correction, addressing executability rather than rendered query alignment. Human feedback: Talk2Traffic [47] and conversational Scenic ed-itors [41] rely on users to inspect simulations and request changes. Indirect visual feedback: Dashcam-to-Sim [33] 2Interactive Module  RAG Module        
+
+> Code Retriever
+> Description Embedding Database Top-3 Snippet
+> Scenario Retriever
+> Embedding Database Top-1 Scenario
+> User Query
+> Text
+> Image
+> Video
+
+Generation Module  
+
+> Weather
+> Road Side
+> Spatial Relation
+> Restrictions
+> Header Generator
+> Map Temporary
+> Modification
+> Map
+> Restrictions Road Side Spatial Relation
+> Error Resolver
+> Locate Error
+> Weather
+> Ego
+> Component Generator
+> DSL Database Scenario Database
+> Scenic Code Snippet
+
+Evaluation Module 
+
+> CARLA Execution
+> VLM Critic
+> Road Layout
+> Final
+> Scenic Program
+> Criticality Tuning
+> (SafeBench)
+> Closed-Loop
+> ADS Testing
+> RL Policies
+> VLA Stacks
+> Non-Reactive &
+> Reactive Traffic
+
+Downstream Tests            
+
+> Closed-Loop
+> Iteration VLM Interpreter
+> Adversarial Objects Ego Temporary Modification Multi-Input
+> Scenic Description Video
+> Adversarial Objects Error Solver Traffic Infrastructure Static Objects Dynamic Actors Environment
+> Decision
+> Accept Repair Regenerate
+> Error Message Feedback QI˜TQ
+> Qvid
+> Qimg
+> ϕPi⋆
+> P0
+> Ds
+> PiTiVi
+> Dcode
+> xi
+> Ic
+> ψRc
+> κFIX
+> νt
+> s±
+> t
+> ˆst≥τs+
+> t≥τlo
+> s+
+> t<τ lo
+> ξt
+> Ct
+> Query / Interpretation
+
+Figure 2. Loop2Scenic overview. The Interactive Module interprets multimodal queries, and RAG Module retrieves seed Scenic programs and code snippets. After CARLA execution, the Evaluation module’s VLM critic assesses query alignment and either accepts the program or guides the Generation Module to repair its components or regenerate it. Final programs support closed-loop ADS testing. 
+
+converts differences between VLM-predicted video fea-tures into revision feedback through a rule-based similarity check. However, these feedback mechanisms do not directly evaluate rendered scenarios against query-specific criteria using a VLM. Loop2Scenic addresses this gap through di-rect VLM evaluation that identifies query mismatches and guides Scenic program repair. 
+
+Multimodal input and retrieval. D-V2S [26] generates from video descriptions, Ext-Scenic [42] extracts an inter-mediate DSL from sketches and narratives, and Dashcam-to-Sim [33] generates directly from video. Talk2Traffic [47] converts visual inputs into text for snippet retrieval. Loop2Scenic matches interpreted query text against stored description–video representations linked to Scenic pro-grams. Original query images and videos are embedded to-gether with the interpreted query text for retrieval. 
+
+Driving evaluation. Tab. 1 compares how generated sce-narios are used to test driving systems. ChatScene [62], Talk2Traffic [47], TrafficAlign [52], and ARISE [36] eval-uate RL policies in SafeBench [60]. Ext-Scenic [42] tests Autoware [22], while ScenGE [30] also evaluates the end-to-end (E2E) LMDrive system [46]. However, none of the compared methods reports both VLA evalu-ation and closed-loop ADS testing under reactive traffic. Loop2Scenic addresses these gaps by evaluating three mod-ular driving systems and three VLA driving stacks through closed-loop testing under non-reactive and reactive traffic. 
+
+2.2. Self-Refining Agents 
+
+Self-refining agents use feedback to improve subsequent at-tempts, through direct output revision in Self-Refine [31] or retained reflections in Reflexion [48]. In autonomous driving, DiLu [59] updates experience memory and Agent-Driver [32] revises trajectories after collision checks. Evo-Drive [35] focuses on adversarial scenario generation, evolving generators to expose driving-policy failures while preserving realism, but does not target alignment with a user’s multimodal query. Loop2Scenic addresses this gap by iteratively refining Scenic programs using VLM feed-back on rendered views and actor trajectories to align the generated scenarios with the user’s multimodal query. 
+
+## 3. The Loop2Scenic Framework 
+
+To address the limited query-alignment feedback and mul-timodal retrieval, we propose Loop2Scenic. Its four mod-ules combine multimodal retrieval with execution and vi-sual feedback to generate Scenic programs that align with the user’s query (Fig. 2). The Interactive Module interprets queries containing any combination of text, images, and videos. The RAG Module uses this interpretation for multi-modal seed-program retrieval , matching the query against scenario descriptions and rendered videos, and separately retrieves code snippets. After CARLA executes the seed scenic program, the Evaluation Module checks whether the rendered scenario matches the query, using a critic VLM to assess the rendered videos alongside actor trajectories. The framework can return the program directly or ask the 3Generation Module to repair specific scenario components or regenerate the program, starting a self-refining cycle. Each revision is executed and evaluated again. 
+
+3.1. Query Interpretation 
+
+Within the Interactive Module , a user query Q =(Qtxt , Q img , Q vid ) contains text, images, or video in any combination. The VLM Interpreter extracts eight scenario elements following the order and labels in Fig. 2. W speci-fies Weather , E describes the Ego vehicle and its maneuver, and O describes Adversarial objects and their behaviors. 
+
+TM represents Temporary Modification , such as barriers, while R describes Road Side structures, such as buildings. 
+
+SR captures Spatial Relation , including road layout and ac-tor placement. C specifies Restrictions on initial conditions and termination, and M selects the CARLA Map .The VLM Interpreter converts the query into a structured interpretation I, relating it to scenario elements: 
+
+I = INTERPRETER (Q) =   IG
+
+|{z} 
+
+> header
+
+, IL
+
+|{z} 
+
+> content
+
+, IS
+
+|{z} 
+
+> summary
+
+,IL = ( IE , I O , I TM , I R, I SR , I C ).
+
+(1) Here, the program header specification IG contains inter-preted weather IW , map IM , and simulator-header settings. The scenario content IL describes the remaining six ele-ments, while IS summarizes the query. This interpretation guides retrieval and code generation. 
+
+3.2. Retrieval 
+
+Loop2Scenic retrieves complete Scenic programs as seeds and reusable code snippets as generation examples. Each corpus has its own embedding model and Milvus [57] index. 
+
+Seed program retrieval. We retrieve a starting program from a corpus of Ns = 200 entries, 
+
+Ds = {(Ti, V i, P i)}Ns
+
+> i=1
+
+. (2) Each entry contains a Scenic program Pi, its text descrip-tion Ti, and a BEV video Vi rendered by executing Pi in CARLA. We use Qwen3-VL-Embedding-2B [27], denoted 
+
+ϕ, to embed each description and video together offline. For retrieval, we combine the interpreted descriptions 
+
+IS , I E , I O , I SR , I C into the query text eTQ. The encoder embeds this text together with the available original query images Qimg and videos Qvid . Following the retrieval se-quence in Fig. 2, we compare this multimodal query em-bedding with the stored description–video embeddings and select the Top-1 Scenic program by cosine similarity: 
+
+i⋆ = arg max 
+
+> 1≤i≤Ns
+
+cos 
+
+
+
+ϕ( eTQ, Q img , Q vid ), ϕ (Ti, V i)
+
+
+
+. (3) We adapt the selected seed Pi⋆ ’s header to IG before exe-cution. Retrieval comparisons are in Appendix B. 
+
+Code snippet retrieval. For component generation and iterative self-refinement, the Code Retriever in Fig. 2 supplies few-shot Scenic code examples from the DSL Database . The database contains 922 typed snippets and records 145 source IDs, 
+
+Dcode = {(di, x i, ℓ i)}Ncode  
+
+> i=1
+
+, Ncode = 922 . (4) Each entry contains a short natural-language description di,its corresponding Scenic code snippet xi, and a component-type label ℓi. We embed the descriptions offline using the text encoder ψ, all-MiniLM-L6-v2 [39], and store the em-beddings in a separate Milvus index. For each scenario component c ∈{E, O, TM , R, SR , C }, we take its interpreted description 
+
+Ic from the scenario content IL. The Code Retriever filters candidates by snippet type, where f (c) maps component c
+
+to its database type, and selects up to three candidates with the highest cosine similarity between ψ(Ic) and ψ(di):
+
+(ic
+
+> 1
+
+, i c
+
+> 2
+
+, i c
+
+> 3
+
+) = top 3  
+
+> i∈{ 1,...,N code }
+> ℓi=f(c)
+
+cos( ψ(Ic), ψ (di)) . (5) The retrieved snippet set Rc = {xic 
+
+> 1
+
+, x ic 
+
+> 2
+
+, x ic 
+
+> 3
+
+} guides Scenic code generation and repair in the Generation Mod-ule (Sec. 3.4). For components containing multiple actors or objects, retrieval is performed separately for each item using its interpreted description. 
+
+3.3. Evaluation – Execution and Visual Criticism 
+
+Loop2Scenic refines programs over rounds t = 0 , . . . , t max ,starting from the retrieved seed P0 = Pi⋆ . Each candidate 
+
+Pt is checked for executability and, if permitted, executed in CARLA. CARLA records BEV , labeled top-down , and FPV 
+
+views, together with actor trajectories . We denote observa-tions by νt and execution errors by ξt. If execution fails, 
+
+ξt guides program repair (Sec. 3.4). Otherwise, the VLM critic evaluates νt against the user query Q.
+
+VLM critic assessment. The VLM critic derives query-specific criteria once and reuses them across refinement rounds. Criteria check properties of scenario elements, such as weather W , ego E, adversarial objects O, and temporary modifications TM . Each entity η has one or more criteria 
+
+j describing its required properties. For example, a motor-cycle is one entity, with separate criteria for its type, initial position, and motion. For scoring, criteria are grouped into 
+
+five evaluation layers , indexed by λ and adapted from the layered scenario model [43]: Road Layout , Traffic Infras-tructure , Static Objects , Dynamic Actors , and Environment 
+
+(Fig. 2). Road layout, traffic infrastructure, and environment each form one entity for aggregation. The critic derives cri-teria from the query text, falling back to the interpreted sce-nario content IL and summary IS when text is absent or yields no criteria. 4TI3: NHTSA 2.4% 
+
+> Vehicle is leaving a parked position in a rural area at night, under clear weather conditions; and encounters an animal at a non-junction area.
+
+T1: VVM 10.8% 
+
+> The ego car travels straight forward within its lane. It approaches a leading adversarial object that is overlapping its lane to the left.
+
+T2: CARLA 
+
+Leaderboard 4% 
+
+> The leading vehicle decelerates suddenly due to an obstacle and the ego-vehicle must perform an emergency brake.
+
+I5: C-ICAP 1.6% 
+
+I1: VVM 10%  I2: CoLMDriver 4.4%  I3: NHTSA 2.4% 
+
+I4: Euro NCAP 1.6% 
+
+TV2: DoTA 7.2% 
+
+> The ego vehicle is forced under a sudden emergency braking scenario due to the vehicle directly ahead locking its brakes to avoid a congested lane bottleneck, resulting in a rear-end collision.
+
+TV1: MetaDrive 8.4% 
+
+> As the ego vehicle enters and proceeds across the junction, two adversary vehicles initially approaching from the right arm execute right turns.
+
+V1: MetaDrive 9.6%  V2: DoTA 9.6%  V3: Hi-Drive 0.8% 
+
+TV3: Euro NCAP 3.6% 
+
+> A collision in which a vehicle turns across the path of an oncoming vehicle travelling at constant speed, and the frontal structure of the vehicle strikes the front structure of the other.
+
+TV4: Hi-Drive 0.8% 
+
+> The ego vehicle is following a lane and another object is doing a cut-in that results in a rear-end conflict.
+
+TI1: VVM 10% 
+
+> The blue ego car stands at the intersection while the pink adversarial car drives straight across from left to right.
+
+T4: UN 2% 
+
+> The ego vehicle initiates a driver-requested lane change on a multi-lane road, but must detect ……
+
+T3: NHTSA 3.2% 
+
+> As the ego vehicle enters and proceeds across the junction, two adversary vehicles initially approaching from the right arm execute right turns.
+
+TI2: CoLMDriver 4% 
+
+> In an urban environment, the ego car drives straight forward along a multi-lane road structure. Meanwhile, an adversarial car occupies the adjacent straight lane just ahead of the ego car.
+
+Loop2Scenic Bench 
+
+TI5: UN 0.8% 
+
+> Oncoming is a scenario in which a car (red) approaches the ego vehicle (green) from the opposite direction and drives past the ego vehicle in a straight, unidirectional road.
+
+TI4: C-ICAP 2% 
+
+> The test road shall be an intersection with at least two-way two lanes. The VUT goes straight. There is a VT ahead the VUT, and a stationary horizontal shared bicycle at the zebra crossing.
+
+Image-Only 
+
+> Text-Video
+> Text-Image
+> Text-Only
+> Video-Only
+
+250 Scenarios 
+
+> V1
+
+V2 
+
+V3 
+
+> TV1
+> TV2
+> TV3
+> TV4
+
+I1 
+
+I2 
+
+I3 
+
+I4 I5 
+
+> TI1
+> TI2
+> TI3
+> TI4
+
+T1 
+
+> T2
+> T3
+> T4
+> TI5 Lane change Static cut-in Parallel-lane Hazard cut-in Merge slow traffic Overtake oncoming Lane drift Cut-out Highway cut-in Exit traffic area Highway exit Emergency avoid Follow lead Hard brake Heavy vehicle Side-lane hazard Parked obstacle Construction Parked obs.·2way Constr.·2way Control loss Accident Accident·2way Side hazard·2way Non-sig L-turn Sig L-turn Unsignal. turn U-turn Roundabout Sig R-turn Invading turn Turning route Stop-sign turn Non-sig R-turn Non-sig L-turn·flow Perp. crossing T-junction Parallel-entry cross Junction cut-in Oncoming priority Blocked intersect. Oncoming red-light Oncoming L-turn Pedestrian cross. Reversing Parking exit Animal on road Turn+pedestrian Parking+pedestrian Dynamic crossing
+
+04812 16 20 24 28 Count 
+
+29% 23% 18% 18% 13% 
+
+Loop2Scenic Bench 
+
+Lane change / cut-in Braking / obstacle Junction turning Right-of-way VRU / parking Figure 3. The 250 -query Loop2Scenic benchmark. Inputs and sources (top), coverage (bottom). VRU denotes vulnerable road user. 
+
+For candidate Pt, the critic assesses the rendered views and actor trajectories νt. For each criterion j, it assigns lower and upper satisfaction bounds (v−
+
+t,j , v +
+
+t,j ) = (1 , 1) if met, (0 , 0) if unmet, and (0 , 1) if unobservable. We average the lower and upper verdict bounds separately across cri-teria for each entity, across entities within each evaluation layer, and finally across applicable layers, 
+
+s±
+
+t = 100 mean λ mean η∈λ mean j∈η v±
+
+t,j ∈ [0 , 100] . (6) This yields lower and upper scalar scores s−
+
+t , s +
+
+t ∈ [0 , 100] ,with ± denoting separate aggregation over entities and lay-ers with applicable criteria. Only entities and layers with applicable criteria contribute. Unobservable criteria count as unmet in s−
+
+t and met in s+
+
+t .
+
+Feedback for refinement. The acceptance threshold is 
+
+τ . To encourage safety-critical interactions, we prevent ac-ceptance of recordings that are too short or keep actors too far apart. Specifically, we cap the adjusted acceptance score at ˆst = min( s−
+
+t , τ −10) if the recording lasts less than 5 s or the minimum measured ego-to-actor distance exceeds 40 m. Otherwise, ˆst = s−
+
+t . Missing measurements do not trigger this check. Unmet criteria are mapped to the scenario com-ponents that may require revision, forming the repair set 
+
+Ct. Simulation duration and actor-distance checks can add components to this set. The critic accepts a candidate when 
+
+ˆst ≥ τ , requiring sufficient alignment without credit for unobservable criteria. Acceptance at t = 0 returns the re-trieved seed directly. Otherwise, the upper score s+
+
+t , which counts unobservable criteria as met, determines the next ac-tion using a second threshold τlo < τ . The critic selects 
+
+repair when s+
+
+t ≥ τlo and regeneration when s+
+
+t < τ lo .The Generation Module carries out this decision (Sec. 3.4). More details appear in Appendix E. 
+
+3.4. Program Generation and Refinement 
+
+Following the critic’s decision, repair regenerates compo-nents listed in both the input interpretation and the repair set Ct, while retaining the remaining components. Regener-ation generates all components in IL. Both use interpreted descriptions, retrieved code examples, and previously as-sembled components. 
+
+Iterative component generation. The Header Genera-tor uses IG to construct the program header. The Compo-
+
+5Retrieved seeds 
+
+Temporary Modification : Construction Zone   
+
+> input
+> ×no construction zone
+> SQ 66.7%
+> Re fi ned scenarios
+> ✓barriers added
+> SQ 100.0%
+
+Dynamic Objects : Ego Direction   
+
+> input
+> start
+> ×turns left
+> EGO
+> SQ 50.0%
+> start
+> ✓turns right
+> EGO
+> SQ 100.0%
+
+Dynamic Objects : Crossing Motorcycle     
+
+> input
+> ×no motorcycle
+> SQ 58.3%
+> ✓motorcycle crosses
+> SQ 100.0% Figure 4. Examples of visual refinement. Retrieved seeds (top) and refined scenarios (bottom). SQ denotes Scenario Quality.
+
+nent Generator then assembles spatial relations SR , ego 
+
+E, adversarial objects O, roadside structures R, temporary modifications TM , and restrictions C in the order shown in Fig. 2. Each generation step receives Ic, retrieved snippets 
+
+Rc, and the Scenic code assembled so far as prompt con-text. This code, denoted P ≺ct+1 , contains the header and pre-viously generated or extracted components, allowing later components to reference earlier definitions. For each popu-lated component c, the refinement update is 
+
+pct+1 =
+
+(EXT (Ic, P t, P ≺ct+1 ) if s+ 
+
+> t
+
+≥ τlo , c / ∈ C t,
+
+GEN (Ic, Rc, P ≺ct+1 ) otherwise. (7) Here, pct+1 denotes the Scenic code for component c in the next candidate. E XT and G EN are prompting operations per-formed by the Component Generator’s language model :EXT extracts an existing component from the current pro-gram, while G EN generates a component from its inter-preted description, retrieved snippets, and previously as-sembled code. The Code Retriever selects up to three Scenic snippets matched to the component description as few-shot examples for the Component Generator, implementing Code-Retrieval In-Context Learning (CodeICL; Sec. 3.2). 
+
+Execution-error repair. After each update, the Er-ror Resolver (Fig. 2) makes up to three additional F IX 
+
+calls for compilation or sampling failures outside the re-finement budget. Persistent failures skip simulation. If execution fails, Locate Error κ identifies a component from diagnostics ξt, and the resolver computes Pt+1 =
+
+FIX (Pt, ξ t, κ (ξt)) , consuming one refinement update. 
+
+Stopping and output selection. Revisions passing the checks are executed and, if successful, assessed again. The loop stops when ˆst ≥ τ or after tmax updates. Among scored programs without execution errors, it returns the one with the highest ˆst, preferring the latest revision on ties. If none exists, it returns the latest error-free revision or at-tempts the original stored seed as a fallback. 
+
+Prompting techniques. We focus on an agentic frame-work that coordinates query interpretation, retrieval, gen-eration, and evaluation through prompting. Earlier-pipeline prompting ablations appear in Appendix D, critic criteria in Appendix E, and prompt descriptions in Appendix F. 
+
+## 4. Loop2Scenic Bench 
+
+The compared SOTA methods lack a unified multimodal benchmark for scenario executability and query alignment. For example, Chat2Scenic [17] benchmarks only 123 text-based queries. We therefore curate 250 safety-critical driv-ing queries across five input modalities , with 50 each for text, image, image–text, video, and video–text (Fig. 3, top). The queries draw from 14 public sources , including sim-ulator renders [7, 28, 29, 49], scenario catalogs [56], regu-lations and testing protocols [9, 12, 34, 54], and real-world crash videos [61]. No benchmark input file duplicates one in the audited Scenario Database .Fig. 3 (bottom) summarizes 301 scenario-type tags across the 250 queries, covering lane changes and cut-ins (85 queries), braking and obstacles ( 59 ), junction turning (52 ), right-of-way interactions ( 48 ), and vulnerable road users and parking ( 37 ). Categories overlap, with 30 queries spanning multiple categories. Using this benchmark, we compare the quality of scenarios generated by Loop2Scenic and four SOTA methods in Sec. 5. Construction and overlap audit: Appendix C. 
+
+## 5. Experiments 
+
+We evaluate generated-scenario quality and safety-criticality, and conduct closed-loop ADS testing with three VLA driving approaches and three RL policies. 
+
+5.1. Experimental Setup 
+
+Compared methods and settings. We compare Loop2Scenic with four SOTA methods with publicly available code: ChatScene, ScenicNL, NL2Scenic, and Chat2Scenic (Tab. 1). All five methods use Qwen3.8-Max [38] (thinking). For image-only and video-only 6Table 2. Scenic generation comparison and ablations. 
+
+Scenario Alignment (%) ↑
+
+Method GSR(%) ↑ CSR(%) ↑ RT(s) ↓ Tokens ↓ RD ↑ TI ↑ TM ↑ DO ↑ EN ↑ SQ ↑ FA(%) ↑
+
+ChatScene [62] (retrieval-assemble, components) 87.6 29.2 839 24,871 90.2 75.0 87.5 58.6 86.7 76.6 22.4 ScenicNL [11] (generation, full DSL) 100.0 29.6 851 33,936 83.1 61.1 91.7 66.3 91.4 78.1 23.1 NL2Scenic [3] (generation, full DSL) 97.2 26.4 899 30,575 96.5 75.0 83.3 83.7 93.1 90.6 23.9 Chat2Scenic [17] (generation, iterative components) 100.0 65.2 1274 74,893 91.1 80.0 71.9 71.2 96.4 83.6 54.5 Loop2Scenic (without retrieval and loop) 100.0 60.8 260 97,917 91.9 73.1 53.6 68.3 99.4 83.0 50.5 Loop2Scenic (without loop, 0 rounds) 100.0 100.0 533 73,119 86.0 79.1 40.0 44.7 96.3 70.5 70.5 Loop2Scenic (full, 1 round) 100.0 100.0 619 121,799 87.2 70.9 62.5 55.1 98.3 75.7 75.7 Loop2Scenic (full, 3 rounds) 100.0 100.0 862 204,417 88.0 73.3 65.0 62.2 98.3 79.0 79.0 Loop2Scenic (full, 5 rounds) 100.0 100.0 1085 279,516 88.8 75.6 80.0 63.6 98.8 80.2 80.2  
+
+> 250 queries, Qwen3.8-Max. GSR/CSR: Generation/Compilation Success Rate. FA: Framework Accuracy. RT: Response Time. SQ: Scenario Quality. RD: Road Layout. TI: Traffic Infrastructure. TM: Temporary Modifications. DO: Dynamic Objects. EN: Environment. Rounds: refinement updates (default: five). Costs cover model calls per program.
+
+Table 3. Safety-criticality evaluation with SafeBench. 
+
+Safety Functionality Etiquette vs. Loop2Scenic (same queries, 5 rounds) ∗
+
+Method N CR ↑ RR ↑ SS ↑ OR ↑ RF ↓ Comp ↓ TS ↑ ACC ↑ YV ↑ LI ↑ OS ↓ SAC ↓ PPO ↓ TD3 ↓ OS ↓
+
+ChatScene [62] 73 0.290 0.062 0.062 0.020 0.894 0.619 0.079 0.297 0.194 0.053 0.804 0.767/ 0.646 0.832/ 0.684 0.812/ 0.756 0.804/ 0.695 
+
+ScenicNL [11] 73 0.329 0.167 0.014 0.022 0.830 0.496 0.064 0.323 0.196 0.082 0.769 0.711/ 0.631 0.799/ 0.705 0.796/ 0.792 0.769/ 0.709 
+
+NL2Scenic [3] 64 0.247 0.148 0.049 0.021 0.857 0.688 0.121 0.297 0.281 0.090 0.814 0.755/ 0.624 0.850/ 0.681 0.837/ 0.793 0.814/ 0.699 
+
+Chat2Scenic [17] 162 0.325 0.299 0.069 0.012 0.819 0.559 0.087 0.307 0.220 0.080 0.754 0.710/ 0.681 0.769/ 0.739 0.784/ 0.782 0.754/ 0.734 
+
+Loop2Scenic (3 rounds) 250 0.357 0.317 0.063 0.015 0.814 0.566 0.087 0.322 0.203 0.109 0.737 0.679 0.733 0.799 0.737 Loop2Scenic (5 rounds) 250 0.373 0.331 0.066 0.017 0.814 0.536 0.085 0.326 0.198 0.104 0.725 0.667 0.711 0.798 0.725       
+
+> N: available scenarios. CR: Collision Rate. RR: Red-Light-Running. SS: Stop-Sign-Running. OR: Out-of-Road Distance. RF: Route-Following Stability. Comp: Route Completion. TS: Time. ACC: Acceleration. YV: Yaw Velocity. LI: Lane Invasion. OS: Overall Score. Mean over SAC, PPO, and TD3 after tuning against SAC. Arrows indicate greater scenario criticality. ∗Baseline rows report baseline/Loop2Scenic OS on the baseline’s Nqueries. Loop2Scenic rows report OS on all 250 queries.
+
+queries, a VLM generates textual descriptions for the text-based baselines. Loop2Scenic uses tmax = 5 , τ = 90 ,and τlo = 60 . See Appendix A for details. 
+
+Generation metrics. Generation Success Rate (GSR) and Compilation Success Rate (CSR) measure the frac-tions of queries yielding generated and executable Scenic programs, respectively. We assess query alignment for ex-ecutable programs. To reduce reliance on manual scoring, we use a separate VLM judge (Qwen3.8-Max) to evaluate all methods against the same human-written criteria (Ap-pendix E). The criteria cover five layers: Road Layout (RD), Traffic Infrastructure (TI), Temporary Modifications (TM), Dynamic Objects (DO), and Environment (EN). Scenario Quality (SQ) averages applicable layer scores over executed outputs. Framework Accuracy (FA) combines query align-ment with execution coverage, assigning zero to queries without executable outputs. With percentage-valued scores, 
+
+FA = CSR × SQ /100 . We report Response Time (RT) and token usage per query. 
+
+Driving metrics. We assess scenario safety-criticality with SafeBench [60], whose Overall Score (OS) aggregates the tested policy’s safety, functionality, and etiquette met-rics (lower is more critical), and driving performance with Bench2Drive [21], using driving score (DS) and success rate (SR) (Appendix G). 
+
+5.2. Scenario Generation 
+
+Qualitative performance. Fig. 4 illustrates how closed-loop visual feedback improves query alignment. Refine-ment adds missing construction barriers, corrects the ego maneuver, and introduces a missing crossing motorcycle. 
+
+Quantitative performance. Tab. 2 compares generation suc-cess, executability, and query alignment. The baselines generate Scenic programs for 87 .6–100% of queries, but achieve only 26 .4–65 .2% CSR. Loop2Scenic achieves both 
+
+100% GSR and 100% CSR across all 250 queries, along-side the highest FA of 80 .2% , compared with 54 .5% for the strongest baseline, Chat2Scenic. Meanwhile, despite multiple refinement rounds and 3.7× higher token usage, Loop2Scenic has comparable measured response time to Chat2Scenic ( 1,085 versus 1,274 s). The following ablation examines the contributions of retrieval and self-refinement. 
+
+Ablation study. Tab. 2 further examines how retrieval and self-refinement contribute to executability and query alignment. 1) Without retrieval and closed-loop refinement, 
+
+direct generation with execution-error repair leaves many queries without executable programs ( 60 .8% CSR). 2) With retrieval but without refinement, seed reuse and fallback achieve full executability, but query alignment remains lim-ited ( 70 .5% FA). 3) With retrieval and closed-loop re-finement, FA increases from 70 .5% without refinement to 775 .7% , 79 .0% , and 80 .2% after one, three, and five rounds, respectively, while CSR remains 100% . From three to five rounds, unchanged retrieved seeds decrease from 97 to 82 ,while repaired seeds increase from 88 to 91 and programs generated from the query increase from 65 to 77 . Thus, the larger budget returns fewer unchanged seeds and more re-vised or regenerated programs. Further analyses appear in Appendix D. 
+
+Takeaway. Multimodal retrieval provides an executable starting point, while closed-loop visual feedback guides component repair and regeneration to improve query align-ment. Together, these mechanisms enable Loop2Scenic to achieve 80 .2% FA, compared with 54 .5% for the strongest baseline under the evaluated pipeline settings. 
+
+5.3. Safety-Critical Testing 
+
+To evaluate scenario safety-criticality, we use SafeBench [60] (Fig. 2, downstream tests), which, following ChatScene [62], adapts each Scenic program to a recorded ego route, tunes its adversarial parameters against a pretrained Soft Actor-Critic (SAC) driving policy [18], and evaluates the resulting scenarios using three state-input RL driving policies: SAC, Proximal Policy Optimization (PPO) [44], and Twin Delayed Deep Deterministic policy gradient (TD3) [16]. Across all 250 generated scenarios, Loop2Scenic achieves a lower observed mean OS than the baselines on their available scenarios (Tab. 3, left). Mean OS decreases from 0.737 at three rounds to 0.725 
+
+at five, indicating more critical scenarios with the larger refinement budget. On matched queries (Tab. 3, right), five-round Loop2Scenic achieves lower OS than all four baselines under each RL policy: relative OS reductions across the four baselines range from 4.1–17 .4% for SAC, 
+
+3.9–19 .9% for PPO, and 0.3–6.9% for TD3, with 2.7–
+
+14 .1% lower policy-averaged OS. Detailed results appear in Appendix G. This trend is consistent with feedback checks that discourage short runs or distant actors (Sec. 3.3). 
+
+Takeaway. Closed-loop feedback combines visual as-sessment with interaction checks to guide self-refinement through targeted repair and regeneration. With five refine-ment rounds, Loop2Scenic achieves the lowest observed OS across three RL policies on matched queries, with policy-averaged scores 2.7–14 .1% lower than the four baselines. 
+
+5.4. Closed-Loop ADS Testing 
+
+After SafeBench adversarial tuning, we use the resulting 
+
+250 scenarios for closed-loop ADS testing, extending non-reactive traffic to reactive traffic . We retain scripted ve-hicles’ Scenic behaviors and constrain their longitudinal control with an Intelligent Driver Model (IDM) term [51], allowing them to brake for actors in their path. Fig. 5 compares the behavior of three VLA driving stacks, Sim-Lingo [40], ORION [14], and OpenDriveVLA [65], in a collision 3.2 s t = 3.2 s   
+
+> no contact t = 3.2 s
+> collision 3.4 s t = 3.4 s
+> no contact t = 3.4 s
+> collision 4.4 s t = 4.4 s
+> collision 4.3 s t = 4.4 s
+> Non-reactive traffic Reactive traffic
+> SimLingo ORION OpenDriveVLA
+
+Figure 5. VLA evaluation in a scenario generated from an image-only query: non-reactive (top) and reactive traffic (bottom). Table 4. Driving performance at three and five rounds.                                                                  
+
+> Policy DS ↑SR (%) ↑Eff. ↑Comf. ↑
+> Non-reactive traffic
+> VLA  SimLingo [40] 43.6 / 39.6 26.6 /23.6 236.8 /231.9 37.8 /41.6
+> ORION [14] 50.1 /48.2 20.6 / 19.6 134.0 / 132.2 10.1 / 9.9 OpenDriveVLA [65] 32.0 / 28.8 9.4 / 7.6 230.1 / 227.3 3.9 / 4.7
+> RL  SAC †[18] 39.3 / 37.4 16.8 / 14.4 236.5 /237.6 41.8 /42.8
+> PPO †[44] 52.4 /47.3 23.8 /17.8 193.1 / 193.5 27.4 / 27.4 TD3 †[16] 46.2 / 43.3 15.8 / 13.8 163.0 / 149.9 38.2 / 39.0
+> Reactive traffic
+> VLA  SimLingo 43.6 / 39.9 27.8 /24.6 252.7 /250.9 39.2 /42.6
+> ORION 51.3 /49.2 21.0 / 20.8 138.9 / 138.0 11.1 / 10.7 OpenDriveVLA 30.8 / 28.2 9.0 / 7.2 241.7 / 239.9 4.5 / 5.1
+> RL  SAC †42.3 / 40.4 19.2 / 17.0 254.9 /253.4 42.0 /42.7
+> PPO †53.6 /49.1 25.0 /20.0 205.9 / 203.4 27.6 / 27.5 TD3 †49.3 / 45.6 19.6 / 16.6 174.8 / 161.3 36.9 / 37.0
+> 3 rounds / 5 rounds. DS: Driving Score. SR: Success Rate. Eff.: Efficiency. Comf.: Comfort. Higher is better for the policy. †State-input RL policies.
+
+generated intersection scenario. Under non-reactive traffic ,another vehicle drives into SimLingo and ORION, while under reactive traffic , braking avoids these contacts. Tab. 4 reports quantitative closed-loop testing results for VLA driving stacks and state-input RL policies. Increasing re-finement from three to five rounds lowers DS by 1.9–5.1
+
+points and SR by 0.2–6.0 percentage points across all driv-ing stacks under both traffic modes. For the five-round sce-narios, reactive traffic generally reduces driving difficulty compared with non-reactive traffic by allowing surround-ing vehicles to brake for actors in their path: DS increases by 0.3–3.0 points and SR by 1.0–2.8 percentage points for five systems. OpenDriveVLA is the exception and has sub-stantially lower SR than the other driving stacks. Detailed protocols appear in Appendix G. 
+
+Takeaway. Scenic-based scenarios can be used for closed-loop testing of both VLA driving stacks and state-input RL policies. The lower DS and SR on five-round sce-narios show that the generated safety-critical scenarios pro-vide stronger stress tests for these driving systems. 86. Conclusion 
+
+We presented Loop2Scenic, a self-refining agentic frame-work combining multimodal retrieval with closed-loop vi-sual feedback for safety-critical scenario generation, along-side a 250 -query benchmark spanning five modalities. Loop2Scenic achieves 100% GSR and CSR and the high-est FA ( 80 .2% versus 54 .5% for the strongest baseline). For matched queries, its SafeBench OS, averaged over three RL policies, is 2.7–14 .1% lower than the four baselines. Gen-erated scenarios enable closed-loop testing of VLA driv-ing stacks and RL motion policies under non-reactive and reactive traffic, with further refinement producing stronger stress tests. Future work will add repair memory. 
+
+## References 
+
+[1] Kamel Alrashedy, Pradyumna Tambwekar, Zulfiqar Haider Zaidi, Megan Langwasser, Wei Xu, and Matthew Gombolay. Generating CAD code with vision-language models for 3D designs. In International Conference on Learning Represen-tations (ICLR) , 2025. 13 [2] ASAM e.V. ASAM OpenSCENARIO: User guide. ASAM standard, https : / / www . asam . net / fileadmin / Standards / OpenSCENARIO / ASAM _ OpenSCENARIO _ BS - 1 - 2 _ User- Guide_V1- 2- 0.html, 2022. Version 1.2.0, released 2022-05-13. 2 [3] Philipp Bauerfeind, Amir Salarpour, David Fernandez, Pe-dram MohajerAnsari, Johannes Reschke, and Mert D. Pesé. David vs. Goliath: A comparative study of different-sized LLMs for code generation in the domain of automotive sce-nario generation. arXiv:2510.14115, 2025. 2, 7, 14 [4] Holger Caesar, Juraj Kabzan, Kok Seang Tan, Whye Kit Fong, Eric M. Wolff, Alex H. Lang, Luke Fletcher, Os-car Beijbom, and Sammy Omari. nuPlan: A closed-loop ML-based planning benchmark for autonomous vehicles. arXiv:2106.11810, 2021. 32 [5] CARLA Team. Get started with CARLA Leaderboard 2.0. https://leaderboard.carla.org/get_started_v2_0/, 2026. Leaderboard 2.0 documentation; accessed 2026-11-12. 1 [6] CARLA Team. Create a new scenario. https://scenario-runner. readthedocs . io / en / latest / creating _ new _ scenario/, 2026. CARLA ScenarioRunner documentation; accessed 2026-11-12. 1, 2 [7] CARLA Team and Embodied AI Foundation. CARLA Au-tonomous Driving Leaderboard. https://leaderboard.carla. org/, 2025. Leaderboard 2.1; accessed 2026-07-27. 6, 17 [8] Jianlyu Chen, Shitao Xiao, Peitian Zhang, Kun Luo, Defu Lian, and Zheng Liu. M3-Embedding: Multi-linguality, multi-functionality, multi-granularity text embed-dings through self-knowledge distillation. In Findings of the Association for Computational Linguistics: ACL 2024 , pages 2318–2335, 2024. 15 [9] China Automotive Technology and Research Center Co., Ltd. (CATARC), Automotive Testing and Evaluation Cen-ter. China Intelligent-connected Car Assessment Programme (C-ICAP), version 1.0. https : / / web. archive . org / web / 20250421011416/https://www.c-ncap.org.cn/article-detail/ 1608635654437126146?type=2, 2022. Released 30 Decem-ber 2022; effective 1 January 2023. Accessed: 2026-07-27. 6, 17 [10] Alexey Dosovitskiy, German Ros, Felipe Codevilla, Antonio Lopez, and Vladlen Koltun. CARLA: An open urban driving simulator. In Proceedings of the 1st Annual Conference on Robot Learning (CoRL) , pages 1–16. PMLR, 2017. 1, 2, 14 [11] Karim Elmaaroufi, Devan Shanker, Ana Cismaru, Marcell Vazquez-Chanlatte, Alberto Sangiovanni-Vincentelli, Matei Zaharia, and Sanjit A. Seshia. ScenicNL: Generating proba-bilistic scenario programs from natural language. In Confer-ence on Language Modeling (COLM) , 2024. 2, 7, 14 [12] Euro NCAP. Euro NCAP test and assessment protocols. https://www.euroncap.com/protocols/, 2023. Accessed: 2026-07-27. 6, 17 [13] Daniel J. Fremont, Tommaso Dreossi, Shromona Ghosh, Xi-angyu Yue, Alberto L. Sangiovanni-Vincentelli, and San-jit A. Seshia. Scenic: a language for scenario specification and scene generation. In Proceedings of the 40th ACM SIG-PLAN Conference on Programming Language Design and Implementation (PLDI) , pages 63–78, Phoenix, AZ, USA, 2019. ACM. 1, 2, 14 [14] Haoyu Fu, Diankun Zhang, Zongchuang Zhao, Jianfeng Cui, Dingkang Liang, Chong Zhang, Dingyuan Zhang, Hongwei Xie, Bing Wang, and Xiang Bai. ORION: A holistic end-to-end autonomous driving framework by vision-language in-structed action generation. In Proceedings of the IEEE/CVF International Conference on Computer Vision (ICCV) , pages 24823–24834, 2025. 8, 34 [15] Jinlan Fu, See-Kiong Ng, Zhengbao Jiang, and Pengfei Liu. GPTScore: Evaluate as you desire. In Proceedings of the 2024 Conference of the North American Chapter of the As-sociation for Computational Linguistics: Human Language Technologies (NAACL) , 2024. 20 [16] Scott Fujimoto, Herke van Hoof, and David Meger. Ad-dressing function approximation error in actor-critic meth-ods. In Proceedings of the 35th International Conference on Machine Learning , pages 1587–1596, 2018. 8 [17] Yuan Gao, Wenting Miao, Mattia Piccinini, Haoyu Wang, Qunying Song, and Johannes Betz. Chat2Scenic: An iter-ative RAG-based framework for scenario generation in au-tonomous driving. arXiv:2607.14387, 2026. Accepted at the 2026 IEEE/RSJ International Conference on Intelligent Robots and Systems (IROS). 2, 6, 7, 13, 14, 17, 20 [18] Tuomas Haarnoja, Aurick Zhou, Pieter Abbeel, and Sergey Levine. Soft actor-critic: Off-policy maximum entropy deep reinforcement learning with a stochastic actor. In Proceed-ings of the 35th International Conference on Machine Learn-ing , pages 1861–1870, 2018. 8 [19] Ziniu Hu, Ahmet Iscen, Aashi Jain, Thomas Kipf, Yisong Yue, David A. Ross, Cordelia Schmid, and Alireza Fathi. SceneCraft: An LLM agent for synthesizing 3D scenes as Blender code. In Proceedings of the 41st International Con-ference on Machine Learning (ICML) , pages 19252–19282, 2024. 13 [20] Ian Huang, Guandao Yang, and Leonidas Guibas. Blender-Alchemy: Editing 3D graphics with vision-language models. 
+
+9In Proceedings of the European Conference on Computer Vi-sion (ECCV) , 2024. 13 [21] Xiaosong Jia, Zhenjie Yang, Qifeng Li, Zhiyuan Zhang, and Junchi Yan. Bench2Drive: Towards multi-ability bench-marking of closed-loop end-to-end autonomous driving. In 
+
+Advances in Neural Information Processing Systems 37 (NeurIPS 2024) Datasets and Benchmarks Track , 2024. 1, 7, 17, 32 [22] Shinpei Kato, Eijiro Takeuchi, Yoshio Ishiguro, Yoshiki Ni-nomiya, Kazuya Takeda, and Tsuyoshi Hamada. An open approach to autonomous vehicles. IEEE Micro , 35(6):60– 68, 2015. 3 [23] Klaus Krippendorff. Reliability in content analysis: Some common misconceptions and recommendations. Human Communication Research , 30(3):411–433, 2004. 22 [24] Woosuk Kwon, Zhuohan Li, Siyuan Zhuang, Ying Sheng, Lianmin Zheng, Cody Hao Yu, Joseph E. Gonzalez, Hao Zhang, and Ion Stoica. Efficient memory management for large language model serving with PagedAttention. In Pro-ceedings of the 29th Symposium on Operating Systems Prin-ciples (SOSP) , 2023. 14 [25] LangChain, Inc. LangGraph: Building stateful, multi-actor applications with LLMs. https://github.com/langchain-ai/ langgraph, 2024. Open-source software; accessed 2026-07-27. 14 [26] Alexandre Levy, Ernest Valveny Llobet, and Antonio M. López. From driving videos to simulatable scenarios. arXiv:2606.21993, 2026. Accepted for publication at the IEEE International Conference on Intelligent Transportation Systems (ITSC), 2026. 2, 3, 14 [27] Mingxin Li, Yanzhao Zhang, Dingkun Long, Keqin Chen, Sibo Song, Shuai Bai, Zhibo Yang, Pengjun Xie, An Yang, Dayiheng Liu, Jingren Zhou, and Junyang Lin. Qwen3-VL-Embedding and Qwen3-VL-Reranker: A unified frame-work for state-of-the-art multimodal retrieval and ranking. arXiv:2601.04720, 2026. 4, 14, 15 [28] Quanyi Li, Zhenghao Peng, Lan Feng, Qihang Zhang, Zhenghai Xue, and Bolei Zhou. MetaDrive: Composing diverse driving scenarios for generalizable reinforcement learning. IEEE Transactions on Pattern Analysis and Ma-chine Intelligence , 45(3):3461–3475, 2023. 6, 17 [29] Changxing Liu, Genjia Liu, Zijun Wang, Jinchang Yang, and Siheng Chen. CoLMDriver: LLM-based negotiation ben-efits cooperative autonomous driving. In Proceedings of the IEEE/CVF International Conference on Computer Vision (ICCV) , pages 25951–25960, 2025. 6, 17 [30] Jiangfan Liu, Yongkang Guo, Fangzhi Zhong, Tianyuan Zhang, Zonglei Jing, Siyuan Liang, Jiakai Wang, Mingchuan Zhang, Aishan Liu, and Xianglong Liu. Adversarial gener-ation and collaborative evolution of safety-critical scenarios for autonomous vehicles. In Proceedings of the AAAI Con-ference on Artificial Intelligence , pages 38926–38934, 2026. 3, 14 [31] Aman Madaan, Niket Tandon, Prakhar Gupta, Skyler Hal-linan, Luyu Gao, Sarah Wiegreffe, Uri Alon, Nouha Dziri, Shrimai Prabhumoye, Yiming Yang, Shashank Gupta, Bodhisattwa Prasad Majumder, Katherine Hermann, Sean Welleck, Amir Yazdanbakhsh, and Peter Clark. Self-Refine: Iterative refinement with self-feedback. In Advances in Neural Information Processing Systems (NeurIPS) , pages 46534–46594, 2023. 3 [32] Jiageng Mao, Junjie Ye, Yuxi Qian, Marco Pavone, and Yue Wang. A language agent for autonomous driving. In Confer-ence on Language Modeling (COLM) , 2024. 3 [33] Yan Miao, Georgios Fainekos, Bardh Hoxha, Hideki Okamoto, Danil V. Prokhorov, and Sayan Mitra. From dash-cam videos to driving simulations: Stress testing automated vehicles against rare events. arXiv:2411.16027, 2024. 2, 3, 13, 14 [34] Wassim G. Najm, John D. Smith, and Mikio Yanagisawa. Pre-crash scenario typology for crash avoidance research. Technical Report DOT HS 810 767, National Highway Traf-fic Safety Administration, 2007. 6, 17, 34 [35] Tong Nie, Yuewen Mei, Yihong Tang, Junlin He, Jie Deng, Jian Sun, and Wei Ma. EvoDrive: Pareto evolution for safety-critical autonomous driving via self-improving LLM agents. arXiv:2606.03678, 2026. Accepted at the Conference on Robot Learning (CoRL), 2026. 3 [36] Konstantin Poddubnyy, Igor Vozniak, Ivan Burmistrov, Nils Lipp, Davit Hovhannisyan, Christian Müller, and Philipp Slusallek. ARISE – Adaptive Refinement and Iterative Sce-nario Engineering. In 2026 IEEE Intelligent Vehicles Sym-posium (IV) , pages 823–830, 2026. 2, 3, 14 [37] Qwen Team. Qwen3.6-Plus. Alibaba Cloud Model Stu-dio, https://www.alibabacloud.com/help/en/model- studio/ qwen3-6-plus, 2026. Plus tier of the Qwen3.6 generation; used zero-shot as the video captioner. Accessed: 2026-07-30. 15 [38] Qwen Team. Qwen3.8-Max: A new bar for coding and cowork. https://qwen.ai/blog?id=qwen3.8, 2026. 6 [39] Nils Reimers and Iryna Gurevych. Sentence-BERT: Sen-tence embeddings using Siamese BERT-networks. In Pro-ceedings of the 2019 Conference on Empirical Methods in Natural Language Processing (EMNLP-IJCNLP) , pages 3982–3992, 2019. 4, 14, 15, 17 [40] Katrin Renz, Long Chen, Elahe Arani, and Oleg Sinavski. SimLingo: Vision-only closed-loop autonomous driving with language-action alignment. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR) , pages 11993–12003, 2025. 8, 34 [41] Rimvydas Rubavicius, Antonio Valerio Miceli-Barone, Alex Lascarides, and Subramanian Ramamoorthy. Conversational code generation: a case study of designing a dialogue system for generating driving scenarios for testing autonomous ve-hicles. In Proceedings of the Generative Code Intelligence Workshop (GeCoIn 2025) co-located with the 28th European Conference on Artificial Intelligence (ECAI 2025) , Bologna, Italy, 2025. CEUR-WS.org. 2, 14 [42] Fida Khandaker Safa, Yupeng Jiang, and Xi Zheng. An LLM-driven scenario generation pipeline using an ex-tended Scenic DSL for autonomous driving safety validation. arXiv:2602.20644, 2026. 2, 3, 14 [43] Maike Scholtes, Lukas Westhofen, Lara Ruth Turner, Katrin Lotto, Michael Schuldes, Hendrik Weber, Nicolas Wagener, 
+
+10 Christian Neurohr, Martin Bollmann, Franziska Körtke, Jo-hannes Hiller, Michael Hoss, Julian Bock, and Lutz Eckstein. 6-Layer Model for a Structured Description and Categoriza-tion of Urban Traffic and Environment. IEEE Access , 9: 59131–59147, 2021. 4 [44] John Schulman, Filip Wolski, Prafulla Dhariwal, Alec Rad-ford, and Oleg Klimov. Proximal policy optimization algo-rithms. arXiv:1707.06347, 2017. 8 [45] Madhuri Shanbhogue, Zhe Li, Shanfeng Zhang, et al. Gem-ini Embedding 2: A native multimodal embedding model from Gemini. arXiv:2605.27295, 2026. 15 [46] Hao Shao, Yuxuan Hu, Letian Wang, Guanglu Song, Steven L. Waslander, Yu Liu, and Hongsheng Li. LMDrive: Closed-loop end-to-end driving with large language mod-els. In Proceedings of the IEEE/CVF Conference on Com-puter Vision and Pattern Recognition (CVPR) , pages 15120– 15130, 2024. 3 [47] Zihao Sheng, Zilin Huang, Yansong Qu, Yue Leng, and Sikai Chen. Talk2Traffic: Interactive and editable traffic scenario generation for autonomous driving with multimodal large language model. In Proceedings of the IEEE/CVF Confer-ence on Computer Vision and Pattern Recognition (CVPR) Workshops , pages 3788–3797, 2025. 2, 3, 14 [48] Noah Shinn, Federico Cassano, Ashwin Gopinath, Karthik Narasimhan, and Shunyu Yao. Reflexion: Language agents with verbal reinforcement learning. In Advances in Neural Information Processing Systems (NeurIPS) , 2023. 3 [49] Marcel Sonntag, Simeon C. Calvert, Jonas Bärgman, Fe-lix Fahrenkrog, Sytze Kalisvaart, Erwin de Gelder, Jorge Lorente Mallada, Maximilian Grabowski, Saeed Rahmani, Johannes Hiller, Henri Sintonen, Pushpika Athukorala, Lennart Vater, Michael Schuldes, and Hendrik Weber. Hi-Drive deliverable D7.6: Driving scenario database. Hi-Drive Project deliverable D7.6, version 1.0, EU Horizon 2020 grant agreement No. 101006664. https://www.hi- drive.eu/app/ uploads/2025/11/Hi- Drive- SP7- D7.6- Driving- Scenario-Database-v1.0.pdf, 2025. Accessed: 2026-07-27. 6, 17 [50] Eric Thorn, Shawn Kimmel, and Michelle Chaka. A frame-work for automated driving system testable cases and scenar-ios. Technical Report DOT HS 812 623, National Highway Traffic Safety Administration, 2018. 17 [51] Martin Treiber, Ansgar Hennecke, and Dirk Helbing. Con-gested traffic states in empirical observations and micro-scopic simulations. Physical Review E , 62(2):1805–1824, 2000. 8, 32 [52] Zhi Tu, Liangkun Niu, and Tianyi Zhang. TrafficAlign: Aligning large language models for traffic scenario gener-ation. In Proceedings of the IEEE/CVF Conference on Com-puter Vision and Pattern Recognition (CVPR) , pages 39744– 39754, 2026. 2, 3, 14 [53] United Nations Economic Commission for Europe (UN-ECE). UN Regulation No. 152 — Uniform Provi-sions Concerning the Approval of Motor Vehicles with Regard to the Advanced Emergency Braking System (AEBS) for M1 and N1 Vehicles. UN Document E/ECE/TRANS/505/Rev.3/Add.151, Addendum 151 to the 1958 Agreement. https://unece.org/fileadmin/DAM/trans/ main/wp29/wp29regs/2020/R152e.pdf, 2020. Accessed: 2026-07-27. 17 [54] United Nations Economic Commission for Europe (UN-ECE). UN Regulation No. 157 — Uniform Provisions Concerning the Approval of Vehicles with Regard to Au-tomated Lane Keeping Systems (ALKS). UN Docu-ment E/ECE/TRANS/505/Rev.3/Add.156, Addendum 156 to the 1958 Agreement; entered into force 22 January 2021. Reprinted in Official Journal of the European Union, L 82, 9 March 2021, pp. 75–137, 2021. Accessed: 2026-07-27. 6, 17 [55] Eric Vin, Shun Kashiwa, Matthew Rhea, Daniel J. Fremont, Edward Kim, Tommaso Dreossi, Shromona Ghosh, Xiangyu Yue, Alberto L. Sangiovanni-Vincentelli, and Sanjit A. Se-shia. 3D environment modeling for falsification and be-yond with Scenic 3.0. In Computer Aided Verification (CAV) ,pages 253–265. Springer, 2023. 14 [56] VVM Project Consortium. VVM – Verification and Vali-dation Methods for Automated Vehicles in Urban Environ-ments. https://www.vvm-projekt.de/en/, 2023. Funded by the German Federal Ministry for Economic Affairs and Cli-mate Action; project duration 2019–2023. 6, 17 [57] Jianguo Wang, Xiaomeng Yi, Rentong Guo, Hai Jin, Peng Xu, Shengjun Li, Xiangyu Wang, Xiangzhou Guo, Cheng-ming Li, Xiaohai Xu, Kun Yu, Yuxing Yuan, Yinghao Zou, Jiquan Long, Yudong Cai, Zhenxiang Li, Zhifeng Zhang, Yihua Mo, Jun Gu, Ruiyi Jiang, Yi Wei, and Charles Xie. Milvus: A Purpose-Built Vector Data Management System. In Proceedings of the 2021 International Conference on Management of Data (SIGMOD) , pages 2614–2627, Virtual Event, China, 2021. ACM. 4 [58] Wenhui Wang, Furu Wei, Li Dong, Hangbo Bao, Nan Yang, and Ming Zhou. MiniLM: Deep self-attention distilla-tion for task-agnostic compression of pre-trained transform-ers. In Advances in Neural Information Processing Systems (NeurIPS) , pages 5776–5788, 2020. 14, 15, 17 [59] Licheng Wen, Daocheng Fu, Xin Li, Xinyu Cai, Tao Ma, Pinlong Cai, Min Dou, Botian Shi, Liang He, and Yu Qiao. DiLu: A knowledge-driven approach to autonomous driving with large language models. In International Conference on Learning Representations (ICLR) , 2024. 3 [60] Chejian Xu, Wenhao Ding, Weijie Lyu, Zuxin Liu, Shuai Wang, Yihan He, Hanjiang Hu, Ding Zhao, and Bo Li. SafeBench: A benchmarking platform for safety evaluation of autonomous vehicles. In Advances in Neural Information Processing Systems 35 (NeurIPS 2022) Datasets and Bench-marks Track , 2022. 3, 7, 8, 30 [61] Yu Yao, Xizi Wang, Mingze Xu, Zelin Pu, Yuchen Wang, Ella M. Atkins, and David J. Crandall. DoTA: Unsupervised detection of traffic anomaly in driving videos. IEEE Trans-actions on Pattern Analysis and Machine Intelligence , 45(1): 444–459, 2023. 6, 17 [62] Jiawei Zhang, Chejian Xu, and Bo Li. ChatScene: Knowledge-enabled safety-critical scenario generation for autonomous vehicles. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR) , pages 15459–15469, 2024. 2, 3, 7, 8, 13, 14, 17, 30 
+
+11 [63] Yanzhao Zhang, Mingxin Li, Dingkun Long, Xin Zhang, Huan Lin, Baosong Yang, Pengjun Xie, An Yang, Dayiheng Liu, Junyang Lin, Fei Huang, and Jingren Zhou. Qwen3 Em-bedding: Advancing text embedding and reranking through foundation models. arXiv:2506.05176, 2025. 15 [64] Lianmin Zheng, Wei-Lin Chiang, Ying Sheng, Siyuan Zhuang, Zhanghao Wu, Yonghao Zhuang, Zi Lin, Zhuohan Li, Dacheng Li, Eric P. Xing, Hao Zhang, Joseph E. Gon-zalez, and Ion Stoica. Judging LLM-as-a-judge with MT-Bench and Chatbot Arena. In Advances in Neural Infor-mation Processing Systems (NeurIPS), Datasets and Bench-marks Track , 2023. 20 [65] Xingcheng Zhou, Xuyuan Han, Feng Yang, Yunpu Ma, Volker Tresp, and Alois Knoll. OpenDriveVLA: Towards end-to-end autonomous driving with large vision language action model. In Proceedings of the AAAI Conference on Artificial Intelligence , pages 13782–13790, 2026. 8, 34 
+
+12 Supplementary Material 
+
+## Overview                                                   
+
+> Section Question it answers Page Positioning How does Loop2Scenic differ from prior methods? 13 A Implementation and Setup How is Loop2Scenic configured? 13
+> A.1 Runtime and Model Configuration Which hardware, models, and baselines are used? 13 A.2 Interpreter Evaluation How accurately are query facts and actors extracted? 14
+> B Retrieval Augmented Generation Ablations Which retrieval strategy and embedder should be used? 15
+> B.1 Setup Which retrieval settings are compared? 15 B.2 Results How do retrieval choices affect seed accuracy? 16
+> C Loop2Scenic Benchmark Details What does the benchmark cover? 17
+> C.1 Composition and Annotation Which sources, modalities, and attributes are included? 17 C.2 Corpus Provenance and Overlap Does the retrieval corpus overlap with the benchmark? 17
+> D Scenario Generation Which prompting techniques improve generation? 18 E Visual Critic and Alignment Evaluation How reliable are the critic and judge? 19
+> E.1 Visual Critic Evaluation Which critic design best matches human scores? 19 E.2 VLM Judge Design and Validation How is the judge designed and validated? 20
+> F Loop2Scenic Evaluation How does the full pipeline perform? 22
+> F.1 Model Backbones Can other model backbones run the pipeline? 22 F.2 Refinement Analysis How do rounds, critic feedback, and seed retrieval contribute? 24 F.3 Alignment Analysis Does higher FA reflect coverage or alignment? 27 F.4 Failure Analysis What limits executability and alignment? 28 F.5 Prompt Templates Which prompts implement each module? 29
+> G Driving Evaluation How challenging are the generated scenarios? 30
+> G.1 SafeBench Protocol Do scenarios stress RL policies more than baselines? 30 G.2 Closed-Loop Driving Tests How do policies perform across traffic modes? 31
+
+## Positioning 
+
+Contribution. Loop2Scenic is a self-refining agentic framework that generates safety-critical driving scenarios from text, image, and video queries. It retrieves a seed pro-gram written in Scenic, a domain-specific language for de-scribing scenarios, and executes it in the CARLA simulator. A vision-language model critic compares rendered views and actor trajectories with query-derived criteria. Its feed-back guides program acceptance, component-level repair, or regeneration, with each revision executed and evaluated again. We introduce a 250 -query benchmark across five in-put modalities and compare executability, query alignment, and criticality with four generation baselines. Closed-loop tests assess state-input reinforcement learning (RL) policies and vision-language-action driving stacks on these scenar-ios under non-reactive and reactive traffic. 
+
+Relation to prior work. Visual code revision has been studied in graphics and CAD [1, 19, 20]. In driving, ChatScene [62] assembles snippets, Chat2Scenic [17] gen-erates components with retrieved examples, and Dash-cam2Sim [33] revises scenarios using predefined visual fea-tures and fixed thresholds. Loop2Scenic combines multi-modal seed retrieval with query-specific visual checks that guide Scenic repair and regeneration. 
+
+Evidence. Compilation success rate (CSR) is the per-centage of queries returning executable programs. Scenario quality (SQ) averages query alignment over executable out-puts. Framework accuracy (FA) averages alignment over all queries, assigning zero to execution failures. SQ and FA use [0 , 100] unless stated otherwise. Self-refinement gains. 
+
+Across 250 queries, FA increases from 75 .7 after one refine-ment round to 79 .0 after three and 80 .2 after five (Table 2). 
+
+Smaller seed database. With one fixed random subset of 
+
+50 seeds instead of 200 , three rounds still return executable programs for all queries and reach 78 .4 FA versus 79 .0 with the full database ( ∆ = −0.6, 95% CI [−2.5, 1.3] ). Without seed retrieval. With code-snippet retrieval and execution feedback retained, three critic-guided rounds raise FA from 
+
+60 .1 to 70 .9 (+10 .8, 95% CI [7 .6, 14 .2] ). On the 187 queries executable before and after refinement, scenario quality also improves by 3.1 points ( 95% CI [1 .3, 5.1] ). These results support refinement beyond seed reuse and reduced sensitiv-ity to database size in the tested setting (Sec. F.2.3, Fig. A8). 
+
+## A. Implementation and Setup 
+
+A.1. Runtime and Model Configuration 
+
+Setup. Generation runs mainly on two workstations. Work-station 1 has an NVIDIA GeForce RTX 5090 GPU with 
+
+32 GB of memory, an AMD Ryzen 7 9800X3D CPU, and 13 Table A1. Foundation models.                     
+
+> Model Serving Local weights VRAM (GiB) Cloud API (Alibaba Cloud)
+> Qwen3.8-Max API ––Qwen3.8-Flash API ––DeepSeek-V4.1-Flash API ––
+> Local vLLM
+> Qwen3.8-27B vLLM 0.34 27B, NVFP4 23.3 Gemma-4-31B-it vLLM 0.32 31B, W4A16 27.9 Nemotron-3-Nano-Omni vLLM 0.34 30B-A3B, NVFP4 24.3
+
+96 GB of RAM. Workstation 2 has an NVIDIA RTX 6000 Ada GPU with 48 GB of memory, an AMD Ryzen 9 9950X CPU, and 128 GB of RAM. Loop2Scenic generation uses Scenic 3.1.0 [13, 55] and CARLA 0.9.16 [10]. Baseline ex-ecution, SafeBench, and driving tests use CARLA 0.9.15. ChatScene retains Scenic 2, while the other baselines use Scenic 3 (Sec. G.1). Reported CSR uses these respective execution environments. 
+
+Foundation models. Qwen3.8-Max is the default back-bone (Tab. A1). Thinking is enabled for the Interpreter, header detector (map/weather/ego), and critic. The Com-ponent Generator and Error Resolver generate compo-nents and repair execution errors with thinking dis-abled. API models run on the provider’s endpoints, and open-weight models are served locally with vLLM [24]. API and local models are called through the OpenAI Python client on OpenAI-compatible endpoints. The lo-cal embedders run with transformers ≥ 4.57 and 
+
+sentence-transformers 5.3. The loop uses five updates and score thresholds 90 for acceptance and 60 for repair/regeneration (Sec. F.2). 
+
+Frontend and orchestration. A request enters through a Gradio chatbot that accepts text, image, and video queries, and the agent loop runs as an eight-node LangGraph [25] state graph, plus a node that restores a saved run’s state when the run is resumed. 
+
+Embedding models. The pipeline embeds scenarios with Qwen3-VL-Embedding-2B [27] ( 2048 -d) and code snippets with all-MiniLM-L6-v2 [39, 58] ( 384 -d). 
+
+Baselines. Table A2 summarizes public code for Ta-ble 1. ChatScene, ScenicNL, NL2Scenic, and Chat2Scenic provide complete code and form the Table 2 baselines. ARISE, ScenGE, and D-V2S cannot run on our bench-mark as released. Ext-Scenic provides a converter and tem-plate. Rubavicius et al. provide compilation and sampling checks, with simulation confined to an interactive dialogue app. These two releases lack a complete automatic execu-tion pipeline. The remaining methods provide no code. 
+
+Module roles. The Interactive Module uses the Interpreter to structure multimodal queries, Retrieval-     
+
+> Table A2. Public code availability, November 2026.
+> Status Methods
+> Complete ChatScene [62], ScenicNL [11], NL2Scenic [3], Chat2Scenic [17] Code fails ARISE [36], ScenGE [30], D-V2S [26] Partial code Ext-Scenic [42], Rubavicius et al. [41] No code TrafficAlign [52], Dashcam2Sim [33], Talk2Traffic [47]
+
+Augmented Generation (RAG) retrieves seed Scenic pro-grams and code snippets, Evaluation executes programs in CARLA and checks query alignment with the Vision-Language Model (VLM) critic, and Generation generates and repairs Scenic programs. We plan to release the imple-mentation in the future. 
+
+A.2. Interpreter Evaluation 
+
+Setup. We compare three Interpreter prompts. Zero-shot 
+
+supplies the output schema. Deployed adds task rules and examples for ego identification, actor enumeration, and three-phase video analysis. Rev. 1 adds modality-specific grounding and finer actor, spatial, temporal, and infrastruc-ture checks. Full-pipeline experiments retain Deployed. 
+
+Protocol. Prompt revisions use 50 development queries (10 per modality). Evaluation uses the disjoint remaining 
+
+200 (40 per modality) and 2,357 human facts. Prompts receive identical inputs, with the ego boxed in images. Qwen3.8-Max at temperature 0 generates one saved inter-pretation per query and condition. The correction pass re-views the query and Deployed output. Table A3 reports post-hoc re-scoring of saved outputs. A text-only Qwen3.8-Max judge at temperature 0 compares interpretations with human facts, with condition names hidden. 
+
+Metrics. Fact accuracy is the mean per-query fraction of satisfied facts in six generator input fields (ego, other ac-tors, temporary modifications, roadside objects, spatial rela-tions, and requirements/restrictions), excluding the scenario sentence. Presence uses entity matching. Omitted unspeci-fied/default attributes pass for present entities. Other facts require a correct judge label. Extra actors are not penalized, so we report query-mean agent F1 and total missed/false agents across the 200 queries. Paired sign-flip tests and 
+
+95% query-bootstrap intervals ( 10 ,000 resamples) use un-rounded scores. 
+
+Results. Deployed reaches 0.834 versus 0.806 for Zero-shot ( +2 .7 percentage points, 95% CI [0 .8, 4.6] , Holm 
+
+p=0 .02 , Tab. A3). Rev. 1’s 0.846 is an uncertain gain ( +1 .2
+
+points, 95% CI [−0.6, 3.0] , Holm p=0 .51 ). It misses three fewer agents ( 62 vs. 65 ) but adds 27 false agents ( 91 vs. 
+
+64 ), with lower observed F1 ( 0.883 vs. 0.893 ). Correction reaches 0.841 (+0 .7 points, Holm p=0 .51 ), adds 36 false agents, and costs about 84% more tokens than Deployed. 14 Table A3. Interpreter prompt comparison.                                          
+
+> Input Zero-shot Deployed Rev. 1
+> Text only 0.908 0.942 0.939
+> Text +image 0.912 0.961 0.960
+> Text +video 0.758 0.789 0.828
+> Image only 0.819 0.802 0.807
+> Video only 0.634 0.674 0.695
+> All ( 200 )0.806 0.834 0.846
+> Holm pvs. Deployed 0.02 –0.51
+> Agent F1 0.890 0.893 0.883
+> Missed / false agents 80 /53 65 /64 62 /91
+> Tokens per query 4,054 8,308 8,532
+> Holm ptests overall fact accuracy against Deployed across four alternatives, includ-ing an earlier revision omitted here and the correction pass.
+
+Takeaway. We retain Deployed. Neither Rev. 1 nor cor-rection demonstrates a clear gain in fact accuracy, and both add false agents. Rev. 1 also lowers observed agent F1, while correction increases token cost. 
+
+## B. Retrieval Augmented Generation Ablations 
+
+The RAG Module selects a seed Scenic program by match-ing the query to stored descriptions and rendered videos. We compare embedding models and retrieval strategies for seed selection accuracy and latency. 
+
+B.1. Setup 
+
+Query set. The study evaluates 200 queries against a 200 -scenario index, one query per scenario. Each query has one reference entry, the program paired with that scenario. This corpus-linked component study constructs queries from in-dexed scenarios and reuses the indexed video clip. It eval-uates known-item seed selection, without testing indepen-dently recorded query videos. Table A4 gives the prove-nance of the indexed corpus (Sec. C.2). Each scenario folder stores three core artifacts, namely a scenario description (in-dexed text), the rendered Bird’s-Eye View (BEV) clip, and the Scenic program. The Chat2Scenic repository collects ChatScene and con-versational Scenic programs migrated to Scenic 3. Author-created seeds were drafted with Chat2Scenic and revised manually until they executed in CARLA. 
+
+Models. Eight embedders are compared on the same database, each indexed in its deployed form rather than in a common format. • Multimodal embedders. Three encoders jointly in-dex text +video: Qwen3-VL-Embedding-2B (2048 -d), Qwen3-VL-Embedding-8B ( 4096 -d) [27], and gemini-embedding-2 ( 3072 -d) [45]. • Text embedders. Five encoders index text alone: all-MiniLM-L6-v2 [39, 58] (384 -d, the retriever of NL2Scenic and the code-snippet retriever of 
+
+Table A4. Seed-program sources.         
+
+> Source n
+> Chat2Scenic repository 94 ChatScene 32 UNECE R152, R157, R171 (ours) 32 NHTSA pre-crash typology (ours) 22 CARLA Leaderboard (ours) 11 NHTSA crash reports (ours) 9Total 200
+
+Chat2Scenic), bge-m3 [8] (1024 -d), and Qwen3-Embedding-0.6B/4B/8B [63] ( 1024 /2560 /4096 -d). • Rerankers. The reported reranking comparison uses Qwen3-VL-Reranker-2B/8B [27] at native bf16 on multimodal-encoder shortlists. 
+
+Query modalities. We hold each encoder and its index fixed while varying the query modality. Encoder compar-isons therefore also reflect their native index representa-tions. All evaluations are zero-shot, and no encoder is fine-tuned. • Text. Gemini-3.1-Flash-Lite writes the text query zero-shot from the indexed scenario description and its BEV clip, so the query also carries what the clip shows. • Video. The query is the BEV clip from the indexed sce-nario. Text-only encoders receive the video through a zero-shot caption bridge with Qwen3.6-Plus [37]. • Text +video. Text and video form a joint query. Text-only encoders combine the text with the video caption. 
+
+Retrieval mechanism. The deployed pipeline uses dense cosine retrieval with joint text–video embeddings. Hybrid fusion, reranking, and late fusion are comparison-only ablations. • Dense. The encoder represents the query and indexed en-tries separately. Milvus ranks their cosine similarities un-der an IVF_FLAT index, returns the top 3 entries, and selects the first as the seed. • Reranking. This offline ablation uses a cross-encoder to reorder the fixed dense shortlist, so HIT@3 can-not change. Two passes over saved runs reproduce the retrieve-then-rerank ordering. • BM25. This lexical baseline ranks the indexed scenario descriptions using query text, without visual input. • Hybrid fusion. Reciprocal Rank Fusion (RRF) combines the dense and BM25 lists using rank positions rather than raw scores. Its rank-offset constant is 60 , distinct from the retrieval shortlist size of 3.• Late fusion. This ablation runs separate text-only and video-only searches with the same encoder, then merges their rankings using RRF. It tests separate searches against joint text–video embedding and is not deployed. 
+
+Metrics. 
+
+15 −15 −10 −5 0 5 10 15  
+
+> ΔHIT@1 (points) VL-2B T VL-8B T gemini T bge-m3 T Emb-0.6B T Emb-4B T Emb-8B T VL-2B T+V VL-8B T+V gemini T+V
+> +11.0 +11.0 +5.0 +5.0 +6.0 +8.5 -2.0 -1.5 -9.0 -11.0
+
+(a) Dense (Deployed) vs. dense+BM25      
+
+> 020 40 60 80 100
+> HIT@1 (%) T VL-2B T VL-8B T gemini V VL-2B V VL-8B V gemini T+V VL-2B T+V VL-8B T+V gemini
+> +11.0 +14.0 +12.5 -10.0 -21.0 -25.5 -5.0 -14.5 -20.5
+
+(b) Reranking on the dense shortlist   
+
+> No reranker (deployed) Qwen3-VL-Reranker-2B Qwen3-VL-Reranker-8B
+
+Figure A1. Retrieval ablations ( N =200 , HIT@1). (a) Change from adding BM25 to dense retrieval (green/orange: gains/losses). (b) Reranking a fixed top-3 dense shortlist. Deployed settings are labeled. T/V/T +V denote text/video/paired inputs. VL/Emb/gemini denote Qwen3-VL-Embedding/Qwen3-Embedding/gemini-embedding-2. Table A5. Retrieval component benchmark across query modalities.                                                                                                            
+
+> Query =text Query =video Query =text +video (deployed) Embedding model HIT@1 HIT@3 MRR@3 HIT@1 HIT@3 MRR@3 HIT@1 HIT@3 MRR@3 Lat.(s) Hardware Native multimodal (index text +video)
+> Qwen3-VL-Emb-2B 36.0 56.5 0.447 18.5 32.5 0.249 78.0 91.0 0.838 0.256 5090, 4.0 GiB Qwen3-VL-Emb-8B 43.5 66.5 0.541 45.5 65.0 0.538 89.5 99.0 0.940 0.422 5090, 15.2 GiB gemini-emb-2 57.0 85.0 0.693 51.0 70.5 0.595 97.0 99.0 0.980 1.826 cloud API
+> Text-only encoders (index text, video via caption bridge)
+> all-MiniLM-L6-v2 42.5 60.5 0.503 3.0 8.0 0.053 35.5 52.5 0.428 0.014 5090, 0.04 GiB bge-m3 52.0 71.5 0.605 4.0 9.0 0.061 46.0 65.0 0.542 0.021 5090, 1.1 GiB Qwen3-Emb-0.6B 44.0 66.0 0.539 3.0 6.0 0.044 20.0 36.0 0.267 0.019 5090, 1.1 GiB Qwen3-Emb-4B 49.5 76.0 0.612 4.0 8.5 0.060 32.5 54.5 0.423 0.033 5090, 7.5 GiB Qwen3-Emb-8B 67.0 87.0 0.762 5.0 11.5 0.075 46.0 70.5 0.566 0.050 5090, 14.1 GiB
+
+• Quality. HIT@1 is the percentage of queries whose first result is the reference entry. HIT@3 is the percentage with the reference among the top 3. MRR@3 averages its re-ciprocal rank ( 1, 1/2, or 1/3), assigning zero when it is absent. Figure A1 reports HIT@1 changes in percentage points. The deployed pipeline selects the first result, so HIT@1 is the primary metric. • Cost. Lat. is mean per-query retrieval time in seconds, av-eraged over the three query modalities. Weight memory 
+
+is the local model footprint in GiB at 16 -bit precision. Hardware distinguishes the local RTX 5090 from cloud API serving. 
+
+B.2. Results 
+
+Retrieval mechanism. Adding BM25 improves several text-query settings, but reduces HIT@1 for all three mul-timodal encoders on text +video queries (Fig. A1a). For the deployed 2B encoder, HIT@1 falls by 1.5 points, so we re-tain dense retrieval. Reranking likewise improves text-only queries but reduces HIT@1 for video-only and text +video queries, including about 5 points for the deployed config-uration (Fig. A1b). We therefore omit the reranker. Joint text–video encoding reaches 78 .0, 89 .5, and 97 .0 HIT@1 for the 2B, 8B, and gemini encoders, versus 42 .5, 58 .5, and 
+
+75 .0 with late fusion ( 22 –35 .5 points higher). 
+
+Embedding model comparison. Multimodal encoders reach 78 .0–97 .0 HIT@1 on text +video queries, against at most 46 .0 for caption-bridged text encoders (Tab. A5). Blue marks HIT@1 and hardware, bold marks the best text +video HIT@1, and green marks the deployed en-coder. Video-only results show the same gap ( 18 .5–51 .0 vs. 
+
+3.0–5.0). Qwen3-Emb-8B leads on text alone ( 67 .0), but that advantage does not transfer to video. For deployment, Qwen3-VL-Emb-2B balances accuracy and local resources, with 78 .0 HIT@1 at 4.0 GiB and 0.256 s. The 8B variant reaches 89 .5 but requires 15 .2 GiB, while gemini reaches 
+
+97 .0 through a cloud API at 1.826 s. We retain the 2B en-coder so the same RTX 5090 can also run CARLA. 16 Takeaway. The known-item study supports joint text– video dense retrieval without BM25 fusion or reranking. We select Qwen3-VL-Embedding-2B for its retrieval accuracy and memory footprint, allowing it to share one RTX 5090 with CARLA. 
+
+## C. Loop2Scenic Benchmark Details 
+
+The benchmark supplies multimodal queries and human-written criteria for evaluating generated scenarios. We de-scribe its composition and audit its relationship to the seed corpus. 
+
+C.1. Composition and Annotation 
+
+We summarize the benchmark sources, query media, and annotated scenario attributes. 
+
+Provenance. Table A6 lists 250 queries from 14 pub-lic sources in four categories. These cover VVM logical scenarios [56], rendered scenarios [7, 28, 29, 49], regula-tory and consumer-assessment documents (UN regulations, Euro NCAP and C-ICAP protocols, and NHTSA crash-typology and test-framework reports) [9, 12, 34, 50, 53, 54], and real-world DoTA dashcam clips [61]. Hi-Drive supplies visualizations of recorded field tests and crashes. Scenario-type tags combine the Bench2Drive scenario types [21] with added types for cases they do not cover. T, I, and V denote text, image, and video, with + for paired inputs. The C-ICAP text–image split contains 7 queries ( 2.8% of 250 ), correcting the 2% label in Fig. 3. Provenance and modal-ity are coupled. Dashcam and MetaDrive clips occur only in video splits, while VVM and CoLMDriver occur only in text and image splits. Per-modality performance therefore reflects different source compositions. 
+
+Attributes. Table A7 gives description-based LLM la-bels. VRU counts queries with vulnerable road users and their distinct types, de-duplicated in the total. The 41 
+
+queries cover pedestrians, cyclists, motorcycles, and ani-mals, including 13 text-video and 9 video-only queries. TC 
+
+denotes traffic-control devices, and Temp. weather or time of day. Night, fog, or rain occur in 90 queries, including 68 
+
+in the video splits. Dyn. behavior counts dynamic vehicle and VRU behavior ( 249 and 30 queries). 
+
+Query and media. The three text-bearing splits provide written queries. Media-only splits provide images or videos alone, and their plotted text lengths refer to withheld meta-data. Median query lengths are 27 , 37 , and 50 words for text-only, text-image, and text-video (Fig. A2a). The 100 
+
+images include 53 below 300 ×300 pixels and 21 above one megapixel. The 100 clips total 12 .0 minutes, with a median duration of 6.7 s and range of about 1–30 s (Fig. A2b). Ev-ery query has human-written alignment criteria. 
+
+Takeaway. The benchmark combines five input modali-ties, four provenance families, and explicit alignment crite-ria for evaluating multimodal scenario generation.                                                                                                      
+
+> Table A6. Benchmark sources by input modality.
+> Source TT+I IT+V VTotal VVM logical scenarios 27 25 25 77
+> Rendered scenarios
+> MetaDrive 21 24 45 CoLMDriver 10 11 21 CARLA Leaderboard 10 10 Hi-Drive 224
+> Regulatory and consumer assessment
+> NHTSA pre-crash 64414 Euro NCAP 4913 C-ICAP 7411 UN R157 44NHTSA ADS competencies 224NHTSA crash 22UN WP.29 22UN R152 11
+> Real-world dashcam (DoTA) 18 24 42
+> Total 50 50 50 50 50 250
+> Table A7. Benchmark attributes by input modality.
+> VRU Dyn. behavior Modality Queries Queries Types TC Temp. Veh. VRU
+> text-only 50 532650 3text-image 50 84010 50 2image-only 50 644650 5text-video 50 13 3039 50 13 video-only 50 92629 49 7
+> Total 250 41 412 90 249 30
+
+C.2. Corpus Provenance and Overlap 
+
+The RAG corpus supplies executable seeds and code snip-pets. We audit whether it contains benchmark inputs. 
+
+Setup. The 200 seeds comprise 94 programs from the Chat2Scenic repository [17], 32 from ChatScene [62], and 
+
+74 written by the authors from UNECE, NHTSA, and CARLA Leaderboard descriptions (Tab. A4). The snip-pet library contains 922 rows extracted from 145 Scenic programs generated with Chat2Scenic and then manually checked and modified. Neither collection was built from the benchmark queries. 
+
+Measures. We compare input files and catalogue IDs. Description similarity uses all-MiniLM-L6-v2 [39, 58] co-sine, with 0.944 as the threshold from known variants of one corpus program. Media-only queries use metadata descrip-tions for this text check. The catalogue-ID check covers 23 
+
+text-only queries from series represented in the corpus. 
+
+Results. During benchmark construction, 13 verbatim or near-verbatim NHTSA queries were replaced. No bench-mark input file matches a corpus input file (Tab. A8), although the collections share scenario families such as pedestrian crossings. Only 1 of the 250 queries reaches the 17 0 50 100 150 text-only text-image text-video image-only video-only                        
+
+> 27 37 50 34 58 0510 15 20 25 30 text-video video-only
+> 010 20 30 40 50 text-only text-image text-video image-only video-only 4 2 2 42 18 2 4 26 19 7320 12 4529 15 6722 median
+
+(a) Query text length (words) 
+
+> 100 clips, median 6.7 s, 12 min in total
+
+(b) Reference-clip duration (s)    
+
+> urban highway rural unspecified
+
+(c) Annotated scene area (queries) Figure A2. Benchmark characteristics. (a) Text lengths by split, using withheld metadata for image-only and video-only queries. (b) Reference-clip duration. (c) Annotated scene area. One text-video query labeled both rural and highway is omitted. Table A8. Overlap checks against the 200 -seed corpus. Near-duplicate denotes all-MiniLM-L6-v2 cosine ≥ 0.944 .                 
+
+> Check Result
+> Identical input file 0of 250 queries Same catalogue ID 0of 23 shared-series queries Near-duplicate text 1of 250 queries. Entry not retrieved Near-duplicate seed 0of 82 returned seeds
+
+description-similarity threshold against its nearest corpus entry, and that entry was not retrieved. The 23 text-only queries from catalogue series shared with the corpus use catalogue numbers absent from it. None of the 82 returned seed programs reaches the threshold. 
+
+Takeaway. The audit finds no exact input-file overlap and no returned seed above the description-check threshold. These checks do not establish unseen-source generalization. 
+
+## D. Scenario Generation 
+
+The Generation Module assembles and repairs Scenic pro-grams from interpreted scenario elements and retrieved snippets. This section evaluates generator prompting. For the further analyses referenced from Sec. 5.2, see Sec. F.2 for refinement controls, Sec. F.3 for coverage and matched alignment, and Sec. F.4 for failures and returned programs. 
+
+Setup. We compare seven prompting configurations on all 250 queries ( 50 per modality), without seed retrieval or a critic (Tab. A9). Each generates one program with up to three execution-error repair rounds using Qwen3.8-Max. Contextual prompting (CP) supplies Scenic syn-tax/API rules and previously generated components. Chain-of-thought reasoning (CoT) adds reasoning instructions. Static in-context learning (ICL) supplies fixed examples, while dynamic CodeICL retrieves k=3 snippets for the cur-rent component. G5 reproduces the Table 2 row “without retrieval and loop,” removing both seed retrieval and snip-pet retrieval (CodeICL). It therefore tests their joint removal with the critic loop. G7 uses the deployed generator prompt-ing configuration, tested here without seed retrieval or a critic. Both use the deployed templates, whose block or-der differs from the other configurations. G7 and the critic thresholds were developed without benchmark queries and frozen before evaluation. Section F.2 uses the same config-urations on 125 queries ( 25 per modality). 
+
+Metrics. In Tab. A9, n counts judge-scored scenarios and CSR = 100 n/ 250 . SQ averages alignment over those outputs on [0 , 100] , and FA = CSR ×SQ /100 . Model-call time (RT) and Tokens average model-call seconds and to-kens per query, excluding CARLA and the reporting judge. 
+
+RD , TI , TM , DO , and EN denote Road Layout, Traffic In-frastructure, Temporary Modifications, Dynamic Objects, and Environment (Tab. A12). 
+
+Results. The deployed G7 configuration combines all four techniques and reaches 74 .8% CSR (187 /250 ). CP 
+
+raises CSR from 8.8% for zero-shot prompting ( G1 ) to 
+
+55 .6% (G2 ). Adding dynamic CodeICL gives the largest ad-ditional CSR gains, from 55 .6% to 73 .2% (G2 vs. G6 ) and from 60 .8% to 74 .8% (G5 vs. G7 ). Adding CoT or static ICL alone to CP reaches 56 .4% and 58 .4% , respectively, with both combined reaching 60 .8% (G5 ). Across CP con-figurations, SQ ranges from 78 .4 to 83 .3, so the improve-ments are mainly in executability. 
+
+Takeaway. Our deployed prompting strategy ( G7 ), with Scenic syntax and API rules, reasoning, static examples, and dynamic CodeICL, raises CSR from 8.8% to 74 .8% and 
+
+FA from 6.3% to 60 .1% relative to zero-shot prompting. 18 Table A9. Generator prompting ablation without seed retrieval or visual feedback.                                                                                                                           
+
+> Technique Coverage and cost Scenario Alignment (%) ↑
+> ID CP CoT ICL CodeICL nCSR(%) ↑RT(s) ↓Tokens ↓RD TI TM DO EN SQ FA(%) ↑
+> G1 ––––22 8.8 298 81,682 90.9 0.0 100.0 44.6 100.0 71.7 6.3 G2 ✓–––139 55.6 261 96,667 93.0 79.2 75.0 68.0 99.3 83.3 46.3 G3 ✓✓––141 56.4 255 95,784 89.6 75.0 50.0 60.7 98.0 78.4 44.2 G4 ✓–✓–146 58.4 257 96,002 87.2 75.0 50.0 65.4 96.7 78.9 46.1 G5 ✓✓✓–152 60.8 260 97,917 91.9 73.1 53.6 68.3 99.4 83.0 50.5 G6 ✓––✓183 73.2 241 87,169 91.7 61.7 62.5 66.5 98.6 81.6 59.8 G7 ✓✓✓✓187 74.8 245 94,830 91.1 68.3 50.0 64.3 99.0 80.4 60.1
+
+## E. Visual Critic and Alignment Evaluation 
+
+Rendered inputs include first-person (FPV), bird’s-eye (BEV), and labeled top-down views. We use the reporting labels Temporary Modifications (TM) and Dynamic Ob-jects (DO) for critic layers L3 and L4, called Static Objects and Dynamic Actors in Sec. 3.3. L3 covers temporary obsta-cles. Requested actors remain in L4 even when stationary. The in-loop visual critic guides program revision. The separate VLM judge scores returned scenarios against human-written criteria. We evaluate critic designs in Sec. E.1 and judge design and validation in Sec. E.2. 
+
+E.1. Visual Critic Evaluation 
+
+We test which visual-critic design best supports alignment assessment, using human scores, layer-error diagnostics, and comparison with the reporting judge. 
+
+Setup. We compare six critic designs on 254 human-scored recordings from 96 scenarios drawn from 100 text validation requests, generated by Gemma ( 81 recordings), Qwen3.8-Flash ( 89 ), and Qwen3.8-Max ( 84 ). The score-band comparison uses the 250 returned scenarios of the three-round text-seed run. • Model. All critic designs use Qwen3.8-Max at tempera-ture 0 and score each saved recording once, without gen-eration or simulation. No critic was developed on these recordings, and all evaluations completed. • Methods. Holistic critics score the recording as a whole against the Interpreter’s Target Domain Specific Lan-guage (DSL), using seven Key Performance Indicators (KPIs). Target DSL is the structured scenario description extracted from the query. The KPIs cover scenario con-text, ego, other actors, spatial relations, roadside objects, temporary objects, and constraints. We ablate six variants: 
+
+C1 uses the vanilla prompt. C2 adds object vocabularies and perception rules (CP), and C3 adds observation, com-parison, and scoring stages (CoT). All three use BEV. C4 
+
+adds first-person video (FPV) to CP +CoT. C5 and C6 
+
+check query-derived criteria with telemetry, using BEV alone or three views (BEV, labeled top-down, and FPV). 
+
+C5 and C6 differ only in the views, and C6 is deployed. They share one cached criterion list per query, compiled from query text with the Interpreter’s description as fall-back. • Metrics. Spearman ρ measures agreement with human 
+
+Scenario Quality (SQ) , with 95% scenario-bootstrap in-tervals that retain all recordings of a scenario. Human SQ uses [0 , 1] , while critic scores use [0 , 100] . A false accept scores ≥ 90 when human SQ is < 1 (of 169 
+
+recordings), and a false reject scores < 90 when human SQ is 1 (of 85 ). Thus, the critic gate is 90 , while the human reference requires perfect SQ. False-accept and false-reject entries are counts. Acceptance is the percent-age of accepted recordings, and tokens are per evaluation. For C5/C6, lower and upper verdicts are averaged sepa-rately over criteria within each entity, entities within each layer, and applicable layers, then scaled to [0 , 100] . Only entities and layers with applicable criteria contribute. Ad-justed critic score ˆst counts unobservable criteria as un-met and is capped at 80 when measured duration is below 
+
+5 s or closest approach exceeds 40 m (Sec. F.2). Score-band counts compare this score with judge SQ, rescaled to [0 , 100] , in [90 , 100] , [60 , 90) , and [0 , 60) . The judge is the reference for this comparison. • Layer flags. Table A11 uses the 254 human-scored recordings and 250 five-round outputs scored by the judge. For this diagnostic, an unmet criterion flags its tagged layer. Unobservable criteria do not flag it. A ref-erence layer score below 1 defines an error. Correct flags 
+
+first gives chance , the prevalence of errors among scored layers and thus the precision of random flags, and then the critic’s precision, the share of flagged layers with er-rors. Errors caught counts flagged erroneous layers out of all erroneous layers, so their ratio is the recall. All layers combines the five layers. Actor identities are not linked, so DO is assessed per layer. Intervals use 10 ,000 
+
+bootstrap resamples of scenarios for the human compar-ison, retaining all recordings of each scenario together, and queries for the judge comparison. 
+
+Results. The deployed critic C6 has the highest Spear-man correlation with human scores among the six de-19 Table A10. Critic designs against human scores. The sample contains 254 recordings from 96 scenarios.                                                                           
+
+> Arm Technique Input ρhuman False acc. False rej. Acceptance (%) Tokens Holistic critic: Target DSL against the video, seven KPIs
+> C1 vanilla BEV 0.11 [ −0.04 ,0.25] 20 67 15% 6k C2 CP BEV 0.16 [0 .02 ,0.30] 10 74 8% 7k C3 CP +CoT BEV 0.21 [0 .07 ,0.33] 772 8% 9k C4 CP +CoT BEV +FPV 0.27 [0 .13 ,0.40] 959 14% 13k
+> Criterion-graph critic: compiled criteria, telemetry
+> C5 criteria BEV 0.28 [0 .16 ,0.40] 21 63 17% 28k C6 criteria three views 0.52 [0 .41 ,0.62] 37 38 33% 51k 38 (64%) 21 (36%) 0 (0%) ≥ 90 (accept) 59 31 (25%) 83 (66%) 12 (10%) 60 –90 126 7 (11%) 28 (43%) 30 (46%) < 60 65
+> ≥ 90 60 –90 < 60 total
+> Judge SQ (reference) Critic  ̂ st
+> total 76 132 42 250
+
+Figure A3. Adjusted critic scores ˆst (rows) versus judge SQ (columns) for 250 returned scenarios from the three-round text-seed run. Cells show counts and row percentages (shading). Bold cells indicate matching bands. Margins give band totals. 
+
+signs ( ρ = 0.52 , 95% CI [0 .41 , 0.62] , Tab. A10). Holis-tic prompting raises ρ from 0.11 (vanilla) to 0.16 (CP) and 
+
+0.21 (CP +CoT), and adding FPV gives 0.27 . The criterion-graph critic reaches 0.28 with BEV alone and 0.52 with three views. This last comparison changes only the views, whereas the comparison with holistic critics changes crite-ria and telemetry together. C6 accepts 33% of recordings, against 8–15% for the holistic critics, and has fewer false rejects (38 vs. 59 –74 ) but more false accepts (37 vs. 7–20 ). 
+
+Discussion. The VLM judge (Sec. E.2) is not a critic candidate, since it scores against human-written criteria, which are unavailable during generation. On the 250 re-turned scenarios, the critic accepts 59 , whereas 76 have judge SQ ≥ 90 (Fig. A3). The critic withholds acceptance from 38 of these 76 , while 21 of its accepted scenarios fall in the judge’s [60 , 90) band. None has judge SQ < 60 .Thus, the critic accepts fewer scenarios overall, with dis-agreements in both directions. 
+
+Layer-level flags. Table A11 reports the precision and recall of layer-level flags. Against the per-layer human scores of the 254 recordings, 67 .3% of the flagged layers are wrong ( 95% scenario-bootstrap CI [61 .0, 73 .4] , against a prevalence of 31 .6% ), and C6 flags 74 .0% ([67 .0, 80 .4] )of the wrong layers, 148 of 200 . Dynamic objects, the layer 
+
+Table A11. Layer-level precision and recall of critic flags.                                                       
+
+> Human scores
+> 254 recordings
+> Judge scores
+> 250 outputs
+> Layer Correct flags (%)
+> chance →critic
+> Errors caught Correct flags (%)
+> chance →critic
+> Errors caught
+> Road layout 11.4 →45.2 14/29 20.8 →62.9 39/52 Infrastructure 11.4 →30.0 3/4 25.6 →75.0 3/11 Temporary mod. 52.4 →69.2 9/11 30.0 →25.0 1/3 Dynamic objects 60.2 →76.9 120/153 76.0 →90.7 165/190 Environment 4.3 →20.0 2/3 2.8 →40.0 2/3 All layers 31.6 →67.3 148/200 39.2 →81.7 210/259
+
+most often wrong, reach 76 .9% precision and 78 .4% recall, and road layout 45 .2% and 48 .3% . On the 250 five-round outputs of Table 2, scored by the VLM judge, all-layer precision and recall are 81 .7% ([76 .9, 86 .4] ) and 81 .1% 
+
+([76 .2, 85 .7] , 210 of 259 ), with 39 .2% error prevalence. There the output is the critic’s own highest-scoring candi-date, the judge is a related VLM, and 80 outputs are critic-accepted. Infrastructure, temporary modifications, and en-vironment have only 4, 11 , and 3 wrong layers against hu-mans and 11 , 3, and 3 against the judge, respectively, so their values are uncertain. 
+
+Takeaway. Three-view criterion checking provides the strongest observed human-score agreement among the tested critics. Its layer-level flags support diagnosis of sce-nario errors. Section F.2 evaluates their use in refinement. 
+
+E.2. VLM Judge Design and Validation 
+
+We use the same Qwen3.8-Max judge, scoring procedure, and human-written criteria for all methods, keeping eval-uation consistent and method labels hidden. This extends Chat2Scenic’s human evaluation [17] with VLM scoring, following LLM-based evaluation [15, 64]. We validate against human scores. 
+
+Judge design. Each stage in Fig. A4 is a separate call to the same VLM. Inputs are sampled first-person, bird’s-eye, and labeled top-down frames , a context-only scenario 
+
+20 Road, Markings, Environment  Agents and Obstacles 
+
+Recordings (CARLA) 
+
+> FPV, BEV, and labeled top-down view as sampled frames
+
+Scenario description 
+
+> the text the annotator sees, as context only
+
+Ground-truth criteria 
+
+> human-written, split into yes/no questions
+> code
+> frames, description and questions go to every call
+
+Main agent call 
+
+> lists the actors, matches them one-to-one, agent types, ego maneuver
+
+Obstacle scan 
+
+> candidate obstacle times
+
+Agent-type check 
+
+> re-checks uncertain agent types
+
+Motion vote 
+
+> two extra calls, majority of three on placement and behavior
+
+Obstacle review 
+
+> obstacle type and placement
+
+Static call 
+
+> area, lanes, weather, road condition
+
+Infrastructure review 
+
+> lane markings, traffic lights, signs
+
+Grounding review  
+
+> road topology, ego start position
+> fixed actor matching candidate times
+> VLM one VLM for every call in both panels
+
+Harness, every call 
+
+> validated answers
+
+Verdicts 
+
+> one yes/no per criterion
+
+Scorer  
+
+> rules of the human instrument
+> code
+
+SQ per scenario 
+
+> same format as the human scores
+
+Agreement 
+
+> α, ρ, MAE against human SQ
+
+Figure A4. VLM judge workflow from sampled frames and query criteria to scene/actor checks and frame-grounded verdicts. A determin-istic scorer applies the shared human rubric to obtain layer scores and SQ. 
+
+description , and human-written criteria expressed as yes/no questions. 
+
+Road, markings and environment. This branch checks area, lanes, weather, and road condition, then reviews traffic infrastructure and spatial grounding. 
+
+Actors and obstacles. This branch identifies and matches actors to criteria, checks types and ego maneuver, and votes over three calls on placement and behavior. Obstacle scan-ning identifies candidate times for type-and-placement re-view. Reviews preserve actor matching, and parked map ve-hicles are excluded from the actor list. Every verdict cites frames. Responses allow two correc-tion retries, and a deterministic scorer converts validated verdicts into SQ. Human scores never enter a judge prompt. 
+
+Scoring rubric. Human annotators score each scenario in the annotation interface of Fig. A5, and the determinis-tic scorer converts the judge’s verdicts with the same rubric (Tab. A12). Each layer scores the fraction of the criteria-mentioned sub-elements that the scenario realizes, and SQ is the mean of the applicable layers on [0 , 1] , with 1 corre-sponding to 100% in Table 2. Unmentioned layers are omit-ted (// in the interface). A missing required agent scores 0,and agent behavior contributes only when placement is cor-rect. 
+
+Experimental setup. The human annotators were mem-bers of our research team and agreed to participate. Generator-transfer and cross-method validation use the frozen Qwen3.8-Max judge for every call. Development used Qwen3.8-Flash for the static and obstacle-scan stages and Qwen3.8-Max for the remaining stages. We compare judge and human scores in three settings (Tab. A13). De-velopment uses 100 text validation requests, yielding 254 
+
+recordings over 96 scenarios from three generation runs, scored by one reference annotator. The 100 requests reuse scenario IDs from the text-bearing benchmark splits, pre-sented without media. Case-derived guidance is applied only across two scenario folds, keeping each scenario’s gen-erator instances together, without excluding disagreements. 
+
+Generator transfer evaluates a generation run excluded from judge development on the same 100 text queries, using 
+
+85 eligible outputs. We require complete views, fold mem-bership, and valid judge responses, and judge these outputs from scratch without saved responses. Cross-method vali-dation contains 99 outputs of Loop2Scenic and four base-lines from 35 queries, at most one per query and method. The sample uses score-blind restricted randomization with seven queries per modality, stratified by baseline execution coverage. It contains 35 Loop2Scenic, 12 ChatScene, 13 
+
+ScenicNL, 15 NL2Scenic, and 24 Chat2Scenic outputs. Fif-teen queries share scenario IDs with judge development. A second annotator scored these outputs and finalized the re-ported scores without seeing the judge's scores. 21 Table A12. Scoring rubric shared by the human annotators and the VLM judge.                        
+
+> Layer Scored sub-elements Layer score
+> Road Layout topology, area, lanes fraction met Traffic Infrastructure lane markings, traffic lights, stop signs fraction met Temporary Modifications each obstacle: type 12, placement 12mean over obstacles Dynamic Objects ego: placement 12, maneuver 12.Each other agent: type 13,placement 13, behavior 13
+> mean over agents Environment weather, time of day, road condition fraction met SQ mean of the applicable layers [0 ,1]
+
+Table A13. VLM-judge agreement with human scores. Shading highlights agreement (Krippendorff’s α) and calibration (mean SQ of humans and judge).                                                 
+
+> Metric Development Generator transfer Cross-method
+> Scored outputs 254 85 99
+> Scenarios or queries 96 85 35
+> Human scores reference reference second
+> Krippendorff’s α0.815 0.775 0.840
+> 95% interval [0 .742 ,0.872] [0 .61 ,0.89] [0 .71 ,0.92]
+> Spearman’s ρ0.789 0.807 0.781
+> MAE (SQ on [0 ,1] )0.047 0.042 0.050
+> Mean SQ, human 0.861 0.890 0.850
+> Mean SQ, judge 0.868 0.888 0.846
+> Actor-level weighted κ0.755 ––Exact agreement 58 .3% ––Ranking preserved yes ––
+
+Metrics. Interval Krippendorff’s α measures score agreement. We interpret α ≥ 0.8 as a reference for reliable agreement and 0.667 ≤ α < 0.8 as tentative [23], alongside confidence intervals. Spearman’s ρ measures rank consis-tency ( 1 for identical rankings). Mean absolute error (MAE) 
+
+measures score error on [0 , 1] (lower is better). Quadratic-weighted actor-level κ measures chance-corrected actor agreement ( 1 for perfect agreement, 0 for chance). Devel-opment intervals use 1,000 scenario-bootstrap resamples, retaining all generator instances together. Mean-score dif-ferences use 10 ,000 paired scenario resamples for gener-ator transfer and query resamples for cross-method valida-tion. Mean-score differences are computed before rounding. Each comparison uses one human score per output and mea-sures judge agreement rather than inter-annotator reliability. 
+
+Results. Development. On the development recordings, the judge reaches a Krippendorff’s α of 0.815 (95% inter-val [0 .742 , 0.872] ) against the human reference scores (Tab. A13, Fig. A6). Its mean SQ is 0.868 against 0.861 
+
+for the human reference, a difference of +0 .007 (95% inter-val [−0.005 , 0.020] , 10 ,000 scenario resamples), and it pre-serves the ordering of the three generators by mean align-ment. 
+
+Generator transfer. On the generator outside judge de-velopment, which answers the same 100 text queries, the mean judge SQ is 0.888 against 0.890 for the human refer-ence, a difference of −0.002 (95% interval [−0.021 , 0.019] ,
+
+10 ,000 paired scenario resamples), with ρ = 0 .807 , MAE 
+
+0.042 , and α = 0 .775 ([0 .61 , 0.89] ). The judge and human means are close on this generator, while its agreement on individual outputs is lower than on the development record-ings. 
+
+Cross-method validation. On the 99 outputs from 
+
+35 queries across all five methods, the judge reaches 
+
+α = 0.840 (95% interval [0 .71 , 0.92] ), ρ = 0.781 ,and MAE 0.050 (Tab. A13). Mean judge SQ is 0.846 
+
+against 0.850 for the annotator, a difference of −0.003 
+
+(95% interval [−0.020 , 0.015] , 10 ,000 query resamples). For Loop2Scenic versus pooled baselines, α is 0.876 on the 
+
+35 Loop2Scenic outputs and 0.815 on the 64 baseline out-puts. 
+
+Validation scope. Cross-method human validation yields α = 0 .840 and MAE 0.050 , supporting the judge’s use for final-output alignment reporting. The generator, critic, and judge share Qwen3.8-Max, and 15 of the 35 vali-dation queries overlap with judge development. This valida-tion therefore does not independently establish refinement gains on unseen queries. 
+
+Takeaway. The fixed judge supports repeatable align-ment reporting with a shared human rubric and three ren-dered views, reaching α = 0 .840 on the cross-method hu-man check. 
+
+## F. Loop2Scenic Evaluation 
+
+Common setting. Unless stated otherwise, we use 250 
+
+queries ( 50 per modality), Qwen3.8-Max, and a five-round budget. A separate Qwen3.8-Max judge scores returned scenarios against human-written criteria (Sec. E.2). Genera-tion consumes interpreted scenario fields and code context. Rendered views enter the critic and reporting judge. 
+
+Metrics. The opening Positioning section defines CSR, SQ, and FA. Generation success rate (GSR) is the per-centage of queries returning a generated program, and 
+
+FA = CSR × SQ /100 . RT (Response Time in Table 2) measures mean model-call seconds per query, excluding CARLA, rendering, and the reporting judge. Sec. 5.2 com-pares 1,085 s for Loop2Scenic with 1,274 s for Chat2Scenic using this model-call scope. Tokens cover the same calls. Sec. F.2 specifies shorter-budget cost estimates. 
+
+F.1. Model Backbones 
+
+Foundation models implement query interpretation, gener-ation, and criticism. We replace the shared model to assess 22 Figure A5. The human annotation interface shows three synchronized views, query criteria, and scoring controls without method labels. Table A14. Loop2Scenic with alternative model backbones.                                                                                                  
+
+> Model Coverage and cost Scenario Alignment (%) ↑
+> Backbone Serving/ precision VRAM (GiB) GSR(%) ↑CSR(%) ↑RT(s) ↓Tokens ↓RD TI TM DO EN SQ FA(%) ↑
+> API
+> Qwen3.8-Max (Table 2) API –100.0 100.0 1085 279,516 88.8 75.6 80.0 63.6 98.8 80.2 80.2
+> Qwen3.8-Flash API –100.0 100.0 462 233,993 86.7 66.7 40.0 54.3 98.9 75.1 75 .1†
+> DeepSeek-V4.1-Flash API –100.0 100.0 525 261,269 84.9 65.1 52.5 55.9 97.5 74.7 74.7
+> Open weights, served locally
+> Qwen3.8-27B NVFP4 23.3 100.0 100.0 910 222,066 85.5 64.0 40.0 55.1 98.0 75.0 75.0 Gemma-4-31B-it W4A16 27.9 100.0 100.0 1657 172,736 85.9 73.3 50.0 52.8 97.5 74.5 74.5 Nemotron-3-Nano-Omni NVFP4 24.3 100.0 100.0 47 65,976 83.7 65.1 55.0 46.9 97.4 70.9 70.9
+> †Qwen3.8-Flash FA is available-case, using 249 judged outputs. Assigning zero to the one missing judgment gives approximately 74 .8FA over all 250
+> queries.
+
+whether the pipeline transfers across API and open-weight backbones. 
+
+Layer scores and memory. RD , TI , TM , DO , and EN de-note Road Layout, Traffic Infrastructure, Temporary Mod-ifications, Dynamic Objects, and Environment (Tab. A12). Each layer averages only over applicable queries, with full-benchmark counts of 250 , 43 , 10 , 250 , and 108 , respec-tively. VRAM is memory for one 32 k-token request on an RTX 5090. Serving/precision identifies API access or the local quantization format. 
+
+Setup. We replace the foundation model of all agents with five API or locally served open-weight alternatives (Tab. A14). The pipeline, prompts, and five-round budget remain fixed, and no prompt is tuned for any model. Ev-ery backbone retains the module-specific thinking settings of Sec. A.1. DeepSeek uses the provider’s default thinking effort with a 32 k output cap including reasoning. Qwen3.8-27B and Nemotron-3-Nano-Omni are served on worksta-tion 1 and Gemma-4-31B-it on workstation 2 (Sec. A.1), each by one vLLM server that several queries share at a time, so the RT of these rows includes waiting at the server. Qwen3.8-Flash SQ and FA use 249 available judge scores after one content-filter refusal. Its CSR still covers all 250 
+
+executions. Nemotron-3-Nano-Omni compiled valid critic criteria for only 13 queries, so its RT and tokens omit most critic calls. Local serving and weight precision are given in 23 0.0 0.2 0.4 0.6 0.8 1.0 Human scenario quality (SQ) 0.0 0.2 0.4 0.6 0.8 1.0 VLM scenario quality (SQ)         
+
+> Spearman ρ= 0.789 MAE = 0.047
+> Krippendorff's α= 0.815 > 0.8: reliable agreement
+> pairs per marker 110 50 Figure A6. VLM judge versus human SQ on 254 scored outputs.
+
+Tab. A1. 
+
+Results. Qwen3.8-Max achieves the highest observed 
+
+SQ and FA , both 80 .2 (Tab. A14). The locally served Qwen3.8-27B and Gemma-4-31B-it reach 75 .0 and 74 .5
+
+SQ, respectively, close to the smaller API models Qwen3.8-Flash ( 75 .1) and DeepSeek-V4.1-Flash ( 74 .7). All six back-bones execute every query ( CSR 100% ), showing that scenario generation also works with locally served back-bones. Nemotron-3-Nano-Omni reaches 70 .9 SQ with lim-ited critic feedback. The loop returns unscored retrieved seeds for 36 Nemotron and 2 Qwen3.8-27B queries. For 15 
+
+and 2, respectively, the interpreted map fails, and fallback restores the seed’s original map, weather, and ego header without another critic call. Table A20 breaks down the de-fault Qwen3.8-Max outputs by program type and critic ac-ceptance. Accepted groups achieve 89 .9–93 .0 SQ, whereas the 59 unchanged seeds returned without acceptance aver-age 65 .4 SQ. 
+
+Takeaway. We retain Qwen3.8-Max for its highest ob-served alignment. For reproducibility, the framework also supports local model serving with Qwen3.8-27B (NVFP4) and Qwen3-VL-Embedding-2B on one 32 GB RTX 5090 (Tabs. A1 and A5). 
+
+F.2. Refinement Analysis 
+
+Research question. Can refinement improve alignment beyond reusing an executable seed, and how does the gain compare with token cost? We test round budgets (Sec. F.2.1), the role of the critic’s visual feedback (Sec. F.2.2), and the role of seed retrieval (Sec. F.2.3). The procedure follows Secs. 3.3–3.4. 
+
+Setup. The 125 -query control set combines 10 queries per modality sampled with random seed 20261118 and 15 
+
+more from each remainder with seed 20261119 . All arms use this fixed set, one reporting judge, and 95% paired query-bootstrap intervals ( 10 ,000 resamples). Zero rounds return the retrieved seed after header adaptation or fall-back. Critic-guided budgets allow one, three, or five pro-gram updates, with early acceptance at adjusted critic score 
+
+90 (Sec. E.1). The upper score counts unobservable crite-ria as met, while the adjusted acceptance score counts them as unmet. If the candidate is not accepted, the upper score selects component repair at 60 or above and full regener-ation below 60 (Secs. 3.3–3.4). At budget exhaustion, the executable candidate with the highest adjusted score is re-turned, retaining the seed as a floor. For the full-benchmark curves on all 250 queries, shorter budgets replay the same five-round runs for the 200 media queries. The 50 text-only queries use a three-round run and its two-round continua-tion. 
+
+Cost and run scope. Table A15 compares the critic controls. All arms retain code-snippet retrieval (Code-ICL), execution-error repair, and fallback to the 200 -seed database. Critic marks diagnosis, acceptance, and selec-tion, and eval. retains scoring, acceptance, and selection with random repair. ∆FA is the difference from three critic-guided rounds on the same queries, from unrounded scores. 
+
+Tok. averages model-call tokens per query, excluding the reporting judge. New control runs reuse the saved inter-pretation and, when needed, critic criteria. Their costs in-clude these restored steps (interpretation about 14 k tokens per query). All rows use this same cost basis. The single-regeneration range includes generator cost alone or seed cost on its 31 fallbacks. Random repair with critic evalu-ation approximately matches the token cost of three critic-guided rounds ( 212 k versus 209 k), whereas the blind and no-critic arms use fewer tokens. Figure A7 uses all 250 
+
+queries, including available query images or videos in seed retrieval. Zero-round scores in Figs. A7 and A8 use the completed matched seed audit ( 250 judged outputs, mean SQ and FA 71 .8). For the 200 media queries, the audit uses the five-round run’s initial outputs, including two stored-seed fallbacks sampled and executed separately. The 50 
+
+text-only queries retain their original seeds. The 70 .5 zero-round row in Table 2 instead uses the original run with interpreted-text-only seed retrieval. The one-, three-, and five-round aggregate scores are unchanged. The historical three-round text-seed run in Sec. F.4 retrieves with inter-preted text only. 
+
+F.2.1. Refinement Improves Alignment Results – Refinement gain. On the 125 queries, mean SQ rises from 71 .0 for the seed to 76 .4, 79 .5, and 81 .0 after one, three, and five critic-guided rounds. The paired gains over 24 Table A15. Critic controls and layer-level repair. Overall metrics use 125 queries. Layer diagnostics use 113 with recorded seed verdicts. Iterative arms allow three updates. The blind control uses one generation followed by execution-error repair.                                                                                     
+
+> Overall
+> (125 queries)
+> Flagged layers
+> (113 queries)
+> Unflagged
+> (113 queries)
+> Configuration Critic SQ = FA ↑∆FA ↑Tok. ↓n∆↑Up ↑Down ↓Down (%) ↓∆↑
+> Critic-guided, 3 rounds ✓79.5 0.0209k 150 +15 .855 74.7 +1 .7
+> Single blind regeneration ✗76.9 −2.694–113k 150 +11 .661 16 10.7 −0.6
+> Regeneration without critic ✗77.3 −2.2100k 149 +11 .465 25 16.8 +2 .5
+> Random repair, critic eval. eval. 77.0 −2.5212k 150 +10 .951 17 11.3 +1 .4
+> Random repair without critic ✗74.7 −4.888k 149 +7 .547 23 15.4 +0 .0
+> CSR is 100% for all arms. ∆FA = row FA −critic-guided three-round FA. eval. retains critic scoring, acceptance, and selection. Tok. counts model-call tokens per query (k=10 3). Layer ∆is the mean seed-to-output judge-score change (points). Up/Down count changes >+0 .5/<−0.5. Flagged layers have critic upper layer score <1on the seed. ncounts available flagged-layer pairs, excluding missing dynamic-object scores. 013565 70 75 80 85
+> SQ (%)
+> text-only text-image text-video image-only video-only
+> 250 queries by modality re fi nement rounds tmax
+
+Figure A7. Mean SQ by modality and refinement budget (N =250 ). Zero rounds use the matched seed audit ( 71 .8 overall), distinct from the Table 2 seed evaluation ( 70 .5). 
+
+the seed are +5 .5 (95% CI [3 .4, 7.7] ), +8 .5 ([6 .3, 10 .9] ), and +10 .0 ([7 .5, 12 .6] ), and five rounds exceed three by 1.5
+
+([0 .4, 2.6] ). On these 125 queries, one, three, and five rounds cost 126 k, 209 k, and 284 k model-call tokens per query, re-spectively. Across all 250 queries, mean SQ also increases with budget in every modality (Fig. A7). 
+
+Model-call cost. On all 250 queries, three and five rounds reach 79 .0 and 80 .2 FA at 204 ,417 and 279 ,516 
+
+tokens, respectively (Table 2). Model-call time rises from 
+
+862 to 1,085 s per query, excluding CARLA, rendering, and the reporting judge. For media runs with r > 3 up-dates, three-round tokens and seconds are estimated as 
+
+C0 + ( Cr − C0)3 /r , where C0 and Cr are seed-stage and full-run costs, including restored interpretation and criterion compilation. Shorter runs and text-only queries retain their logged three-round costs. Five-round costs use full-run logs, restored calls, and the text-only continuation. 
+
+Takeaway. More critic-guided rounds improve query alignment across all five modalities under the tested bud-gets, demonstrating the benefit of self-refinement beyond seed reuse. Five rounds give the highest alignment at greater model-call cost. 
+
+F.2.2. Effect of Visual Feedback Configurations. We compare five controls on the same 125 
+
+queries (Tab. A15). All retain CodeICL, execution-error re-pair, and seed fallback. The iterative variants allow three updates. (i) Critic-guided refinement uses visual feedback to accept a program, repair selected components, or regenerate it. It returns the best executed candidate, with the seed as a score floor. (ii) Single blind regeneration returns a saved G7 output af-ter execution-error repair, using the seed on 31 failures. Its interpretation is sampled separately from the loop. (iii) Regeneration without critic rewrites the full program after each executed candidate and returns the last exe-cuted candidate, with seed fallback if none executes. (iv) Random repair with critic evaluation draws k uni-formly from {1, . . . , n } for n repairable components, then selects k components without replacement and rewrites them while retaining the others. It retains critic scoring, acceptance, and best-candidate selection, with the seed as a score floor. (v) Random repair without critic uses the same seeded component draws, runs all three updates, and returns the last executed candidate, with seed fallback if none executes. 
+
+Results. Critic-guided refinement reaches 79 .5 FA, ex-ceeding random repair without critic by 4.8 points ( 95% 
+
+CI [2 .5, 7.2] ). Regeneration without critic reaches 77 .3
+
+FA, leaving a 2.2-point gap whose interval includes zero ([−0.5, 5.0] ). Random repair with critic evaluation reaches 
+
+77 .0 FA. Retaining evaluation and selection adds 2.2 points ([−0.1, 4.6] ), and replacing random targets with critic-selected targets adds 2.5 ([−0.2, 5.3] ) at approximately matched token cost ( 209 k versus 212 k). Both individual in-tervals include zero. Differences use unrounded scores. On the 113 queries with recorded seed verdicts, critic-guided repair improves flagged layers by 15 .8 judge-score points (Tab. A15). With critic evaluation retained in both 25 60 70 80 90 100             
+
+> Executable coverage, CSR (%)
+> 70 75 80 85
+> Scenario quality of executed outputs, SQ  FA 50 FA 60 FA 70 FA 80
+> (a) Coverage vs. alignment on all 250 queries
+> Chat2Scenic (54.5) Generation only FA 60.1
+> Visual loop without seed retrieval FA 70.9
+> Seed audit (71.8) 200 seeds, 5 rounds (80.2)
+> 200 seeds, 3 rounds (79.0)
+> 50 seeds, 3 rounds (78.4)
+> critic loop +10.8 FA retrieval → 100% CSR 50 → 200 seeds (4× library): +0.6 FA; CI includes 0
+> ← outside the range: ChatScene (22.4), ScenicNL (23.1), NL2Scenic (23.9) at CSR 26–30%
+> −10 −5 0+5
+> Change, 50 seeds − 200 seeds (points)
+> Retrieved seed, SQ (191 changed queries) Final FA (same 191 queries) Final FA (all 250 queries)
+> Seed SQ −4.8 → final FA −0.9 on the same 191 changed queries
+> (b) Effect of reducing the seed database from 200 to 50
+> −4.8 [−8.5, −1.2] −0.9 [−3.3, 1.5] −0.6 [−2.5, 1.3]
+> Ours, no seed Ours, 200 seeds Ours, 50 seeds Baselines No loop Critic loop
+
+Figure A8. Seed retrieval ( N =250 ). (a) CSR versus SQ. Contours and parentheses give FA. Three baselines lie outside the axes ( 26 –30% 
+
+CSR). Seed-only values use the matched audit ( 71 .8, versus 70 .5 in Table 2). (b) Paired 50 -minus-200 -seed changes, with 95% query-bootstrap intervals, on the 191 changed queries with both seeds judged and all queries, as labeled. 
+
+arms, targeted repair reduces flagged-layer regressions from 
+
+11 .3% (17 /150 ) to 4.7% (7/150 ), a paired reduction of 6.7
+
+percentage points ( 95% CI [1 .4, 12 .1] ). Single blind regen-eration improves flagged layers by 11 .6 points but regresses 
+
+10 .7% (16 /150 ) of them, and critic-guided repair reduces this share to 4.7% , a paired reduction of 6.0 percentage points ( 95% CI [0 .6, 11 .9] ). 
+
+Takeaway. The full critic-guided workflow improves over random repair without a critic under the tested budgets. Critic-selected targets reduce regressions in flagged layers, while their separate benefit to aggregate FA remains uncer-tain. 
+
+F.2.3. Effect of Seed Retrieval Configurations. We compare three settings on all 250 
+
+queries (Fig. A8). (i) Generation only (G7) generates a program with Code-ICL and execution-error repair. (ii) Visual loop without seed retrieval (no-seed loop) starts from that G7 program and runs three critic-guided rounds, retaining CodeICL and execution feedback. (iii) Seeded refinement starts from a program retrieved from 
+
+200 seeds or one pre-specified random subset of 50 ,then runs three critic-guided rounds. We also report five rounds with 200 seeds. For the smaller database, we rerun the 193 queries whose re-trieved seed changes and reuse the 57 unchanged-seed out-puts. The median replacement rank is 4 in the full database, with 179 replacements in its top 10 . A separate 125 -query control removes both seeds and CodeICL, starting fresh from the saved interpretation while retaining critic criteria, three refinement rounds, and execution-error repair. 
+
+Results. Without a retrieved seed, three refinement rounds raise FA from 60 .1 to 70 .9 (+10 .8, 95% CI 
+
+[7 .6, 14 .2] ) and CSR from 74 .8% to 85 .6% . Executed-output SQ rises from 80 .4 to 82 .9, and paired SQ on the 
+
+187 queries executable before and after refinement im-proves by 3.1 points ( [1 .3, 5.1] ). The no-seed loop exceeds Chat2Scenic by 16 .4 FA ( [10 .3, 22 .7] ), while matched SQ on their 144 shared executable queries remains comparable (−0.6, [−3.8, 2.9] ). Seeded refinement executes every query. Three rounds with 50 or 200 seeds, and five rounds with 200 seeds, give 78 .4, 79 .0, and 80 .2 FA, respectively. Their paired gains over the no-seed loop are 7.5 (95% CI [3 .7, 11 .3] ), 
+
+8.1 ([4 .3, 12 .0] ), and 9.3 points ( [5 .5, 13 .1] ). On the 214 
+
+queries executable by both settings, the no-seed loop has SQ differences of +3 .1 ([0 .9, 5.3] ), +2 .6 ([0 .4, 4.9] ), and 
+
++1 .3 ([−0.9, 3.5] ), respectively. Seed retrieval’s FA advan-tage therefore primarily reflects execution coverage. Reducing the database from 200 to 50 seeds changes final FA by −0.6 points on all 250 queries ( 95% CI 
+
+[−2.5, 1.3] ). On the 191 changed queries with both seeds judged, initial SQ falls by 4.8 points ( [−8.5, −1.2] ), while final FA falls by 0.9 ([−3.3, 1.5] ). In the separate 125 -query control, removing both seeds and CodeICL gives 55 .2% 
+
+CSR, 81 .0 SQ, and 44 .7 FA at 155 k tokens per query. This control changes both retrieval sources. 26 Takeaway. Refinement guided by visual feedback im-proves query alignment even without a retrieved seed pro-gram, raising FA from 60 .1 to 70 .9 (+10 .8, 95% CI 
+
+[7 .6, 14 .2] ). With three rounds, the tested 50 -seed subset 
+
+returns executable programs for all 250 queries and reaches 
+
+78 .4 FA, versus 79 .0 with 200 seeds. 
+
+F.3. Alignment Analysis 
+
+FA interpretation. The 80 .2 versus 54 .5 FA comparison measures alignment across all queries, scoring execution failures as zero. It does not establish better query alignment conditional on successful execution. 
+
+Setup. Table A16 compares the default five-round Loop2Scenic with four baselines on 250 queries ( 50 per modality), using one judge-scored scenario per returned program. Exec. counts executable returned programs. CSR 
+
+is their percentage among all queries, with 50 queries per modality and 250 overall. SQ averages alignment over ex-ecutable outputs, while FA assigns zero to queries without an executable output. Loop2Scenic returns executable pro-grams for every query, so its SQ equals its FA. CSR inter-vals are 95% Wilson intervals. The bottom panel reports paired ∆SQ , the mean SQ dif-ference between Loop2Scenic and each baseline on that baseline’s executable queries, computed before rounding. Sample counts are the baseline Exec. values in the All row, and intervals use 10 ,000 paired query-bootstrap resamples. 
+
+Comparison scope. Inputs are identical for the 50 text-only queries. Baselines caption media-only inputs and use text for paired inputs. NL2Scenic’s earlier input file also includes paired-media descriptions. Loop2Scenic receives original media. Runtime and sampling differ (Secs. A.1 and F.4). Each method has one generation run and one judged scene per executable program. Intervals capture query variation only. Table 2 compares complete systems with different retrieval resources and fallback rules. Sec-tion F.2 tests critic roles within Loop2Scenic. Evaluation and selection also use critic feedback, so retaining them iso-lates repair guidance only. These controls support the com-bined workflow under the tested budgets, without attribut-ing the entire baseline advantage to visual feedback or test-ing a baseline with identical infrastructure. 
+
+Metrics. For Tab. A17, SQ is rescaled to [0 , 1] . Cov-erage at fixed quality at threshold X is the percentage of all queries with an executable, judged output whose SQ is at least X. Queries without such an output count as failures, and X = 0 recovers CSR. We evaluate X ∈{0.6, 0.8, 0.9, 1.0} on all 250 queries and the 50 text-only queries. Five-round-minus-baseline intervals use 10 ,000 
+
+paired query-bootstrap resamples and are reported in per-centage points. 
+
+Results. The complete Loop2Scenic workflow returns an executable program for 100% of benchmark queries, against 26 .4–65 .2% for the baselines, and achieves the highest FA in every modality (Tab. A16). CSR measures re-turned programs after seed retrieval, repair, candidate reten-tion and selection, and fallback. It does not imply that every revision executes (Sec. F.4). G7 alone reaches 74 .8% CSR (Tab. A9). On the input-matched text-only queries, the full five-round Loop2Scenic workflow reaches 85 .4 FA, com-pared with 60 .9 for Chat2Scenic. On matched executable queries, Loop2Scenic differs by +4 .8, +4 .0, −2.9, and −2.0 SQ from ChatScene, ScenicNL, NL2Scenic, and Chat2Scenic, respectively. All four 95% intervals include zero, so these comparisons do not establish a consistent conditional-alignment advantage. 
+
+Actor fidelity. DO improves from 44 .7 at zero rounds to 
+
+63 .6 at five, leaving substantial actor mismatch. G5’s 68 .3
+
+covers a different executable subset, preventing a matched comparison. High environment alignment or aggregate SQ does not establish faithful actor behavior. 
+
+Coverage at fixed quality. At five rounds, 60 .4% of all queries yield a five-round scenario with judge SQ 
+
+≥ 0.8, against 15 .2–45 .2% for the baselines (Tab. A17). Paired 95% intervals exclude zero against every baseline up to X = 0.8, on all queries and on the text-only queries, including Chat2Scenic ( +15 .2 points, [7 .2, 23 .2] ,and +24 , [10 , 40] ). At X = 0.9 and 1.0, the margin over Chat2Scenic is not significant ( +5 .6, [−1.2, 12 .4] , and 
+
++2 .8, [−3.2, 8.8] ), and on the text-only queries at X = 1 .0,NL2Scenic and Chat2Scenic are numerically above five rounds ( 30% and 32% against 26% , with intervals that in-clude zero). 
+
+Takeaway. The complete Loop2Scenic workflow achieves higher executable coverage and coverage-weighted alignment (FA) under the evaluated pipeline settings (Table 2 and Tab. A16). It also yields more executable outputs with SQ ≥ 0.8 than every baseline, with paired 95% intervals excluding zero (Tab. A17). Matched-query SQ does not establish superior conditional alignment, and actor mismatch remains. Coverage margins over Chat2Scenic at SQ ≥ 0.9 and 1.0 remain uncertain. 27 Table A16. Generation performance and matched query alignment.                                                                                                                                   
+
+> ChatScene ScenicNL NL2Scenic Chat2Scenic Loop2Scenic Modality Exec. SQ FA Exec. SQ FA Exec. SQ FA Exec. SQ FA Exec. SQ =FA
+> text-only 19 77.8 29.6 17 86.7 29.5 21 92.0 38.6 35 87.0 60.9 50 85.4 text-image 18 74.3 26.8 18 71.5 25.7 14 92.9 26.0 37 83.4 61.7 50 86.2 image-only 13 84.9 22.1 11 80.0 17.6 15 89.1 26.7 30 84.3 50.6 50 78.7 text-video 10 77.4 15.5 18 80.7 29.1 693.1 11.2 32 83.5 53.5 50 80.3 video-only 13 68.9 17.9 10 68.8 13.8 10 85.1 17.0 29 78.9 45.8 50 70.4 All 73 76.6 22.4 74 78.1 23.1 66 90.6 23.9 163 83.6 54.5 250 80.2 CSR (%), 95% CI 29 .2 [23 .9,35 .1] 29 .6 [24 .3,35 .5] 26 .4 [21 .3,32 .2] 65 .2 [59 .1,70 .8] 100 [98 .5,100]
+> Matched alignment on each baseline’s executable queries (five rounds)
+> ∆SQ +4 .8+4 .0−2.9−2.0–
+> 95% interval [−0.7,10 .3] [−2.1,10 .2] [−6.6,0.7] [−5.3,1.2] –
+
+Table A17. Executable coverage at fixed alignment thresholds: the percentage of queries whose output executes and reaches SQ ≥
+
+the column value.                                                                 
+
+> All 250 queries (%) ↑Text-only 50 (%) ↑
+> Method \SQ ≥0.60.80.91.00.60.80.91.0
+> ChatScene 23.6 15.2 8.0 4.8 32 16 10 8ScenicNL 24.0 16.8 11.6 6.4 32 26 18 14 NL2Scenic 25.6 21.2 17.2 13.6 40 32 30 30 Chat2Scenic 58.8 45.2 28.8 18.4 64 48 38 32 Loop2Scenic, three rounds 85.2 58.8 32.0 19.6 88 74 42 26 Loop2Scenic, five rounds 87.6 60.4 34.4 21.2 92 72 46 26
+
+F.4. Failure Analysis 
+
+We examine baseline execution failures, unsuccessful revi-sions, and remaining misalignment in returned scenarios. 
+
+Why do the baselines fail to execute? Setup. For each baseline program of Table 2, we record the first failing execution stage: compilation, sampling a scene that satisfies the require statements, spawning in CARLA, or recording a route with videos (Tab. A18). SafeBench allows a program 50 scene requests of up to 
+
+2,000 draws each, whereas Loop2Scenic makes one re-quest per candidate and routes failures to execution debug-ging (Sec. 3.4). Missing programs are model-API timeouts, and dashes mark categories not recorded for ChatScene. Loop2Scenic returns an executed program for all 250 
+
+queries (Table 2). 
+
+Results. Only 66 –163 baseline programs execute, although 219 –250 are generated, against all 250 for Loop2Scenic. Table A18 lists the failure categories and their frequencies. Sampling failures and invalid Scenic/API usage are major causes. Even after 50 requests, 95 , 51 ,
+
+46 , and 22 programs of ChatScene, ScenicNL, NL2Scenic, and Chat2Scenic find no valid scene. Generating a program therefore does not ensure that it executes in CARLA. 
+
+Does every revised candidate execute? Setup. We classify the final failure of each repaired or re-generated candidate in the 250 -query, three-round text-seed run, which retrieves seeds using only the interpreted text (Sec. F.2). Each candidate has one sampling request of up to 2,000 draws. Runs shorter than 5 s count as failed ren-ders. These are intermediate candidates. The workflow se-lects an executed candidate or returns a stored seed under the fallback rule (Sec. 3.4). 
+
+Results. Of 640 revised candidates, 312 fail to render (Tab. A19). The two largest categories are references to a lane or lane section absent at the sampled position ( 77 ) and constraints that no scene satisfies within the sampling re-quest ( 73 ). Thus, individual revisions can fail even when the workflow retains an executable program. Since the work-flow returns only an executed candidate or the stored seed, these failures never reach the output, and all 250 returned programs execute. 
+
+What limits final query alignment? Setup. We group the 250 five-round outputs by type and critic acceptance (Tab. A20). Unchanged seeds keep re-trieved components with an adapted header. Stored-seed fallback restores the original header. The 82 seeds grouped together in Sec. 5.2 comprise 81 unchanged retrieved seeds and this one final fallback. The query-generated group in-cludes any regenerated program. Acceptance means an ad-justed critic score of at least 90 for the returned program. We report judge SQ , with 95% intervals from 10 ,000 query-bootstrap resamples and means computed before rounding. 
+
+Results. The 59 unchanged seeds returned without critic acceptance reach 65 .4 SQ, compared with 78 .0 for un-accepted repaired seeds and 81 .6 for unaccepted query-generated programs (Tab. A20). Accepted output groups reach 89 .9–93 .0 SQ. Critic acceptance is a stopping con-dition rather than a requirement for returning a program. 28 Table A18. Execution failures of the programs in Table 2.                                                             
+
+> Chat Scene Scenic NL NL2 Scenic Chat2 Scenic Loop2 Scenic
+> Program generated 219 250 243 250 250 Executed (route + videos) 73 74 66 163 250
+> Not executed 146 176 177 87 0
+> No valid scene 95 51 46 22 0Invalid Scenic usage / type error –39 40 33 0Random value in control flow –19 34 10 0Non-existent API 21 14 23 80Empty sampling domain 20 11 15 70Syntax / parse error 333 15 30Undefined variable 61410Ego never moved –6030Simulator hang or crash 12000
+
+Table A19. Execution failures during refinement.                
+
+> Outcome Programs
+> Revised candidates 640 Rendered 328 Not rendered (final exception) 312 Lane or lane section absent at sampled position 77 No scene satisfies the constraints ( 2,000 draws) 73 Other attribute error (non-existent API) 42 Type error 32 Run ends before 5s (termination condition) 22 Undefined name 21 Other (index, syntax, runtime, specifier, timeout) 45 Returned programs executed 250 of 250
+
+Table A20. Returned programs by type and critic acceptance. 
+
+Output type Accepted n Judge SQ [95% CI] 
+
+Unchanged retrieved seed yes 22 93.0 [86 .4, 98 .0] 
+
+no 59 65.4 [59 .8, 70 .6] 
+
+Stored seed (final fallback) no 1 88.9 Repaired seed yes 42 89.9 [86 .8, 92 .9] 
+
+no 49 78.0 [72 .8, 82 .6] 
+
+Generated from the query yes 16 92.8 [89 .1, 96 .4] 
+
+no 61 81.6 [77 .7, 85 .2] 
+
+All 250 80.2 
+
+Unaccepted, unchanged seeds therefore remain an impor-tant source of misalignment. 
+
+Takeaway. Baselines mainly fail during scene sampling or through invalid Scenic/API usage. Individual revisions can also fail, but retaining executed candidates and seed fallback preserve executable final outputs. Final alignment is lowest for unchanged seeds returned without critic accep-tance ( 59 outputs, mean SQ 65 .4, Tab. A20). 
+
+F.5. Prompt Templates 
+
+Table A21 inventories 22 prompt files ( 4,021 lines, count-ing all lines in the archived files) for interpretation, retrieval, component generation, and execution-error repair. An ele-ment is a scenario component. Prompts defined directly in code are outside this inventory. 
+
+Interpreter. The Interpreter uses four templates: the lay-ered interpreter (query to layered DSL), its output schema, the header detector (map, weather, and ego header), and the gate rewriter, which serves the optional user review of the interpretation that all reported experiments bypass. 
+
+Retrieval. One template renders each corpus scenario into the text that is embedded for retrieval. 
+
+Component generation. Six templates generate the ad-versarials (non-ego actors), ego, spatial relations, require-ments, road-side objects, and temporary objects. An extrac-tor preserves passing components, and an assembler joins 
+
+Table A21. Prompt files by role. 
+
+Prompt Role Lines Interpreter (VLM) 
+
+layered interpreter query → layered DSL 173 
+
+DSL schema DSL output schema 13 
+
+header detector map/weather/ego header 109 
+
+gate rewriter human-gate DSL rewrite 133 
+
+Retrieval 
+
+scenario embedder corpus embedding text 93 
+
+Component Generator: element generation 
+
+generator: adversarials adversarials 402 
+
+generator: ego ego behavior 384 
+
+generator: spatial spatial relation 282 
+
+generator: requirements requirements/restrictions 216 
+
+generator: road-side road-side objects 211 
+
+generator: temporary temporary objects 186 
+
+element extractor copy passing element 128 
+
+assembler assemble elements 33 
+
+Error Resolver: execution-error repair 
+
+repair: adversarials adversarials traceback 353 
+
+repair: ego ego traceback 309 
+
+repair: spatial spatial traceback 252 
+
+repair: road-side road-side traceback 159 
+
+repair: temporary temporary traceback 157 
+
+repair: requirements requirements traceback 151 
+
+repair: router route traceback to element 108 
+
+repair: generic generic Scenic repair 103 
+
+pre-flight validator pre-flight validation 66 
+
+Total (22 templates) 4021 
+
+them into one program. 
+
+Execution-error repair. Six traceback templates repair the corresponding components. A router identifies the com-ponent responsible for an error. Generic Scenic repair and a pre-flight validator handle errors that do not localize to one component. 
+
+Critic inputs and configuration. The deployed critic samples ten uniformly spaced frames plus frames at 0.25 
+
+and 0.75 s per view, de-duplicated and resized to at most 
+
+768 pixels on the long side, without FPV crops. Teleme-29 try supplies actor positions, headings, speeds, and trajectory geometry. Its evaluation is in Sec. E.1. The reporting judge protocol is described in Sec. E.2. 
+
+## G. Driving Evaluation 
+
+Generated scenarios support two downstream tests. 
+
+SafeBench criticality [60] (Table 3, Sec. G.1) tunes sce-narios against SAC as in ChatScene [62] and evaluates the state-input reinforcement learning (RL) policies SAC, PPO, and TD3 using collision rate (CR) and overall score (OS). 
+
+Closed-loop driving (Table 4, Sec. G.2) adds three Vision-Language-Action (VLA) stacks and compares non-reactive and reactive traffic using driving score (DS) and success rate (SR). Unless stated otherwise, generator comparisons use the five-round Loop2Scenic cohort. 
+
+G.1. SafeBench Protocol 
+
+Research question. We assess how strongly the generated scenarios stress driving policies after SafeBench tuning. We compare (i) matched queries, (ii) different scene-sampling seeds, and (iii) three versus five refinement rounds. 
+
+Setup. 
+
+• Protocol. As in main Sec. 5.3, each program is simu-lated once to record the ego’s route ( route generation )and rewritten so that the ego is pinned to this route with-out a behavior ( route adaptation ). SafeBench then tunes the adversarial parameters against SAC with ChatScene’s settings ( 50 sampled scenes, 10 optimization steps, the 2
+
+most critical scenes kept, or the 2 most critical of 50 sam-pled scenes without tunable ranges), and SAC, PPO, and TD3 evaluate the tuned scenes. Alignment is measured before route adaptation, criticality after tuning. • Metrics. The ten normalized scores are collision rate (CR) , red-light and stop-sign running (RR, SS) , out-of-road length (OR, /50 m) , route-following stability (RF) ,
+
+route completion (Comp) , time spent (TS, /60 s) , acceler-ation (ACC, /8), yaw velocity (YV, /3), and lane-invasion frequency (LI, /20 ). Each policy’s scores average the two selected scenes per program and then the programs in its pool. The overall score is 
+
+OS = 110 .1
+
+
+
+5(1 − CR) + (3 − RR − SS − OR) + 0 .5(RF + Comp + 1 − TS) + 0 .2(3 − ACC − YV − LI) 
+
+ .
+
+Lower OS means more challenging scenarios under this protocol. Policy-averaged OS gives equal weight to SAC, PPO, and TD3. • Harness fixes. Three SafeBench bugs are fixed for all generators: derived tunable parameters treated as ranges (RandomControlFlowError ), an inverse cosine of values slightly above 1, and division by a zero-length route. With the released code, tuning failed for 2 of road network ego route 100 m (all panels) Town 05 (178) 50% of roads Town 04 (28) 7% of roads Town 03 (17) 16% of roads Town 01 (14) 15% of roads Town 10HD (9) 11% of roads Town 02 (4) 8% of roads     
+
+> Figure A9. Ego routes (blue) for 250 route-driven programs on town road networks (grey). Titles give counts and the share of lanes within 2.5m of a route.
+
+73 ChatScene, 9 of 74 ScenicNL, 29 of 66 NL2Scenic, and 31 of 162 Chat2Scenic programs (one further Chat2Scenic program cannot be route-adapted, since its bicycle overlaps the pinned ego). Rerun with the fixes and one more spawn attempt, only 3 find no valid scene within 
+
+2,000 draws (ScenicNL 1, NL2Scenic 2), so Table 3 cov-ers 73 , 73 , 64 , and 162 scenarios. • ChatScene runtime. ChatScene’s Scenic 2 programs run on SafeBench’s Scenic 2 runtime, whose scene order de-pends on Python’s hash seed (an adversary moved up to 
+
+21 .6 m between two launches), so all later ChatScene runs fix PYTHONHASHSEED=0 . For the Scenic 3 baselines, 
+
+893 of 897 reactive reruns started within 0.2 m of their Table 3 runs. • Programs of Loop2Scenic. The 250 three-round programs are route-adapted rule-based ( 215 ) or by hand ( 35 ), with 
+
+217 and 33 in the five-round cohort, preserving termi-nation statements outside the removed ego behavior and the class, count, and parameters of every non-ego actor. Manual changes include re-anchoring a pedestrian with unchanged offsets, renaming a behavior shared with an adversary, and adding wait statements to unbounded trajectory loops. The baselines’ LLM-assisted rewrites instead redefine adversary parameters in 30 programs (NL2Scenic 21 , Chat2Scenic 9) and move actors in 4.30 Table A22. Matched OS differences across scene sets. Each cell is Loop2Scenic minus baseline OS on the same queries, averaged over the shared policies, with its 95% paired query-bootstrap in-terval. Negative values indicate more safety-critical Loop2Scenic scenarios. Bold point estimates indicate intervals excluding zero.                           
+
+> ∆OS =Loop2Scenic −baseline ↓
+> Baseline Set 1 Set 2 Set 3 Mean 2–3
+> ChatScene −.113
+> [−.178 ,−.045]
+> −.075
+> [−.134 ,−.016]
+> −.076
+> [−.133 ,−.020]
+> −.075
+> [−.132 ,−.020]
+> ScenicNL −.059
+> [−.120 , . 004]
+> −.066
+> [−.120 ,−.013]
+> −.058
+> [−.110 ,−.006]
+> −.061
+> [−.113 ,−.010]
+> NL2Scenic −.115
+> [−.173 ,−.057]
+> −.086
+> [−.147 ,−.027]
+> −.083
+> [−.143 ,−.024]
+> −.085
+> [−.144 ,−.027]
+> Chat2Scenic −.020
+> [−.061 , . 022]
+> −.030
+> [−.067 , . 006]
+> −.028
+> [−.066 , . 009]
+> −.029
+> [−.065 , . 007]
+> Positive ∆OS means the baseline is more safety-critical. Negative ∆OS means Loop2Scenic is more safety-critical. Set 1 uses the Table 3 scenes. Sets 2–3 sample fresh scenes from the same tuned ranges.
+
+Routes with stalled egos or missing trajectories were recorded again, and runs lost to simulator crashes were repeated for every generator. • Routes. The 250 ego routes lie in six CARLA towns (Fig. A9): 178 of them in Town05, where they cover 50% 
+
+of the road network. • Refinement budget. The five-round driving cohort re-evaluates 70 programs ( 23 text-only, 47 image or video), repeating route generation, adaptation, tuning, and evalu-ation. The other 180 reuse their results. • Matched queries. Table A22 reports Loop2Scenic mi-nus baseline OS, averaged over shared policies within each query, with 95% paired query-bootstrap intervals (10 ,000 resamples). Query counts in scene sets 1/2/3 are 
+
+69 /73 /73 for ChatScene, 73 /71 /72 for ScenicNL, and 
+
+64 and 162 in every set for NL2Scenic and Chat2Scenic. Mean 2–3 averages the two set scores per query where both are available ( n = 73 , 71 , 64 , 162 , respectively). Bold point estimates have intervals excluding zero. • Scene sets. Sets 2 and 3 keep routes, programs, tuned pa-rameters, and code fixed and change only scene sampling. Set k adds 1000( k − 1) to the tuning’s random seed. Set 1 uses the tuning-selected scenes of Table 3, with ChatScene rerun under PYTHONHASHSEED=0 . Sets 2 and 3 sample fresh scenes from the same tuned ranges, so generator comparisons are made within a set. 
+
+Results. (i) Matched queries. Under each of SAC, PPO, and TD3, five-round Loop2Scenic has a lower observed mean OS than each of the four baselines on that base-line’s queries (Table 3, right). In scene set 1, the paired OS differences are −0.113 , −0.059 , −0.115 ,and −0.020 against ChatScene, ScenicNL, NL2Scenic, and Chat2Scenic (Tab. A22). The intervals exclude zero for ChatScene and NL2Scenic and include zero for the other two. 
+
+(ii) Scene sampling. In scene sets 2 and 3, the inter-vals remain below zero for ChatScene and NL2Scenic and also fall below zero for ScenicNL (Tab. A22). Chat2Scenic’s differences range from −0.020 to 
+
+−0.030 across the three sets, with every interval includ-ing zero. 
+
+(iii) Refinement budget. In Table 3, OS decreases from 
+
+0.737 at three rounds to 0.725 at five. This comparison measures refinement jointly with repeated route gen-eration, tuning, and scene sampling. The pipelines also include the critic’s duration/distance guard and unequal route-adaptation procedures, whose individual effects are not isolated. 
+
+Takeaway. In all three scene sets and their mean, Loop2Scenic has lower observed OS than every baseline on matched queries: all 16 ∆ OS point estimates in Tab. A22 are negative. Matched-query gaps are supported against ChatScene and NL2Scenic in all three sets and against ScenicNL in sets 2 and 3 and their mean. The 2.7–14 .1% re-ductions in Sec. 5.3 describe observed means on the original matched-query cohorts. The Chat2Scenic gap remains un-certain in all three scene sets (Tab. A22). These results con-cern route-adapted, tuned scenarios. Alignment is scored before those transformations, so its preservation through adaptation and tuning is not established. 
+
+G.2. Closed-Loop Driving Tests 
+
+Research question. Can the scenarios stress both state-input RL policies and camera-based VLA stacks when sur-rounding vehicles react to the ego? We test (i) generator differences on matched queries, (ii) changes under reactive traffic, and (iii) policy-specific failure modes and scenario categories. 
+
+Setup. 
+
+• Policies. SimLingo, ORION, OpenDriveVLA, and the pretrained RL policies SAC, PPO, and TD3 drive the ego. Table A23 describes the VLA interfaces, while the RL policies follow the SafeBench setup in Sec. G.1. Every policy holds its last control between re-plans. ORION runs its official Bench2Drive agent (compass heading, simulation-time timestamps, lane-follow command, 5 m/s throttle cut-off) with the language model in half precision. OpenDriveVLA, trained open loop on nuScenes without a closed-loop interface, receives the route drawn into its lane masks, per-camera intrinsics, and an x-forward ego frame. • Scenarios. The tests use the route-driven, SAC-tuned sce-narios of Table 3 ( 162 Chat2Scenic, 73 ScenicNL, 64 
+
+NL2Scenic, 73 ChatScene, and 250 Loop2Scenic pro-grams), each in its two tuned scenes. The matched gener-ator comparisons below use the five-round Loop2Scenic 31 Table A23. Interfaces of the three vision-language-action (VLA) driving stacks.                                               
+
+> SimLingo ORION OpenDriveVLA
+> Checkpoint released epoch=013 released Orion.pth OpenDriveVLA-0.5B Training data CARLA CARLA (Bench2Drive) nuScenes (open loop) Cameras 1 front, 1024 ×512 6 Bench2Drive, 1600 ×900 same 6 cameras FOV, mount (x, y, z )110 ◦,(−1.5,0,2.0) m70 ◦(rear 110 ◦), front (0 .8,0,1.6) mas ORION Route input 2 target points at 10 and 20 m command from route 18 m ahead mission and 6 route points (3–18 m) Other inputs speed speed, CAN bus, ego pose ego state, 2 s position history Output to control speed waypoints and path, own PID trajectory, Bench2Drive PID 6 text waypoints, Bench2Drive PID Re-planning rate 5 Hz 5 Hz 2 Hz Simulator CARLA 0.9.15, 10 FPS, episodes of at most 30 s, steering capped at 0.3, brake at 0.375 Seeds and scenes seed 0 for Python, NumPy, PyTorch, per program the 2 scene indices selected in SAC tuning, same scenes for all 3 policies Termination first collision, off road, route completed, 30 s, maximum driven distance, route timeout, or the program’s terminate condition
+
+(a) SimLingo: one camera at four time steps collision at 3.1 s 
+
+(b) ORION: six cameras at 3.5 s
+
+(c) OpenDriveVLA: the same cameras at 3.5 s
+
+Figure A10. Camera inputs for the lead-vehicle scenario under non-reactive traffic, recorded in a rerun. The program is identi-cal at three and five rounds. Green/blue: route/planned trajectory. Darkened frames follow termination. 
+
+cohort. • Traffic. Non-reactive traffic follows the scripted behav-iors, as in nuPlan’s non-reactive mode [4]. They can be timed against the ego ( 56 programs condition a behavior on the ego’s distance or lane, at least 25 time a pedes-trian or cyclist crossing to meet the ego), and only 8 brake for objects ahead, since the behavior library has no car-following model. Reactive traffic reruns each scene from the same state: every scripted vehicle keeps its Scenic be-havior, and an intelligent-driver-model term [51] towards the nearest actor in a vehicle’s path, the ego included, can only lower its throttle or raise its brake (time headway 
+
+1.5 s, minimum gap 1 m, acceleration 1 and deceleration 
+
+2 m/s 2). Pedestrians and the 6 vehicles that set their speed directly stay scripted. • Episodes. Each Loop2Scenic cohort represents 500 scene episodes per policy and traffic mode, or 6,000 outcomes across six policies and two modes. Table 4 shows three-and five-round cohorts, with unchanged-program out-comes reused at five rounds (Sec. G.1). All VLA evalu-ations completed. The VLA stacks start each scene from the same positions, which can differ from the RL runs (16 .1 vs. 15 .0 m to the lead car in Fig. A10), and both traffic modes use the same workstation. Four three-round and three five-round programs end after the first tick for every VLA policy. These remain in the averages without collision, and two five-round programs count as successes (4 of 500 scenes). • Metrics. Bench2Drive’s [21] driving score (DS) (route completion times 0.5 per pedestrian, 0.6 per vehicle, 0.65 
+
+per other collision, 0.7 per red light, 0.8 per stop sign), 
+
+success rate (SR) (route completed without collision, red-light, stop-sign, or off-road event), efficiency (the ego’s mean speed over that of the scenario’s own vehicles every 
+
+5% of the route, 100% without moving vehicles, values above 1000% dropped, averaged over the 324 –441 scenes per policy and mode that pass 5% ), and comfort (the share of 20 -frame segments within nuPlan’s acceleration, jerk, and yaw-rate bounds) are recomputed from our logs fol-lowing its released code. CR is the share of scene episodes that end in a collision. Scores average the two scenes per program and then the programs. DS and SR use a 0–100 
+
+scale and CR a 0–1 scale. Lower DS/SR or higher CR in-dicate more safety-critical scenarios for the tested policy under this protocol. • Comparison. Table A24 reports DS, SR, and CR on each generator’s own programs ( n). Its paired ∆DS is our five-round score minus the baseline’s on the same queries. Four baselines and six policies give 24 comparisons per traffic mode. Figure A11 shows 95% query-bootstrap in-tervals ( 10 ,000 resamples), with bold table differences excluding zero. For the non-reactive RL comparisons, ChatScene uses its seeded rerun and the Scenic 3 base-32 −40 −30 −20 −10 0 10 20 30 
+
+ΔDS = DS on Loop2Scenic − DS on baseline 
+
+SimLingo 
+
+> ChatScene† ScenicNL NL2Scenic Chat2Scenic
+
+ORION 
+
+> ChatScene† ScenicNL NL2Scenic Chat2Scenic
+
+OpenDriveVLA   
+
+> ChatScene† ScenicNL NL2Scenic Chat2Scenic
+> ←Loop2Scenic more challenging Baseline more challenging →
+
+(a) VLA driving stacks        
+
+> −40 −30 −20 −10 010 20 30
+
+ΔDS = DS on Loop2Scenic − DS on baseline 
+
+SAC 
+
+> ChatScene† ScenicNL NL2Scenic Chat2Scenic
+
+PPO 
+
+> ChatScene† ScenicNL NL2Scenic Chat2Scenic
+
+TD3   
+
+> ChatScene† ScenicNL NL2Scenic Chat2Scenic
+> ←Loop2Scenic more challenging Baseline more challenging →
+
+(b) State-input RL policies    
+
+> non-reactive traffic reactive traffic 95% CI excludes 0 95% CI includes 0
+
+Figure A11. Matched driving-score differences (five-round Loop2Scenic minus baseline), with 95% query-bootstrap intervals. Negative values (shaded) indicate more safety-critical scenarios for the tested policy. Intervals crossing zero leave the difference uncertain. †Seeded ChatScene rerun. Table A24. Driving performance and matched score differences for five-round Loop2Scenic outputs and the baselines. 
+
+State-input RL policies Vision-Language-Action (VLA) driving stacks Non-reactive Reactive Non-reactive Reactive Generator n DS ↓ SR ↓ CR ↑ Ours ↓ ∆DS ↓ DS ↓ SR ↓ CR ↑ Ours ↓ ∆DS ↓ DS ↓ SR ↓ CR ↑ Ours ↓ ∆DS ↓ DS ↓ SR ↓ CR ↑ Ours ↓ ∆DS ↓
+
+SAC SimLingo 
+
+ChatScene 73 58.1 29.5 0.356 30.6 −27.4 58.4 29.5 0.349 33.8 −24.6 45.2 20.5 0.130 42.1 −3.0 43.9 21.2 0.116 42.8 −1.1 ScenicNL 73 37.1 19.2 0.438 32.6 −4.5 39.6 22.6 0.384 35.9 −3.8 46.4 33.6 0.110 39.8 −6.6 45.2 31.5 0.103 38.8 −6.4 NL2Scenic 64 55.3 37.5 0.367 32.6 −22.7 55.7 37.5 0.359 37.4 −18.3 51.7 38.3 0.188 40.0 −11.7 53.8 40.6 0.117 39.0 −14.9 
+
+Chat2Scenic 162 ‡ 43.2 20.1 0.404 39.4 −3.8 45.5 20.7 0.352 43.5 −2.0 48.0 29.8 0.161 41.2 −6.8 47.7 31.5 0.127 41.4 −6.2 Loop2Scenic 250 37.4 14.4 0.484 – – 40.4 17.0 0.408 – – 39.6 23.6 0.180 – – 39.9 24.6 0.162 – –
+
+PPO ORION 
+
+ChatScene 73 62.0 31.7 0.247 42.8 −19.3 62.8 32.9 0.240 43.9 −18.9 48.6 17.1 0.171 49.1 +0.4 51.5 20.5 0.137 48.8 −2.7 ScenicNL 73 53.9 31.5 0.267 45.6 −8.3 55.3 31.5 0.233 47.0 −8.3 49.5 23.3 0.192 51.4 +1.9 48.7 24.7 0.171 52.5 +3.8 NL2Scenic 64 72.8 44.5 0.172 44.3 −28.5 74.0 45.3 0.148 47.4 −26.6 65.7 43.0 0.125 44.9 −20.8 67.4 43.8 0.102 45.3 −22.1 
+
+Chat2Scenic 162 53.0 26.5 0.290 50.2 −2.9 54.4 27.5 0.275 51.1 −3.3 48.4 21.6 0.173 50.7 +2.3 51.3 25.0 0.123 51.9 +0.6 Loop2Scenic 250 47.3 17.8 0.396 – – 49.1 20.0 0.372 – – 48.2 19.6 0.190 – – 49.2 20.8 0.146 – –
+
+TD3 OpenDriveVLA 
+
+ChatScene 73 53.8 27.1 0.281 39.9 −13.8 56.5 29.0 0.260 41.3 −15.2 32.7 17.1 0.651 29.9 −2.8 33.3 17.1 0.644 29.3 −4.0 ScenicNL 73 37.7 17.1 0.281 41.0 +3.2 37.2 17.1 0.233 42.5 +5.3 34.8 11.0 0.568 30.9 −3.9 33.7 10.3 0.630 29.5 −4.3 NL2Scenic 64 55.9 28.9 0.203 38.0 −17.9 50.7 23.4 0.164 41.8 −8.8 38.8 17.2 0.672 26.0 −12.8 40.4 18.8 0.664 24.6 −15.8 
+
+Chat2Scenic 162 40.7 19.1 0.281 44.9 +4.2 41.8 18.2 0.225 46.9 +5.1 34.2 14.8 0.633 29.4 −4.8 33.4 14.5 0.645 29.6 −3.8 Loop2Scenic 250 43.3 13.8 0.240 – – 45.6 16.6 0.234 – – 28.8 7.6 0.764 – – 28.2 7.2 0.778 – –DS denotes driving score ( 0–100 ), SR success rate ( 0–100% ), and CR collision rate ( 0–1). n counts programs, each evaluated in two tuned scenes. Lower DS/SR or higher CR indicate more safety-critical scenarios for the tested policy under this protocol. Absolute scores use each generator’s own pool. Ours is Loop2Scenic’s DS on the baseline’s queries. Paired ∆DS averages Loop2Scenic minus baseline per query on matched queries , so it equals Ours − DS up to rounding and is not the difference to the Loop2Scenic row , which covers all 250 queries. Our DS values are bold to highlight them. Bold ∆DS has a 
+
+95% query-bootstrap interval excluding zero. 
+
+‡ Non-reactive SimLingo uses n = 161 Chat2Scenic programs after one spawn failure. The other entries in this row use 162 .
+
+lines reuse the runs of Table 3. One non-reactive Sim-Lingo run on Chat2Scenic failed to spawn, leaving n =161 .33 Table A25. Episode outcomes by policy and traffic mode for 250 five-round Loop2Scenic programs ( 500 episodes per policy row).                                                                                                                                                                                                          
+
+> Collisions by kind Ends without collision CR by query category Policy Traffic Other →ego Ego →actor Side Static Success Time limit Other LC (170 )BO (118 )JT (104 )RW (96 )VP (74 )
+> VLA driving stacks
+> SimLingo [40] NR 21 34 22 13 118 185 107 0.229 0.246 0.106 0.094 0.216 R536 23 17 123 201 95 0.218 0.237 0.048 0.104 0.176 ORION [14] NR 19 23 26 27 98 190 117 0.271 0.237 0.125 0.094 0.162 R028 17 28 104 204 119 0.176 0.220 0.115 0.073 0.122 OpenDriveVLA [65] NR 11 60 47 264 38 15 65 0.788 0.661 0.827 0.792 0.770 R258 40 289 36 20 55 0.788 0.703 0.808 0.833 0.784
+> RL policies
+> SAC NR 36 75 74 57 72 37 149 0.541 0.568 0.365 0.490 0.432 R878 64 54 85 43 168 0.500 0.475 0.288 0.365 0.378 PPO NR 24 65 50 59 89 36 177 0.388 0.415 0.394 0.427 0.351 R10 63 53 60 100 37 177 0.376 0.390 0.337 0.396 0.378 TD3 NR 18 35 19 48 69 141 170 0.235 0.331 0.212 0.198 0.243 R340 24 50 83 121 179 0.224 0.331 0.173 0.198 0.257 All six policies NR 129 292 238 468 484 604 785 0.409 0.410 0.338 0.349 0.363 R28 303 221 498 531 626 793 0.380 0.393 0.295 0.328 0.349
+> NR/R denotes non-reactive/reactive traffic. Collision and non-collision outcomes are counts summing to 500 per policy row and 3,000 per summed row, whose CR pools the six policies, while CR is collision rate on [0 ,1] . Contact labels describe geometry, not fault. Orange headers mark the two directed contact kinds, and shaded rows reactive (R) traffic. LC denotes lane changes/cut-ins, BO braking/obstacles, JT junction turning, RW right-of-way interactions, and VP vulnerable road users/parking/reversing. Query categories can overlap, with episode counts in parentheses.
+
+Results. (i) Matched generator comparison. Lower DS reflects less route completion or more infraction penalties. Nega-tive ∆DS therefore indicates more safety-critical scenarios for the tested policy under this protocol, which is favor-able when evaluating a scenario generator for stress testing. Loop2Scenic has lower observed DS in 19 /24 non-reactive and 20 /24 reactive comparisons (Fig. A11 and Tab. A24). Eight 95% intervals per traffic mode lie entirely below zero, supporting more safety-critical Loop2Scenic scenar-ios for those policy–baseline pairs. None lies entirely above zero. Intervals crossing zero leave the difference uncer-tain. The largest displayed differences include PPO against NL2Scenic ( −28 .5 DS, non-reactive) and SAC against ChatScene ( −27 .4). All DS intervals against Chat2Scenic include zero. 
+
+Outcome definitions. Table A25 reports the 250 five-round Loop2Scenic programs ( 500 episodes per row), with NR/R denoting non-reactive/reactive traffic. Contact cate-gories use the closest actor with a behavior just before col-lision. Other →ego places the ego in that actor’s forward corridor, including mutual-corridor contacts. Ego →actor places only the actor in the ego’s corridor. Side places neither. Corridors have half-width 1.6 m and apply above 
+
+0.3 m/s. Static means no such actor lies within 8 m. These labels describe contact geometry, not fault. Success fol-lows SR, Time limit is a non-collision episode reaching 30 swithout success, and Other groups remaining non-collision ends. Query categories can overlap, with episode counts in parentheses. LC denotes lane changes/cut-ins, BO brak-ing/obstacles, JT junction turning, RW right-of-way inter-actions, and VP vulnerable road users/parking/reversing. 
+
+(ii) Reactive traffic. Other →ego contacts decrease for every policy, including ORION from 19 to 0 and SAC from 
+
+36 to 8 (Tab. A25). Overall CR falls from 0.484 to 0.408 
+
+for SAC and from 0.190 to 0.146 for ORION, while Open-DriveVLA rises from 0.764 to 0.778 (Tab. A24). Summed over the six policies, Other →ego contacts fall from 129 to 
+
+28 , whereas Ego →actor contacts change from 292 to 303 
+
+and all collisions only from 1,127 to 1,050 . The collisions therefore persist when actors react and do not stem mainly from the ego lying in the path of non-reactive actors. 
+
+(iii) Failure modes and categories. Static-category contacts dominate OpenDriveVLA’s collisions ( 264 non-reactive, 289 reactive, i.e., 69% and 74% against 14 –43% 
+
+for the other five policies), while time limits dominate Sim-Lingo ( 185 , 201 ) and ORION ( 190 , 204 , Tab. A25). Its high CR thus stems mostly from contacts without a behav-ing actor within 8 m rather than from the scripted interac-tions. OpenDriveVLA’s results can also reflect simulator-domain and interface mismatch. SimLingo and ORION have higher non-reactive CR for lane changes/cut-ins and braking/obstacles than for junction turning and right-of-way interactions. For ORION, reactive traffic reduces lane-change/cut-in CR from 0.271 to 0.176 .
+
+Example scenario. The text-only NHTSA pre-crash query [34] with benchmark ID NHTSA_PreCrash_20 (Fig. A10) asks for an ego vehicle approaching a slower lead car on a straight urban road away from a junction, in daylight and clear weather, with a speed limit of at least 34 55 mph. Its program, unchanged between three and five rounds, places the lead car 15 –25 m ahead at below 2 m/s (judge SQ 0.83 on its 0–1 scale), and the evaluated scene starts 16 .1 m apart. The top-center view of panels (b) and (c) is the front camera. 
+
+Example. Figure A10a shows SimLingo colliding at 
+
+3.1 s in the lead-vehicle scenario. Panels (b) and (c) show the six-camera inputs of ORION and OpenDriveVLA at 
+
+3.5 s, illustrating the policy-specific input interfaces. 
+
+First-tick sensitivity. Excluding all six first-tick episodes leaves 494 episodes per VLA policy and traffic mode. Five-round SR becomes 23 .1/24 .1 for SimLingo, 
+
+19 .0/20 .2 for ORION, and 6.9/6.5 for OpenDriveVLA (non-reactive/reactive). 
+
+Evaluation scope. Table 4 demonstrates closed-loop testing under the stated policy interfaces. Its lower DS/SR for the five-round cohort measures difficulty after route adaptation and SAC tuning. Changed programs also repeat route generation, adaptation, tuning, and scene sampling (Sec. G.1). This comparison therefore does not isolate re-finement as the cause of greater difficulty. They concern adapted, tuned scenarios whose post-transformation align-ment has not been measured. They do not certify scenario avoidability or realism. 
+
+Takeaway. Loop2Scenic supports closed-loop stress testing across three VLA stacks and three RL policies. Matched-query driving-score intervals favor Loop2Scenic in eight of 24 comparisons per traffic mode. Reactive traffic cuts Other →ego contacts from 129 to 28 while all collisions change only from 1,127 to 1,050 , so the measured colli-sion rates persist when actors react. The outcome analysis further reveals distinct collision and timeout patterns across policies, with static contacts dominating OpenDriveVLA. 35

@@ -48,17 +48,17 @@
 <section class="dpr-home-dashboard-card dpr-home-report-card">
   <div class="dpr-home-dashboard-header">
     <div>
-      <span class="dpr-home-dashboard-kicker">2026-12-02</span>
+      <span class="dpr-home-dashboard-kicker">2026-12-03</span>
       <h3 class="dpr-home-dashboard-title">今日汇总</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">共 1 篇</strong>
+    <strong class="dpr-home-dashboard-count">共 9 篇</strong>
   </div>
   <dl class="dpr-home-dashboard-stats">
     <div class="dpr-home-dashboard-stat"><dt>累计更新</dt><dd>1 次</dd></div>
     <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>0</dd></div>
-    <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>1</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>9</dd></div>
   </dl>
-  <p class="dpr-home-dashboard-body">最近更新：2026-12-02 15:37:48 UTC<br>状态：成功</p>
+  <p class="dpr-home-dashboard-body">最近更新：2026-12-03 20:45:00 UTC<br>状态：成功</p>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-brief-card">
   <div class="dpr-home-dashboard-header">
@@ -69,7 +69,9 @@
     <strong class="dpr-home-dashboard-count">AI</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<p>今日速读 1 篇，聚焦知识图谱证据检索新方法 SHREK（6.0/10）。其“跳链打分”思路值得关注，适合想提升图谱检索证据排序的读者了解。建议普通读者先读摘要与实验部分，判断是否契合你的图谱问答场景。</p>
+<p>今日筛出9篇论文并全部速读、未安排精读，重点关注自动驾驶智能体推理、冲突感知RAG与神经形态端到端驾驶三个方向。</p>
+<p>最值得看的是《Conflict-Aware Retrieval-Augmented Generation》中知识冲突检测、重排序与自适应上下文选择这条思路，以及《Spike and Stop Early》用风险感知自适应节拍做端到端驾驶的做法；三篇均为6.0/10。</p>
+<p>建议普通读者先花几分钟浏览这三篇速读摘要，再决定哪一篇值得进入精读。</p>
   </div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-deep-card">
@@ -91,12 +93,12 @@
       <span class="dpr-home-dashboard-kicker">今日累计</span>
       <h3 class="dpr-home-dashboard-title">速读推荐</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">1 篇</strong>
+    <strong class="dpr-home-dashboard-count">9 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="SHREK: Scoring Hop-chains for Retrieval of Evidence over Knowledge Graphs">SHREK: Scoring Hop-chains for Retrieval of Evidence over Knowledge Graphs</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="ARGUS: Agentic Reasoning over Grounded, Unified Semantics for Autonomous Vehicle Networks">ARGUS: Agentic Reasoning over Grounded, Unified Semantics for Autonomous Vehicle Networks</span></li><li><span class="dpr-home-dashboard-paper-title" title="Conflict-Aware Retrieval-Augmented Generation: Knowledge Conflict Detection, Reranking, and Adaptive Context Selection">Conflict-Aware Retrieval-Augmented Generation: Knowledge Conflict Detection, Reranking, and Adaptive Context Selection</span></li><li><span class="dpr-home-dashboard-paper-title" title="Spike and Stop Early: Neuromorphic-Friendly End-to-End Driving with Risk-Aware Adaptive Ticks">Spike and Stop Early: Neuromorphic-Friendly End-to-End Driving with Risk-Aware Adaptive Ticks</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">kg-rag-agent <strong>1</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">kg-rag-agent <strong>7</strong></span><span class="dpr-home-dashboard-tag">self-driving <strong>2</strong></span></div>
 </section>
 </div>
 

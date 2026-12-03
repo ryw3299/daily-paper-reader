@@ -1,0 +1,475 @@
+Title: Explaining Knowledge Utilization in Heterogeneous GNNs for 3D Semantic Scene Graphs
+
+URL Source: https://arxiv.org/pdf/2612.01472v1
+
+Published Time: Wed, 02 Dec 2026 03:27:16 GMT
+
+Number of Pages: 8
+
+Markdown Content:
+> This work has been accepted for publication at the 2026 IEEE 38th International Conference on Tools with Artificial Intelligence (ICTAI). © 2026 IEEE. Personal use of this material is permitted. Permission from IEEE must be obtained for all other uses, in any current or future media, including reprinting/republishing this material for advertising or promotional purposes, creating new collective works, for resale or redistribution to servers or lists, or reuse of any copyrighted component of this work in other works.
+
+# Explaining Knowledge Utilization in Heterogeneous GNNs for 3D Semantic Scene Graphs 
+
+Tim Stelzner ∗, Marian Renz ∗† , Felix Igelbrink † and Martin Atzmueller ∗† ∗Osnabr¨ uck University, Semantic Information Systems Group, Osnabr¨ uck, Germany Email: {name.surname }@uni-osnabrueck.de 
+
+†German Research Center for Artificial Intelligence (DFKI), Osnabr¨ uck, Germany Email: {name.surname }@dfki.de 
+
+Abstract —3D Semantic Scene Graphs (3DSSGs) are an es-sential representation for embodied AI, effectively modeling environments by combining geometry, semantics, and relational information. Such 3DSSGs can be inferred using specialized heterogeneous Graph Neural Networks (Heterogeneous GNNs (H-GNNs)) by integrating complex, multi-modal sensory observa-tions, which are increasingly augmented with external knowledge graphs (KGs) to improve relational reasoning. However, the black-box nature of these models obscures their internal decision-making processes, making it difficult to determine whether predictions genuinely rely on the integrated semantic priors or merely exploit sensor-data-based correlations. To address this transparency gap, we introduce a diagnostic evaluation frame-work for the systematic quantification of knowledge utilization in knowledge-augmented H-GNNs. We adapt existing Explainable AI (XAI) methods for heterogeneous graph structures and pro-pose specialized metrics to quantify topological enrichment and semantic concept alignment. Our evaluation reveals a disconnect: without explicit architectural constraints, baseline models largely bypass the semantic structures of the Knowledge Graph (KG) in favor of learned, data-driven visual shortcuts. When we introduce architectural gating constraints to enforce semantic alignment, concept-level utilization drastically increases. Crucially, however, this enforcement triggers a substantial drop in relationship prediction performance. For the architecture and knowledge graph examined here, our findings question how effectively the integrated semantics are utilized, and they demonstrate that XAI can serve not only as a post-hoc descriptive tool but as a structural diagnostic instrument for examining symbolic knowledge integration in deep networks. 
+
+I. I NTRODUCTION 
+
+Embodied AI systems fundamentally rely on a structured and comprehensive understanding of their environments to interact and reason effectively. 3DSSGs have emerged as an essential representation, extending the concept of Semantic Scene Graphs (SSGs) to 3D space [1]–[7]. 3DSSGs combine geometry, semantics, and relational information into a rich, high-level representation of a 3D environment [8], [9]. Con-sequently, generating such 3DSSGs from multi-modal sensor data has become a critical problem in machine learning. Across multiple studies, Graph Neural Networks (GNNs) and Heterogeneous GNNs (H-GNNs) have shown strong potential for this generation task because they can naturally model 
+
+This work is supported by the German Federal Ministry of Research, Technology and Space (BMFTR), projects ExPrIS (16IW23001) and LIEREx (16IW24004). DFKI Niedersachsen (DFKI NI) is sponsored by the Ministry of Science and Culture of Lower Saxony and the Volkswagen Foundation. 
+
+diverse node and edge types as well as multiple feature modal-ities [10]–[13]. To further enhance semantic consistency and robustness, a major research track focuses on integrating ex-ternal prior knowledge, such as KGs, into these heterogeneous architectures [14], [15]. Such knowledge graphs theoretically provide crucial contextual information about object categories and spatial constraints, helping the network infer ambiguous or missing sensory data. However, the integration of an external KG introduces an unverified assumption: that the network nat-urally utilizes the structured semantic priors as intended. While KG integration yields minor improvements in SSG prediction, these gains are small relative to the amount of additional infor-mation a KG contributes [12], [16]. Like other deep-learning architectures, H-GNNs are inherently black boxes. Without explicit diagnostic tools, it is impossible to determine whether a model’s prediction genuinely builds upon the integrated symbolic knowledge or merely exploits statistical, data-driven correlations within the training set—essentially learning visual shortcuts that bypass the semantic graph structure entirely. To address this challenge, we introduce a diagnostic eval-uation framework specifically designed to quantify and an-alyze actual knowledge utilization in knowledge-augmented architectures. We extend existing Explainable AI (XAI) [17], [18] methods, specifically GNNExplainer [19] and Sub-graphX [20], to operate natively on full-batch heterogeneous graph inputs. To complement standard post-hoc explanation metrics, we propose three specialized knowledge-utilization measures: Knowledge Graph Enrichment (KGE ), Dual Aspect Importance (DAI ), and Concept Shell Overlap (CSO ). To-gether, these metrics allow us to evaluate whether explanatory subgraphs are structurally enriched with knowledge nodes, how the importance mass is distributed, and whether the uti-lized components align with expected human-understandable concepts. Our empirical evaluation further raises questions about the effectiveness of KG integration for 3DSSG prediction. We see no substantial improvement in prediction metrics when integrating additional knowledge, even when enforcing the uti-lization during the prediction with a gating mechanism. Using the XAI framework, we show a disconnect between KG uti-lization and prediction performance, indicating that a straight-forward integration is not sufficient for 3DSSG prediction. GNNs rely primarily on other features with little consideration arXiv:2612.01472v1 [cs.LG] 1 Dec 2026 for the provided semantic patterns. Our main contributions are summarized as follows:  
+
+> •
+
+We adapt existing graph explainability methods (GNN-Explainer and SubgraphX) to operate on multi-layer heterogeneous graphs.  
+
+> •
+
+We introduce a specialized diagnostic pipeline with three novel knowledge-utilization metrics ( KGE , DAI , CSO )to quantify the representation, allocation, and semantic alignment of external knowledge in graph explanations.  
+
+> •
+
+For the examined architecture and KG, we observe a disconnect between enforced KG utilization and 3DSSG prediction performance, consistent with the small gains reported in the literature. II. R ELATED WORK 
+
+The foundation of 3DSSG generation from point clouds was established by Wald et al. [9], [10] with the introduction of SGPN and the 3DSSG dataset, which remains a standard benchmark for evaluating object–relation triplet prediction in indoor scenes. Subsequent research has continuously advanced relational reasoning through graph convolutional architectures, multi-scale approaches, and, more recently, transformer-based and object-centric representations [21]–[23]. To further enhance semantic consistency and relation predic-tion, research has focused on integrating external priors, such as knowledge graphs, symbolic priors, and ontologies, into 3DSSG architectures [11], [12], [16], [24]. These additions have been shown to improve robustness, convergence, and recall, particularly in challenging or low-data regimes, even though effects remain marginal [12], [16]. Concurrently, to better support dynamic environments, incremental scene graph generation has been proposed to update graphs over time rather than predicting them from complete static reconstruc-tions [25]–[27]. Renz et al. [27] introduced a knowledge-enhanced heterogeneous graph framework for incremental reasoning, which serves as the methodological baseline for this work. As the complexity of these architectures grows, explainability (Explainable Artificial Intelligence (XAI)) for GNNs has become a critical necessity. Foundational methods such as GNNExplainer [19] and SubgraphX [20] successfully identify influential edges, features, or subgraphs in homoge-neous networks. For heterogeneous structures, approaches such as xPath [28] and HENCE-X [29] offer tailored path-based or causal expla-nations. However, existing graph XAI methods predominantly focus on post-hoc feature attribution—identifying which nodes or edges are influential—rather than diagnosing whether the internal reasoning aligns with the semantic constraints of the integrated knowledge. The application of such techniques to evaluate the actual semantic utility of external priors within structured tasks like 3DSSG generation remains fundamentally unaddressed. Our work bridges this gap. Rather than utilizing XAI merely as a descriptive tool to justify predictions, we deploy it as a structural diagnostic framework to formally quantify the alignment and utilization of integrated symbolic knowledge graphs in incremental 3DSSG frameworks. III. M ETHODOLOGY 
+
+The primary objective of our diagnostic framework is to formalize and quantify the actual utilization of external prior knowledge in knowledge-augmented graph neural networks. In the context of 3D Semantic Scene Graph (3DSSG) prediction, the network is tasked with classifying object instances and their mutual spatial or semantic relationships from multi-modal sensory observations (e.g., RGB-D streams), while an integrated external knowledge graph is intended to guide the prediction via semantic constraints. The following sections detail the underlying target architecture, the adaptation of explainability methods to heterogeneous graph structures, and the formulation of our diagnostic pipeline. 
+
+A. Target Model Architecture 
+
+As a representative baseline for knowledge-augmented re-lational reasoning, we build upon the heterogeneous Graph Neural Network (H-GNN) architecture introduced by Renz et al. [27], [30]. 
+
+> Fig. 1: Heterogeneous scene graph model with knowledge integration from [30].
+
+This model is specifically designed for incremental 3D scene graph generation and maintains a heterogeneous graph consisting of three distinct layers: 1) Local Layer: Contains object and relation nodes ob-served in the current sensory frame. 2) Global Layer: Stores accumulated, tracked object enti-ties and historical context from previous frames. 3) Knowledge Layer: Integrates external symbolic priors by connecting concept nodes from a subset of Concept-Net [31] via directed inter-layer edges to corresponding classified entities in the global layer (see Figure 1). Node representations in the local and global layers combine sampled geometric point clouds and object descriptors [25], whereas nodes in the knowledge layer encode static knowledge graph embeddings. Message passing is executed via a het-erogeneous GraphSAGE backbone [32], employing relation-specific aggregation functions to allow information exchange both within and across the individual graph layers. This explicit topological separation between sensory input and symbolic priors makes the architecture well suited for a diagnostic analysis of knowledge utilization. B. Adaptation and Formalization of XAI Methods 
+
+To identify the structural components driving the network’s predictions, we extend two foundational post-hoc explainabil-ity methods—GNNExplainer [19] and SubgraphX [20]—to handle multi-layer heterogeneous graphs. Let G = ( V, E) be the input heterogeneous graph, where V = S 
+
+> τ
+
+Vτ is the set of nodes partitioned by node types τ , and E = S 
+
+> ϵ
+
+Eϵ is the set of edges partitioned by edge types ϵ. For a target prediction (e.g., an object or relationship class), an explainer aims to isolate an explanatory subgraph GS = ( VS , ES ) that maximizes a specific informational or game-theoretic objective. 
+
+a) Heterogeneous GNNExplainer: We adapt GNNEx-plainer’s mutual-information objective to optimize a set of continuous edge and node feature masks across the typed dictionaries of the heterogeneous graph. To avoid the challenge of cross-type score normaliza-tion—where raw continuous importance scores may differ in scale across node and edge types—we apply PyTorch Geometric (PyG)’s hard top-k thresholding. Here, the top-k
+
+selection is performed independently for each node- and edge-type-specific mask. Within each mask, only the k highest-scored elements are retained to construct the discrete, binary explanation subgraph GS .
+
+b) Heterogeneous SubgraphX: Since the original Sub-graphX framework is strictly limited to homogeneous graph topologies, we generalize its Monte Carlo Tree Search (Monte Carlo Tree Search (MCTS)) procedure and Shapley value estimation to account for heterogeneous node and edge sets. To evaluate the marginal contribution of a candidate subgraph Gi,we define a type-aware masking function M ASK (G, S). Given a sampled player coalition S, the function retains the features and connectivity of nodes within S, mapping the features of all excluded nodes V \ S and their incident edges to zero. The generalized subgraph Shapley value estimation is for-malized in Algorithm 1. Crucially, since the heterogeneous neighborhood is structurally managed via per-type node dic-tionaries, the random coalitions Sτ are drawn independently within each node type τ from the restricted L-hop player set 
+
+Pτ . Because node inclusion probabilities remain independent across distinct types, this distributed sampling protocol is mathematically equivalent to drawing a single random subset from a pooled homogeneous player set, thus preserving the unbiased nature of the original Shapley estimator [20]. 
+
+C. Diagnostic Metrics for Knowledge Utilization 
+
+To evaluate the extracted explanations, our pipeline bi-furcates into explanation quality assessment (faithfulness to the model) and knowledge utilization quantification (semantic validity of the model’s reasoning). Dual Aspect Importance 
+
+(DAI ) and Knowledge Graph Enrichment (KGE ) measure whether KG elements are present in an explanation, and 
+
+Concept Shell Overlap (CSO ) whether the present elements are semantically aligned. Since a faithful explanation repro-duces the model’s prediction, we read presence in high-
+
+Characterization Score (CS ) explanations as evidence that the prediction depends on these elements. 
+
+Algorithm 1 Subgraph Shapley value for H-GNNs. Adapted from [20]. 
+
+Input: Trained H-GNN f (·) with L layers, returning the out-put for the target class; heterogeneous graph G = ( V, E )
+
+with nodes grouped by type, V = S 
+
+> τ
+
+Vτ ; target subgraph 
+
+Gi of G; Monte Carlo sample count T .
+
+Output: Importance score ϕ(Gi) of the subgraph Gi. 
+
+> 1:
+
+Ni ← L-hop neighborhood of Gi in G ▷ nodes able to influence f (Gi) 
+
+> 2:
+
+P ← V (Gi) ∪ Ni ▷ player pool, indexed by type as Pτ 
+
+> 3:
+
+ϕ ← 0 
+
+> 4:
+
+for t = 1 to T do  
+
+> 5:
+
+S ← ∅ ▷ coalition sampled this draw  
+
+> 6:
+
+for each node type τ present in P do  
+
+> 7:
+
+sample Sτ ⊆ Pτ \ Vτ (Gi) 
+
+> 8:
+
+S ← S ∪ Sτ 
+
+> 9:
+
+end for  
+
+> 10:
+
+G+ ← MASK (G, S ∪ V (Gi))  
+
+> 11:
+
+G− ← MASK (G, S ) 
+
+> 12:
+
+mt ← f (G+) − f (G−) ▷ marginal contribution of 
+
+Gi (scalar)  
+
+> 13:
+
+ϕ ← ϕ + mt 
+
+> 14:
+
+end for  
+
+> 15:
+
+Return: ϕ/T 
+
+a) Explanation Quality Metrics: We formally define the standard XAI metrics adapted for full-batch heterogeneous graph configurations. Fidelity measures the necessity ( f id +)and sufficiency ( f id −) of the explanation subgraph GS relative to the full input graph G [33]: 
+
+f id + = 1 − 1
+
+N
+
+> N
+
+X
+
+> i=1
+
+1
+
+
+
+ˆyG\GS 
+
+> i
+
+= ˆ yGi
+
+
+
+, (1) 
+
+f id − = 1 − 1
+
+N
+
+> N
+
+X
+
+> i=1
+
+1
+
+
+
+ˆyGS 
+
+> i
+
+= ˆ yGi
+
+
+
+, (2) where ˆyGi is the original prediction vector, 1(·) denotes the indicator function, and N is the total number of samples. A value of f id + → 1 indicates that removing GS completely disrupts the prediction (high necessity), while f id − → 0
+
+indicates that GS alone can perfectly reproduce the original prediction (high sufficiency). The CS harmonizes these two dimensions into a single balanced index [33]: 
+
+Characterization Score = w+ + w− 
+
+> w+
+> f id +
+
++ w−
+
+> 1−f id −
+
+, (3) where w+, w − ∈ [0 , 1] represent weights controlling the trade-off between necessity and sufficiency ( w+ + w− = 1 , set to 
+
+0.5 in our experiments). In order to capture fine-grained shifts in the model’s output probability distribution rather than discrete class flips, we de-fine Unfaithfulness via the Kullback-Leibler (Kullback-Leibler (KL)) divergence [34]: 
+
+Unfaithfulness (y, ˆy) = 1 − exp ( −D KL (y ∥ ˆy)) , (4) where y is the predicted probability distribution derived from the full graph G, and ˆy is the distribution generated by the masked explanation subgraph GS .
+
+b) Knowledge Graph Enrichment (KGE): To formally quantify whether an explainer preferentially selects elements from the external knowledge graph, we introduce the KGE 
+
+metric. We establish a null hypothesis H0 stating that the selection of nodes into an explanation subgraph follows a uni-form random draw without replacement from the underlying graph topology, independent of semantic types. Under H0, the number of selected knowledge nodes follows a hypergeometric distribution. We define the standardized enrichment score as a 
+
+z-statistic: 
+
+KGE node = pexpl − pbase 
+
+r pbase (1 − pbase )
+
+n, (5) where pbase = |V kg |/|V| represents the structural baseline proportion of knowledge nodes available in the total graph, 
+
+pexpl = |V kg ∩ V S |/n is the empirical proportion within the explanation, and n = |V S | is the size budget of the explanation. 
+
+KGE is computed for each explanation individually, and reported values are means over all explained predictions. The edge enrichment metric ( KGE edge ) is formalized analogously over E, Ekg .
+
+Interpretation and Limitations: KGE is a standardized effect size that measures the deviation from a random selec-tion of equal size in units of its standard deviation. Under 
+
+H0 it has mean zero and variance at most one (the finite-population factor is omitted), so Chebyshev’s inequality gives 
+
+P (|KGE | ≥ 2) ≤ 1/4 without distributional assumptions. The threshold |KGE | ≥ 2 thus marks deviations that ran-dom selection reaches in at most a quarter of cases. We do not derive p-values, since the budgets n are small and the uniform reference includes knowledge nodes outside the model’s receptive field. Large |KGE | values therefore partly reflect structural unreachability, and we compare them across models on the same graph rather than reading them as absolute significance. 
+
+c) Dual Aspect Importance (DAI): To complement the topology-adjusted view of KGE , we introduce DAI as a descriptive measure of the raw composition of an explanation. Let mv ∈ { 0, 1} and me ∈ { 0, 1} denote the binary indicator masks representing node and edge membership in the discrete explanation subgraph GS , respectively. We compute the raw fractions as follows: 
+
+Vnode frac =
+
+P 
+
+> v∈V\V kg
+
+mv
+
+P 
+
+> v∈V
+
+mv
+
+, (6) 
+
+Knode frac =
+
+P 
+
+> v∈V kg
+
+mv
+
+P 
+
+> v∈V
+
+mv
+
+, (7) 
+
+Kedge frac =
+
+P 
+
+> e∈E kg
+
+me
+
+P 
+
+> e∈E
+
+me
+
+, if P 
+
+> e∈E
+
+me > 0,
+
+0, otherwise .
+
+(8) The total combined knowledge importance score is defined as a weighted linear combination: 
+
+Kcombined = α K node frac + (1 − α) Kedge frac , (9) where α ∈ [0 , 1] balances the node and edge attribution mass (fixed at α = 0 .5). By design, Vnode frac +Knode frac = 1 . Unlike 
+
+KGE , DAI is not corrected for the share of knowledge nodes in the graph, so the two metrics are meant to be read together. curtain door glass kitten   
+
+> window
+> art_show bedroom building classroom garage house loft offi ce room space_shuttle wall door located_at related_to target node
+
+Fig. 2: Visualization of the concept shell for the object class window ,depicting the selected source and destination relations of the root concept. 
+
+d) Concept Shell Overlap (CSO): To bridge the gap between structural attribution and human-interpretable seman-tics, we introduce the CSO metric. For a given target object class c, we formally define its Concept Shell Cc = ( VC , EC )
+
+as the localized subgraph within the external knowledge graph consisting strictly of the immediate 1-hop semantic neighbors of the root concept node representing class c. We separate these relations into two disjoint sets:  
+
+> •
+
+Source Relations ( Esrc ): Outgoing edges originating from the root class concept ( c relation 
+
+−−−−→ concept).  
+
+> •
+
+Destination Relations ( Edst ): Incoming edges terminat-ing at the root class concept (concept relation 
+
+−−−−→ c). Figure 2 illustrates the resulting shell for the class window . We strictly limit the shell construction to direct 1-hop relations to isolate the immediate semantic associations of the target class, thereby preventing semantic dilution and drift that inherently occur across multi-hop paths in unpruned external knowledge networks. The semantic alignment of an explanation is evaluated via four explicit sub-metrics: 1) Source Overlap ( CSO S ): The proportion of source relations in the concept shell that are actively captured by the explanation mask: 
+
+CSO S = |E src ∩ E S ||E src | . (10) 2) Destination Overlap ( CSO D ): The proportion of des-tination relations in the concept shell captured by the explanation mask: 
+
+CSO D = |E dst ∩ E S ||E dst | . (11) 3) Concept Relation Ratio (CRR): The ratio of active concept-shell relations to the total number of knowledge graph relations included in the explanation, serving as a measure of semantic efficiency: 
+
+CRR = |(Esrc ∪ E dst ) ∩ E S ||E kg ∩ E S | . (12) 4) Seen: The fraction of all concept-shell relations that are active in at least one explanation: 
+
+Seen =
+
+S 
+
+> x∈X
+
+E(x)
+
+> S
+
+
+
+∩ E C
+
+|E C | , (13) where X is the set of explanations. By tracking these proportions, CSO diagnoses whether a model’s reliance on the knowledge layer is grounded in semantically meaningful, human-understandable concepts or driven by unaligned, non-semantic graph correlations. 
+
+e) Example: ConceptNet supplies the concept shell for an object class: the set of semantically related classes expected nearby — for window , this includes co-occurring parts like a 
+
+wall , room , house , or building , and nearby objects such as a 
+
+curtain , glass , or kitten . When the model predicts window ,we check whether its explanation draws on these sensible relations. CSO S and CSO D measure recall: how many of the expected source- and destination-side neighbors the expla-nation recovers. CRR measures precision: of all relations the explanation draws from the knowledge graph, what fraction fall inside the shell versus outside it. IV. E XPERIMENTAL EVALUATION AND DIAGNOSTIC 
+
+ANALYSIS 
+
+In this section, we deploy our diagnostic framework to evaluate knowledge-augmented H-GNNs. We systematically decouple model performance, explanation faithfulness, topo-logical enrichment, and semantic concept alignment. 
+
+A. Experimental Setup and Training Details 
+
+We follow the dataset preparation and training pipeline established by Renz et al. [27], utilizing a heterogeneous GraphSAGE [32] message-passing backend. Incremental scene graphs are constructed from the 3RScan RGB-D stream [35] using spatial annotations from the 3DSSG dataset [10] mapped to the RIO27 macro-class labels [36]. The external knowledge layer is instantiated as a localized subgraph of ConceptNet [31], extracted via a 2-hop breadth-first search originating from the RIO27 concept nodes. To suppress uninformative semantic drift, the edge topology is strictly restricted to a functional subset of relations: Relat-edTo , UsedFor , AtLocation , and LocatedNear . To observe the scaling properties of information propagation across layers, we evaluate architectures configured with 2, 3, and 4 layers of message passing, denoted as SAGE2, SAGE3, and SAGE4, re-spectively. Explanation budgets n are searched experimentally to find the smallest budget with the best CS .
+
+B. Explanation Faithfulness and Algorithmic Efficiency 
+
+Before interpreting the semantic implications of graph ex-planations, we must guarantee their post-hoc faithfulness to the underlying model logic. Figure 3 presents the explanation quality metrics across varying model depths for both Sub-graphX and GNNExplainer.          
+
+> 2340.60.81
+> Characterization Score
+> 23410 −8
+> 10 −4
+> 10 0
+> Unfaithfulness
+> 2340.60.81
+> Fid+
+> 23400.05 0.1
+> Fid-SubgraphX GNNExplainer
+> Fig. 3: Evaluation results of XAI methods on 2–4 layer models.
+
+Our diagnostic metrics reveal that SubgraphX consistently generates highly faithful explanations across all network depths, achieving a peak CS of 1.0 for the 3-layer configura-tion. Conversely, GNNExplainer exhibits a severe degradation in explanation quality as model depth scales, dropping its CS 
+
+by 44% in the 4-layer setting. This failure is confirmed by the 
+
+Unfaithfulness distribution (Figure 3), where GNNExplainer peaks at 0.295 , indicating a failure to preserve the local prediction probabilities. However, as reported in Table I, this high faithful-ness introduces a massive computational trade-off. While GNNExplainer operates efficiently under gradient-based op-timization ( ≈ 0.85 s), SubgraphX suffers from exponential search-tree scaling in dense heterogeneous graphs, requiring over 300 s per explanation in deeper configurations. De-spite this runtime bottleneck, the superior structural faith-fulness of SubgraphX makes it the only reliable diagnos-tic tool for the subsequent knowledge utilization analysis. All explanations were computed on a single NVIDIA GeForce RTX 4080 (16 GB) with an Intel Core i7-13700K (16 cores) and 32 GB of system memory. Runtimes are means over the same set of explained predictions per configuration.                      
+
+> Explainer SAGE2 ( s)SAGE3 ( s)SAGE4 ( s)SubgraphX 8.37 ±16 .81 326 .48 ±283 .38 376 .69 ±142 .83
+> GNNExplainer 0.62 ±0.04 0.76 ±0.03 0.85 ±0.03
+
+TABLE I: Mean computational runtime per explanation over different model depths. 
+
+C. Topological Knowledge Attribution and Receptive Fields 
+
+Using the optimized explanation masks, we compute the raw allocation ( DAI ) and availability-corrected enrichment ( KGE )of knowledge elements inside the model’s decision boundaries. The individual metrics are detailed in Table II.                                        
+
+> Model Depth Metric 2 Layers 3 Layers 4 Layers
+> SubgraphX
+> Node Frac. (Global Layer) 0.539 0.360 0.217 Node Frac. (Local Layer) 0.360 0.220 0.133 Knowledge Frac. ( Knode frac )0.101 0.420 0.650 Knowledge Frac. Edge ( Kedge frac )0.061 0.438 0.723
+> KGE node -11.77 -6.89 -4.28
+> KGE edge -20.73 -9.67 -4.67
+> GNNExplainer
+> Node Frac. (Global Layer) 0.397 0.397 0.391 Node Frac. (Local Layer) 0.189 0.194 0.178 Knowledge Frac. ( Knode frac )0.414 0.409 0.431 Knowledge Frac. Edge ( Kedge frac )0.303 0.443 0.389
+> KGE node -11.44 -11.98 -18.00
+> KGE edge 1.19 -15.67 -25.11
+
+TABLE II: Detailed quantitative knowledge utilization metrics across varying model depths. 
+
+A critical structural baseline control appears when analyzing the 2-layer model (SAGE2) via SubgraphX. The model relies almost exclusively on visual and historical scene graph ele-ments (see low Knode frac = 0 .101 ), drawing on knowledge graph entities only marginally. This behavior is a direct consequence of the structural graph wiring: a local target node reaches global-layer entities at one hop and their directly attached concept nodes at two, whereas KG-to-KG relations require a minimum of three aggregation steps to propagate signals to the local target layer. As a result, only the attachment shell of the knowledge layer lies within the receptive field of SAGE2; its internal relational structure does not. The observed fraction is therefore expected to be small but nonzero, bounded by the number of reachable concept nodes. This architectural property validates the topological sensitivity of our framework, as SubgraphX recovers approximately this bound. GNNExplainer, in contrast, attributes a near-constant knowledge fraction ( ≈ 0.41 ) across all three depths, despite the substantial change in receptive field between them. At two layers this exceeds what the reachable KG attachment shell can account for, indicating that its gradient optimization assigns importance to nodes that cannot mathematically influence the forward pass. As message passing scales to SAGE3 and SAGE4, the receptive field expands, and SubgraphX captures a substantial increase in raw knowledge allocation, with Knode frac climb-ing to 0.650 . However, despite this higher exposure, the availability-corrected KGE values remain deeply negative (KGE node = −4.28 ). This structural anomaly indicates that while deeper models allocate more total mask budget to the knowledge layer, they sample its extensive topology in an extremely sparse and scattered manner, bypassing unified semantic concepts. 
+
+D. Concept Alignment in Unconstrained Models 
+
+In order to evaluate whether the model’s increasing re-liance on the knowledge layer is semantically grounded or merely driven by arbitrary graph shortcuts, we compute the 
+
+CSO scores for a high-frequency class ( window ) and a low-frequency class ( bed ).                                                
+
+> Method CS Fid+ Fid-CSO SCSO DCRR Seen
+> 3-Layer Model (Baseline SAGE3)
+> SubgraphX ( n= 2 )1.00 1.00 0.00 0.00 0.00 0.00 0.00 GNNExplainer ( n= 6 )1.00 1.00 0.00 0.00 0.44 0.12 0.28
+> 4-Layer Model (Baseline SAGE4)
+> SubgraphX ( n= 4 )1.00 1.00 0.00 0.00 0.28 0.078 0.17 SubgraphX ( n= 2 )1.00 1.00 0.00 0.00 0.00 0.00 0.00 GNNExplainer ( n= 8 )0.90 0.90 0.00 0.00 0.20 0.051 0.28
+
+TABLE III: Concept Shell Overlap (CSO) evaluation for the object class window in standard baseline models. 
+
+The baseline analysis (Table III) reveals a disconnect. For SAGE4, SubgraphX can isolate an explanation with a small node budget ( n = 2 ) that achieves perfect faithfulness (CS = 1 .0) while yielding a CSO D and CRR of exactly 
+
+0.00 . This indicates that the baseline architecture does not require semantically aligned knowledge structures to predict the class correctly. Instead, it utilizes non-semantic topological pathways as a predictive shortcut. As shown in Table IV, this unaligned behavior remains identical for the rare class bed ,refuting the hypothesis that low-frequency classes natively trigger semantic knowledge integration.                        
+
+> Method CS Fid+ Fid-CSO SCSO DCRR Seen
+> 3-Layer Model: SubgraphX 1.00 1.00 0.00 0.00 0.00 0.00 0.00
+> 4-Layer Model: SubgraphX 1.00 1.00 0.00 0.00 0.00 0.00 0.00
+
+TABLE IV: Concept Shell Overlap (CSO) evaluation for the rare object class bed in baseline models. 
+
+An alternative explanation for this inertia could be that the ConceptNet subgraph lacks downstream signal strength for the 3DSSG task entirely. However, macro-level baseline results (Table V) show that integrating the KG (SAGE2) does provide a modest improvement in relation prediction ( ng-R@50 from 
+
+0.579 to 0.643 ) over the zero-KG variant (SAGE2 †). Thus, the knowledge graph is not inert; rather, the network actively bypasses the localized semantic concepts in favor of unaligned statistical correlations. E. Enforcing Semantic Alignment via Architectural Gating 
+
+To investigate the consequences of eliminating these non-semantic shortcuts, we implement a structurally modified variant named GatedSage . We apply two explicit interventions: (1) we attach the KG directly to both local and global layers, pulling semantic concept relations within a 1-hop reachable proximity, and (2) we introduce an explicit feature gating mechanism combined with message dropout during training to restrict information flow from purely data-driven visual paths. Following Renz et al. [27], we evaluate four aspects of incremental scene graph prediction. Node classification is measured by top-1 and top-5 mean accuracy over all local nodes ( Acc@1 , Acc@5 ), and edge classification by mean recall ( Rec ). Relationship prediction uses ng-R@50 and ng-R@100 , the recall-at-k, which reports the fraction of ground-truth triples recovered among the top-k predicted triples of the local scene graph [10]. U-Acc@1 and U-Acc@5 report the same node-classification accuracy restricted to previously unseen nodes, i.e., instances appearing for the first time in the sequence and not yet present in the global graph.                             
+
+> Model Acc@1 Acc@5 Rec ng-R@50 ng-R@100 U-Acc@1 U-Acc@5 GatedSage 0.979 0.990 0.776 0.338 0.436 0.323 0.760 SAGE2 0.979 0.986 0.763 0.643 0.738 0.328 0.761
+> SAGE2 †0.979 0.986 0.748 0.579 0.691 0.327 0.748
+
+TABLE V: Predictive downstream performance results of the seman-tically enforced GatedSage compared to the baseline configurations. 
+
+† : SAGE2 model operating with no external KG.                        
+
+> Method CS Fid+ Fid-CSO SCSO DCRR Seen
+> SubgraphX ( n= 4 )1.000 1.000 0.000 0.000 0.400 0.111 0.111 SubgraphX ( n= 2 )0.100 0.100 0.900 0.000 0.000 0.000 0.000
+
+TABLE VI: Concept Shell Overlap (CSO) of the semantically con-strained GatedSage model.        
+
+> Metric GatedSage
+> Node Frac. (Global layer) 0.246 Node Frac. (Local layer) 0.211 Knowledge Frac. ( Knode frac )0.543 Knowledge Frac. ( Kedge frac )0.579
+> KGE node −5.99
+> KGE edge −8.78
+
+TABLE VII: Knowledge utilization metrics for GatedSage under SubgraphX explanations. 
+
+As shown in Table VI, our diagnostic pipeline confirms that the structural constraints successfully force the network to utilize semantically meaningful paths. This is also reflected in the increased Knode frac and Kedge frac in Table VII compared to the 2-layer and 3-layer models in Table II. Under GatedSage, SubgraphX can no longer achieve high explanation fidelity with small budgets ( n = 2, CS = 0.100 ). To reproduce the model’s decision, the explainer is forced to expand the budget ( n = 4 ), capturing a prominent destination overlap (CSO D = 0 .400 ). Crucially, this forced semantic alignment triggers a massive degradation in predictive performance. While node classifica-tion ( Acc@1 ) remains stable, relationship prediction perfor-mance drops (Table V), with ng-R@50 collapsing by 48% compared to SAGE2, performing significantly worse than even the completely KG-free baseline (SAGE2 †). An ablation study (Table VIII) isolates the gating mecha-nism as the driving factor behind this behavioral shift. Models stripped of architectural gating immediately revert to zero concept overlap, reclaiming high accuracy by falling back onto non-semantic data-driven shortcuts. Removing only message dropout, in contrast, preserves the semantic alignment and even increases it at a larger budget ( CSO D = 0 .78 for n = 6 ).                                             
+
+> Model CS Fid+ Fid-CSO SCSO DCRR Seen GatedSage 1.00 1.00 0.00 0.00 0.40 0.11 0.11 GatedSage †1.00 1.00 0.00 0.00 0.00 0.00 0.00 GatedSage ‡(n= 6) 1.00 1.00 0.00 0.07 0.78 0.27 0.33
+> GatedSage ‡(n= 4) 0.70 0.70 0.30 0.02 0.32 0.10 0.22 GatedSage ⋆1.00 1.00 0.00 0.00 0.00 0.00 0.00
+
+TABLE VIII: Concept Shell Overlap (CSO) ablation variants eval-uated via SubgraphX. †: Model without gating. ‡: Model without message dropout. ⋆: Model without gating and dropout. 
+
+V. D ISCUSSION 
+
+The explanations produced by the XAI framework align with expectations regarding receptive field size. With a shallow two-layer model, the receptive field is not large enough to reach the attached KG properly, resulting in low to no knowledge utilization as shown by the low KGE in Table II. The observed increase in knowledge utilization metrics with layer depth is consistent with this assumption. This holds only for SubgraphX; explanations provided by GNNExplainer, in contrast, show medium knowledge utilization. Yet the lower faithfulness of GNNExplainer reduces confidence in these explanations. Additionally, the small share of KG nodes and edges in the SubgraphX explanation for the 2-layer model may partly result from the stochastic nature of the algorithm, independent of receptive field limitations. Enforcing KG utilization with the gating mechanism suc-cessfully increases the fraction of KG nodes and edges in the explanation. The resulting drop in 3DSSG prediction performance, though, raises the question of the effectiveness of KG integration. A similar observation can be made in [12] and [16], where the utilization of KGs shows only a minor benefit with inconsistent results. The low CSO (Table VI) also indicates that the semantics of ConceptNet are not successfully learned by the model. This raises the question of how well other forms of knowledge integration work. Nonetheless, the point of the evaluation was not to improve 3DSSG prediction per se, but rather to evaluate the functionality of the XAI framework. That being said, improvements to the model architecture as well as careful KG selection might result in better performance. VI. C ONCLUSIONS 
+
+In this paper, we investigated how external knowledge is uti-lized in knowledge-integrated H-GNNs for 3DSSG generation and whether current XAI methods can produce faithful expla-nations in a heterogeneous setting. To this end, we adapted existing graph explainability methods to heterogeneous graph topologies and combined them with a diagnostic pipeline that formally quantifies explanation quality, topological knowledge allocation, and semantic concept conformity. Our results demonstrate that the adapted SubgraphX ex-plainer produces faithful explanations, while GNNExplainer struggles to produce reliable explanations. Beyond the metrics, the evaluated explanations are consistent with expectations based on the GNN model’s architecture. We furthermore observe a disconnect between KG utilization and 3DSSG prediction performance: when enforcing a stronger semantic integration, the overall prediction performance drops sharply. Previous works on KG integration [12], [16] also report only minor improvements in prediction performance. Whether this generalizes beyond the setting examined here remains open. For future work, we aim to extend and evaluate our ex-planation framework on other 3DSSG approaches [11], [12], [16], [21]–[23]. Furthermore, our diagnostics currently explain object-class predictions; extending them to relationship predic-tion is required for a more holistic framework. REFERENCES [1] X. Chang, P. Ren, P. Xu, Z. Li, X. Chen, and A. Hauptmann, “A com-prehensive survey of scene graphs: Generation and application,” IEEE Transactions on Pattern Analysis and Machine Intelligence , vol. 45, no. 1, pp. 1–26, 2021. [2] J. Johnson, R. Krishna, M. Stark, L.-J. Li, D. Shamma, M. Bernstein, and L. Fei-Fei, “Image retrieval using scene graphs,” in Proc. IEEE/CVF CVPR , 2015, pp. 3668–3678. [3] Z. Liu and W.-S. Zheng, “Learning multimodal relationship interaction for visual relationship detection,” Pattern Recognit. , vol. 132, p. 108848, 2022. [4] R. Krishna, Y. Zhu, O. Groth, J. Johnson, K. Hata, J. Kravitz, S. Chen, Y. Kalantidis, L.-J. Li, D. A. Shamma et al. , “Visual genome: Connecting language and vision using crowdsourced dense image annotations,” 
+
+International Journal of Computer Vision , vol. 123, no. 1, pp. 32–73, 2017. [5] D. Xu, Y. Zhu, C. B. Choy, and L. Fei-Fei, “Scene graph generation by iterative message passing,” in Proc. IEEE/CVF CVPR , 2017, pp. 3097– 3106. [6] C. I. Amuche, X. Zhang, H. N. Monday, G. U. Nneji, C. C. Ukwuoma, O. C. Chikwendu, Y. Hyeon Gu, and M. A. Al-antari, “Advancements, challenges, and future directions in scene-graph-based image generation: a comprehensive review,” Electronics , vol. 14, no. 6, p. 1158, 2025. [7] H. Li, G. Zhu, L. Zhang, Y. Jiang, Y. Dang, H. Hou, P. Shen, X. Zhao, S. A. A. Shah, and M. Bennamoun, “Scene graph generation: Acomprehensive survey,” Neurocomputing , vol. 566, p. 127052, 2024. [8] I. Armeni, Z.-Y. He, A. Zamir, J. Gwak, J. Malik, M. Fischer, and S. Savarese, “3d scene graph: A structure for unified semantics, 3d space, and camera,” in Proc. IEEE/CVF ICCV , 2019, pp. 5663–5672. [9] J. Wald, “3d scene understanding of static and dynamic indoor environ-ments,” Ph.D. dissertation, Technische Universit¨ at M¨ unchen, 2022. [10] J. Wald, H. Dhamo, N. Navab, and F. Tombari, “Learning 3d se-mantic scene graphs from 3d indoor reconstructions,” arXiv preprint arXiv:2004.03967 , 2020. [11] S. Zhang, S. Li, A. Hao, and H. Qin, “Knowledge-inspired 3d scene graph prediction in point cloud,” in Proc. NeurIPS , vol. 34, 2021, pp. 18 620–18 632. [12] M. Feng, H. Hou, L. Zhang, Z. Wu, Y. Guo, and A. Mian, “3d spatial multimodal knowledge accumulation for scene graph prediction in point cloud,” in Proc. IEEE/CVF CVPR , 2023, pp. 9182–9191. [13] S. Koch, N. Vaskevicius, M. Colosi, P. Hermosilla, and T. Ropinski, “Open3dsg: Open-vocabulary 3d scene graphs from point clouds with queryable objects and open-set relationships,” in Proc. IEEE/CVF CVPR ,2024, pp. 14 183–14 193. [14] A. Zareian, S. Karaman, and S.-F. Chang, “Bridging knowledge graphs to generate scene graphs,” in Proc. ECCV , 2020, pp. 606–623. [15] C. Zhang, S. Stepputtis, J. Campbell, K. Sycara, and Y. Xie, “HiKER-SGG: Hierarchical knowledge enhanced robust scene graph generation,” in Proc. IEEE/CVF CVPR , 2024, pp. 28 233–28 243. [16] Y. Qiu and H. I. Christensen, “3d scene graph prediction on point clouds using knowledge graphs,” in Proc. IEEE CASE , 2023, pp. 1–7. [17] D. Gunning, M. Stefik, J. Choi, T. Miller, S. Stumpf, and G.-Z. Yang, “XAI - Explainable Artificial Intelligence,” Sci. Robot. , vol. 4, 2019. [18] M. Atzmueller, J. F¨ urnkranz, T. Kliegr, and U. Schmid, “Explainable and interpretable machine learning and data mining,” Data Mining and Knowledge Discovery , vol. 38, no. 5, pp. 2571–2595, 2024. [19] R. Ying, D. Bourgeois, J. You, M. Zitnik, and J. Leskovec, “GNNExplai-ner: Generating explanations for graph neural networks,” arXiv preprint arXiv:1903.03894 , 2019. [20] H. Yuan, H. Yu, J. Wang, K. Li, and S. Ji, “On explainability of graph neural networks via subgraph explorations,” arXiv preprint arXiv:2102.05152 , 2021. [21] C. Lv, M. Qi, X. Li, Z. Yang, and H. Ma, “SGFormer: semantic graph transformer for point cloud-based 3d scene graph generation,” in Proc. AAAI , vol. 38, 2024, pp. 4035–4043. [22] K. Huang, J. Yang, J. Wang, S. He, Z. Wang, H. He, Q. Zhang, and G. Lu, “Granular3d: Delving into multi-granularity 3d scene graph prediction,” Pattern Recognit. , vol. 153, p. 110562, 2024. [23] K. Heo, G. Kim, S. Kim, and M. Cho, “Object-centric representa-tion learning for enhanced 3d scene graph prediction,” arXiv preprint arXiv:2510.04714 , 2025. [24] J. Strader, N. Hughes, W. Chen, A. Speranzon, and L. Carlone, “Indoor and outdoor 3d scene graph generation via language-enabled spatial ontologies,” IEEE RA-L , vol. 9, no. 6, pp. 4886–4893, 2024. [25] S.-C. Wu, J. Wald, K. Tateno, N. Navab, and F. Tombari, “SceneGraph-Fusion: Incremental 3d scene graph prediction from RGB-d sequences,” in Proc. IEEE/CVF CVPR , 2021, pp. 7511–7521. [26] M. Feng, C. Yan, Z. Wu, W. Dong, Y. Wang, and A. Mian, “History-enhanced 3d scene graph reasoning from rgb-d sequences,” IEEE Trans. Circuits Syst. Video Technol. , 2025. [27] M. Renz, F. Igelbrink, and M. Atzmueller, “Integrating prior observa-tions for incremental 3d scene graph prediction,” in Proc. International Conference on Machine Learning and Applications (ICMLA) . IEEE, 2025, pp. 887–892. [28] T. Li, J. Deng, Y. Shen, L. Qiu, H. Yongxiang, and C. C. Cao, “Towards fine-grained explainability for heterogeneous graph neural network,” in 
+
+Proc. AAAI , vol. 37, 2023, pp. 8640–8647. [29] G. Lv, C. J. Zhang, and L. Chen, “Hence-x: Toward heterogeneity-agnostic multi-level explainability for deep graph networks,” Proc. VLDB Endowment , vol. 16, no. 11, pp. 2990–3003, 2023. [30] M. Renz, M. G¨ unther, F. Igelbrink, O. Lima, and M. Atzmueller, “Expris: Knowledge-level expectations as priors for object interpretation from sensor data,” KI-K¨ unstliche Intelligenz , pp. 1–6, 2026. [31] R. Speer, J. Chin, and C. Havasi, “Conceptnet 5.5: An open multilingual graph of general knowledge,” in Proc. AAAI , vol. 31, 2017. [32] W. L. Hamilton, R. Ying, and J. Leskovec, “Inductive representation learning on large graphs,” in Proc. NeurIPS , 2017, pp. 1025–1035. [33] K. Amara, Z. Ying, Z. Zhang, Z. Han, Y. Shan, U. Brandes, and S. Schemm, “Graphframex: Towards systematic evaluation of explain-ability methods for graph neural networks,” in NeurIPS 2022 Workshop: New Frontiers in Graph Learning .[34] C. Agarwal, O. Queen, H. Lakkaraju, and M. Zitnik, “Evaluating explainability for graph neural networks,” Sci. Data , vol. 10, p. 144, 2023. [35] J. Wald, A. Avetisyan, N. Navab, F. Tombari, and M. Niessner, “RIO: 3D object instance re-localization in changing indoor environments,” in 
+
+Proc. IEEE/CVF ICCV , 2019. [36] C. Zhang, J. Yu, Y. Song, and W. Cai, “Exploiting edge-oriented reasoning for 3D point-based scene graph analysis,” in Proc. IEEE/CVF CVPR , 2021, pp. 9700–9710.
