@@ -1,0 +1,3111 @@
+Coupled Activation Flow and Submodular Path Selection for
+Context-Bounded Knowledge Graph Question Answering
+Yang Gaoa,1, Zuoxu Zhaoa,1, Jianshu Zhanga, Xing Wanga, Lin Menga,∗
+aSchool of Computer Engineering, School of Artificial Intelligence, Nanjing Institute of Technology, Nanjing, 211167, China
+Abstract
+Growing data-privacy and governance demands increasingly compel institutions to self-host language
+models rather than transmitting sensitive queries and proprietary knowledge graphs (KGs) to external
+cloud services; under practical hardware and serving-cost constraints, locally deployed 8B–27B small-to-
+medium language models (SLMs) offer economical choices yet operate under tight context-memory limits.
+However, existing KG retrieval methods suffer from slow traversal speed, complex fine-tuning or multi-
+agent deployment, and heavy prompt token consumption that inflates inference latency, raising a central
+hypothesis: can accurate multi-hop KG retrieval be achieved with fewer tokens, faster speed, and simpler
+training-free deployment? To test this hypothesis, we propose Coupled Activation-Flow Gated Memory
+Knowledge Retrieval (CAF-GMKR), a single-step, training-free framework that couples unique-predicate
+hybrid priors and one-hop compound value type (CVT) sibling lookahead with a forgetting-contracted
+graph memory, multi-parent atomic path blocks, and twin-greedy submodular knapsack selection under
+exact byte-pair encoding (BPE) ceilings. Across locked evaluations on WebQSP (N = 1,639) and
+zero-shot MetaQA (N = 3,000) spanning three local 5-bit SLMs (Qwen3-27B, Qwen3-8B, and Llama-
+3.1-8B-Instruct) and five BPE ceilings (1k–12k), CAF-GMKR attains 0.6817–0.7458 Set F1 on 27B
+(0.8063–0.8093 on two-hop CVTs at 8k–12k), outperforming nine single-step baselines (p ≤0.0002)
+and iterative Think-on-Graph agents (+23.5–31.3 points at 1k). Notably, 27B CAF-GMKR at 2,048
+tokens (0.7158 F1) surpasses 8,000-token baselines, 8B backbones peak at 2k–4k (0.7022 and 0.6821 F1,
+exceeding 8k), and 12k retrieval accelerates by 26.7× (357.5 ms), validating token-frugal, cross-family
+KG retrieval for private on-premise SLMs.
+Keywords:
+structured information retrieval; retrieval-augmented generation; gated memory network;
+compound value type; token budget constraint; small language model
+1. Introduction
+Retrieval-augmented generation (RAG) over structured knowledge graphs (KGs) provides an auditable
+mechanism for grounding language models in explicit relational facts and reducing parametric hallucina-
+tion (Gong et al., 2026; Lewis et al., 2020; Pan et al., 2024). Unlike flat document passages, enterprise and
+encyclopedic KGs such as Freebase (Bollacker et al., 2008) represent real-world events as heterogeneous
+multigraphs containing high-degree hub entities and reified n-ary mediator nodes, termed compound
+value types (CVTs), whose opaque machine identifiers carry no surface lexical tokens. Meanwhile,
+∗Corresponding author.
+Email addresses: ygao@njit.edu.cn (Yang Gao), zhaoxylosma@gmail.com (Zuoxu Zhao),
+jianshu.zhang@foxmail.com (Jianshu Zhang), jwangxing0719@163.com (Xing Wang), menglin@njit.edu.cn (Lin
+Meng)
+1Yang Gao and Zuoxu Zhao contributed equally to this work and should be considered co-first authors.
+arXiv:2612.03321v1  [cs.CL]  2 Dec 2026
+
+
+stringent data-privacy, sovereignty, and compliance mandates increasingly lead organizations to deploy
+proprietary language models on premise rather than exposing confidential queries and internal KGs to
+external cloud services. Balancing hardware acquisition and multi-tenant serving costs makes compact
+open-weight small-to-medium language models (SLMs)—exemplified here by locally hosted quantized 8-
+to 27-billion-parameter (8B–27B) backbones—a practical institutional choice, yet imposes tight key–value
+memory and input-context budgets.
+Deploying existing knowledge graph question answering (KGQA) methods under such private on-
+premise constraints faces three operational bottlenecks: supervised subgraph retrievers, semantic parsers,
+and sequence reasoners require costly schema-specific training and deployment pipelines (Luo et al.,
+2024a; Xia et al., 2024); iterative large language model (LLM) agents issue repeated reasoning calls that
+multiply end-to-end latency and token expenditure (Sui et al., 2025; Sun et al., 2024); and single-step path
+rankers either encode thousands of multi-hop candidates slowly or stuff wide context windows with noisy
+triples, inflating prefill latency. These practical barriers motivate our central hypothesis: can multi-hop KG
+retrieval achieve higher reasoning accuracy simultaneously with fewer prompt tokens, faster single-step
+speed, and simpler training-free deployment? Formally, under this hypothesis, KGQA becomes a bounded
+structured information retrieval (IR) problem (Gao et al., 2024; Yao et al., 2027): given a question q, linked
+topic seeds S q, and an exact byte-pair encoding (BPE) input ceiling Bin, a single-step selector must isolate
+multi-hop reasoning chains and concentrate structurally complete evidence within the high-attention
+primacy window of the prompt (Liu et al., 2024b).
+Controlled evaluation across lexical, dense, random-walk, path-ranking, and vector-residual retriev-
+ers reveals that existing training-free single-step methods remain vulnerable to three coupled retrieval
+limitations under strict context ceilings (Fig. 1a–c), which produce sharp two-hop accuracy and primacy-
+exposure drops on the WebQSP benchmark (N = 1,639; Fig. 1d):
+(1) Isotropic semantic diffusion and hub heat sinks. Triple-independent rankers, including Best
+Matching 25 (BM25) (Robertson and Zaragoza, 2009), zero-shot semantic triple scoring (KAP-
+ING; Baek et al., 2023), frozen Beijing Academy of Artificial Intelligence General Embedding
+(BGE) bi-encoders (Xiao et al., 2024), and Personalized PageRank (PPR) propagation (HippoRAG;
+Jiménez Gutiérrez et al., 2024), score individual triples or stationary node proximity without direc-
+tional hop state. Relevance injected at a topic seed diffuses isotropically into high-degree hubs (e.g.,
+United States, Voice Actor) and one-hop lexical echoes, causing dense BGE accuracy to drop by 32.3
+percentage points from one-hop (0.7315) to two-hop queries (0.4090; Fig. 1d).
+(2) Stateless mediator blindness and unqualified reified collisions. Path-level rankers such as KELP
+(Liu et al., 2024a) and Residual-Guided Retrieval (Sei et al., 2026) score multi-edge sequences
+directly. However, an incoming edge (u, r1, m) into an opaque mediator m ∈Vcvt exposes neither
+named endpoint semantics nor sibling role and temporal qualifiers (m, rqual, c) (such as television
+series, jurisdiction, or open-ended tenure markers). Traversing m without sibling lookahead either
+prunes valid bridges prematurely or admits wrong-event collisions, while exhaustive path encoding
+inflates latency to multiple seconds per query.
+(3) Chain severing versus fanout crowding at hard budget boundaries. Because LLMs exhibit
+pronounced U-shaped positional sensitivity (Liu et al., 2024b), mid-prompt dispersion degrades
+reasoning even when gold facts fit inside 8k or 12k windows. Slicing a flat triple list at Bin severs
+multi-hop chains (e1, e2) into ungrounded CVT handles, whereas emitting whole multi-edge paths
+without token-cost normalization (Fig. 1c) allows high-fanout two-hop groups to crowd out core
+one-hop facts.
+2
+
+
+(a) Hub Heat Sinks
+Flat / Walk Rankers
+d ≫100
+Top-k
+m
+Rank
+> 80
+sq
+Hub
+(b) Mediator Blindness
+Stateless Path Scorers
+sq
+Role ×
+Collision ×
+Sibling Role / Time (?)
+Target a *
+(Unverified)
+(c) Hard-Budget Cut
+Ceiling T(q, F) ≤Bin
+Bin
+1. Chain Cut:
+e1
+e2 Cut
+2. Block Crowding:
+2h
+2h
+1h Cut
+1-Hop Recall: 0.88 →0.77
+Okapi
+BM25
+HippoRAG
+PPR
+BM25+
+MMR
+KAPING
+(MPNet)
+Frozen
+BGE
+Residual-
+Guided
+KELP
+Path
+CAF-GMKR
+(Ours)
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+Score / Exposure (0–1)
+0.26
+0.28
+0.32
+0.35
+0.41
+0.70
+0.75
+0.81
+0.14
+0.60
+0.67
+0.84
+(d) Empirical Stratification on WebQSP (N = 1,639, Exact 8,000-Token Input Ceiling)
+Flat Dense Drop:
+BGE 0.73 →0.41 2h-F1
++10.8% vs. Res.-Guided
++5.3% vs. KELP (p < 10−4)
+1-Hop Set F1 (n = 1,081)
+2-Hop Set F1 (n = 473)
+2-Hop Top-20 Exposure (n = 473)
+Figure 1: Coupled retrieval limitations in training-free, context-bounded KGQA: (a) hub heat sinks under isotropic diffusion, (b)
+stateless CVT mediator blindness, (c) budget-boundary chain severing versus fanout crowding, and (d) empirical stratification
+across eight retrieval paradigms on WebQSP (N = 1,639, exact 8k BPE ceiling).
+This study formulates and evaluates Coupled Activation-Flow Gated Memory Knowledge Retrieval
+(CAF-GMKR), a training-free, single-step structured retrieval and selection architecture that resolves
+these three limitations under exact BPE input budgets. Rather than merging independent symbolic
+path filters and graph walks through heuristic score bands, CAF-GMKR couples four stages serially:
+(1) a directional schema-aware hop-prior planner that encodes unique subgraph predicates once and
+applies a one-hop CVT sibling lookahead β1; (2) a bounded three-zone graph memory governed by
+a unit-supremum (H, ϵ) multi-feature forgetting contraction that cools unreinforced states below ϵ mt0
+within H hops; (3) a multi-parent atomic path-block provenance layer that bundles verified CVT qualifiers
+without dangling leaves; and (4) a cost-normalized saturated submodular surrogate knapsack selector
+solved via Minoux-accelerated twin-greedy optimization prior to shared-edge deduplication and exact
+BPE token admission.
+3
+
+
+Specifically, we investigate four research questions:
+(1) Bounded effectiveness and reasoning stratification. Under exact BPE input ceilings (8,000 and
+12,000 tokens), does CAF-GMKR significantly outperform sparse lexical, dense neural, random-
+walk, diversity-reranked, path-selection, and residual-guided baselines across overall and multi-hop
+KGQA?
+(2) Primacy exposure, tight-budget scaling, and cross-family generalization. How effectively does
+CAF-GMKR concentrate gold answer facts into the top-k primacy region, scale across tight-to-wide
+exact BPE ceilings (1k–12k), generalize across model scales and families (Qwen3-27B, Qwen3-8B,
+and Llama-3.1-8B-Instruct), and compare against iterative multi-call Think-on-Graph agents?
+(3) Causal attribution across budget regimes and reified schemas. What are the isolated causal
+contributions of dense hop priors, CVT sibling lookahead, (H, ϵ) stateful forgetting, and submodular
+atomic readout under wide (8k) versus tight (2k) ceilings, and does cross-benchmark transfer between
+reified Freebase (WebQSP) and binary non-CVT schemas (MetaQA) isolate the regime where
+mediator coupling governs accuracy?
+(4) Mathematical guarantees and horizon scope. Do the (H, ϵ) unreinforced contraction property,
+monotone parametric linear-programming (LP) shadow price, and twin-greedy surrogate knapsack
+ratio hold quantitatively against exact solvers, and what are the latency trade-offs and hop-horizon
+boundaries of the frozen architecture?
+The contributions of this study to structured IR and context-bounded question answering (QA) are
+summarized as follows:
+(1) Anisotropic coupled activation flow. We replace uncoupled parallel path-walk unions with serial
+prior-guided graph memory propagation incorporating one-hop CVT sibling lookahead and open-
+interval temporal qualification, paired with a bounded (H, ϵ) unreinforced state contraction property
+(Proposition 1).
+(2) Three-layer submodular knapsack readout. We decouple context-bounded atomic path-block
+selection into a static-cost surrogate submodular knapsack, subadditive shared-edge union realiza-
+tion, and exact BPE prompt verification, establishing seed-connectivity invariance (Proposition 2),
+1
+2(1 −1/e) worst-case surrogate optimality—inherited intact whenever the front surrogate prefix fits
+within Bin—and 0.993 mean empirical optimality against exact branch-and-bound (Theorem 1), plus
+monotone parametric-LP shadow pricing (Proposition 3).
+(3) Comprehensive multi-budget, cross-family, and quasi-experimental evidence. Across locked
+evaluations on WebQSP (N = 1,639, spanning five exact BPE ceilings from 1k to 12k plus soft targets
+across three 5-bit local SLMs) and zero-shot MetaQA (N = 3,000 across one-, two-, and three-hop
+splits), CAF-GMKR achieves zero hard-budget violations, significant gains over nine single-step
+baselines (p ≤0.0002) and iterative Think-on-Graph agents (+23.5–31.3 points at 1k), statistically
+significant tight-budget readout gains (p ≤0.0028 at 2k), tight-budget 2k–4k accuracy peaks on 8B
+SLMs, and 26.7× faster 12k retrieval than KELP.
+2. Related work
+2.1. Sparse, dense, and graph-propagation retrieval for KGQA
+Supervised subgraph retrievers learn question-conditioned entity or relation distributions from labeled
+question–answer or question–program pairs, exemplified by GraftNet (Sun et al., 2018), PullNet (Sun
+4
+
+
+et al., 2019), EmbedKGQA (Saxena et al., 2020), TransferNet (Shi et al., 2021), Subgraph Retrieval
+(Zhang et al., 2022), ReaRev (Mavromatis and Karypis, 2022), UniKGQA (Jiang et al., 2023), and
+decision-transformer KG reasoners (DT4KGR; Xia et al., 2024). Despite strong closed-schema accuracy,
+task-trained retrievers require costly re-training when schema predicates evolve or labeled supervision is
+unavailable.
+Training-free KG-RAG pipelines instead rank verbalized triples using off-the-shelf IR scorers. Lexical
+BM25 (Robertson and Zaragoza, 2009) and Maximal Marginal Relevance (MMR; Carbonell and Goldstein,
+1998) provide fast surface matching, whereas zero-shot dense methods such as KAPING (Baek et al.,
+2023) and bi-encoder models (Reimers and Gurevych, 2019; Xiao et al., 2024) measure latent semantic
+similarity. Graph-propagation frameworks such as HippoRAG (Jiménez Gutiérrez et al., 2024) diffuse
+specificity-weighted mass via PPR (Haveliwala, 2002), while community and subgraph RAG architectures
+(Edge et al., 2024; He et al., 2024; Linders and Tomczak, 2025; Peng et al., 2025; Zhu et al., 2025)
+aggregate local neighborhoods. Because flat triple similarity and stationary random walks lack directional
+hop state, their probability mass concentrates on high-degree hubs rather than multi-hop CVT bridges.
+2.2. Multi-step agentic versus single-step training-free path retrieval
+A second research stream delegates graph planning to LLMs. Fine-tuned systems including RoG (Luo
+et al., 2024b), ChatKBQA (Luo et al., 2024a), and phrase-to-subgraph parsers (Song et al., 2025) train
+generators to emit relation plans or SPARQL skeletons, whereas iterative agentic frameworks such as
+Think-on-Graph (Sun et al., 2024), FiDeLiS (Sui et al., 2025), and message-passing LLM reasoners (Wan
+et al., 2025) query the LLM repeatedly at every expansion hop. Multi-call traversal, however, multiplies
+inference latency and token costs beyond single-call local SLM budgets.
+To preserve single-step inference without iterative agent loops, structured reasoning path-augmented
+prompting (Gong et al., 2026) and path-selection rankers such as KELP (Liu et al., 2024a) inject candidate
+one- and two-hop reasoning paths into the prompt via multi-granularity matching or (k1, k2, γ) coverage
+rules. Most recently, Sei et al. (2026) proposed Residual-Guided Retrieval, subtracting covered path
+embeddings from the query vector during multi-hop expansion under fixed per-hop quotas. Nevertheless,
+existing single-step path rankers remain stateless across intermediate hub neighborhoods, omit sibling
+qualifier verification on reified mediators, and lack cost-normalized submodular budget allocation.
+2.3. Context-bounded evidence selection and submodular optimization
+Empirical analyses of long-context LLMs demonstrate that expanding token limits does not guarantee
+uniform evidence utilization; models exhibit strong primacy bias and mid-context degradation (Liu
+et al., 2024b). Recent studies have addressed context constraints via frozen-LLM prompt compression
+(SelfCP; Gao et al., 2024) and marginal-utility stopping rules for document RAG (U-RAG; Yao et al.,
+2027). Mathematically, monotone submodular maximization under knapsack constraints offers principled
+diminishing-returns guarantees (Leskovec et al., 2007; Minoux, 1978; Nemhauser et al., 1978; Sviridenko,
+2004). Adapting submodular knapsack optimization to structured KGs requires solving two domain-
+specific obstacles: individual CVT-incident edges are semantically incomplete if severed from their
+chain, and pure cost-density greedy fails worst-case bounds on heterogeneous item sizes. CAF-GMKR
+bridges this gap by optimizing saturated semantic coverage over indivisible atomic path blocks prior to
+deduplicated BPE admission.
+3. Problem formulation and bounded evaluation protocol
+3.1. Heterogeneous multigraphs, reified mediators, and reasoning chains
+Let a knowledge graph be a directed labeled multigraph G = (V, E, R) with entity/literal set V,
+predicate vocabulary R, and directed triples e = (u, r, v) ∈E. The vertex set partitions into V =
+5
+
+
+Vnamed ⊔Vcvt, separating human-interpretable named entities and literals Vnamed from opaque reified
+mediators Vcvt that bind n-ary event participants, roles, and temporal intervals.
+Given natural language question q, upstream linked topic seeds S q ⊂Vnamed, and a question-scoped
+candidate subgraph Gq = (Vq, Eq) ⊆G constructed strictly without evaluation labels, a reasoning path of
+hop length h ∈{1, . . . , H} is a contiguous sequence p = (e1, . . . , eh) connecting v0 ∈S q to a named target
+vh ∈Vnamed \ S q via intermediate vertices (v1, . . . , vh−1). Whenever v1 ∈Vcvt, a self-contained reified unit
+incorporates an optional sibling qualifier edge equal incident to v1 that anchors a secondary entity, role, or
+temporal constraint c ∈Vq \ {v0, v1, v2}.
+3.2. Exact tokenizer-bounded evidence selection
+Let M denote a frozen local instruction-tuned SLM with prompt template ΨM and exact BPE tokenizer
+TM. For any ordered sequence of unique serialized triples F = ( f1, . . . , fm), let TM(q, F) = |TM(ΨM(q, F))|
+denote the exact BPE input length of the complete rendered prompt (system instruction, question q,
+evidence list F, output schema directive, and assistant prefix).
+Definition 1 (Training-free context-bounded KGQA selection). Given (q, S q,Gq) and a hard input
+token ceiling Bin ∈Z+ (with output budget Bout accounted separately), a valid training-free selector
+maps (q, S q,Gq, Bin) 7→F∗using zero task-trained parameters, zero retrieval-time calls to M, and zero
+evaluation leakage such that:
+TM(q, F∗) ≤Bin,
+(1)
+while maximizing gold reasoning-chain recall and primacy-rank concentration in F∗for single-step
+deterministic decoding ˆY = M(q, F∗).
+Unlike approximate word- or character-count heuristics that allow actual BPE consumption to vary by
+1.4× to 2.3× across verbalizations, Eq. (1) guarantees bit-exact budget parity across all methods using the
+generator’s native BPE tokenizer.
+4. Methodology: Coupled activation flow and submodular path selection
+Fig. 2 presents the four-stage architecture of CAF-GMKR, operating over public inputs (q, S q,Gq, Bin)
+with zero retrieval-time LLM calls (complete piecewise equations for all auxiliary features appear in
+Supplementary Section S1). Before detailing each stage, Fig. 3 illustrates the physical intuition of our
+retrieval dynamics as a two-dimensional activation potential Ψ(x, y) and directional edge flux on a multi-
+seed Freebase CVT query from WebQSP (“what part does seth macfarlane play in family guy”). Whereas
+unguided diffusion spills activation into high-degree hubs (USA, Voice Actor) and single-seed wrong-show
+distractors (Stan Smith, Meg Griffin; Fig. 3a), CAF-GMKR ignites dual-seed joint CVT mediators via β1
+sibling lookahead while cooling hub sinks below m2 ≤0.05 (Fig. 3b), packing four verified three-edge
+character blocks into prompt Ranks #1–#12 (Set F1 = 1.00; Fig. 3c).
+4.1. Stage I: Directional schema-aware hop-prior planning and CVT lookahead
+Scoring every multi-hop candidate path with a neural bi-encoder scales poorly on dense subgraphs
+(mean |Eq| = 4,306 triples on WebQSP, up to 10,810), whereas lexical overlap misses paraphrased schema
+relations. Stage I resolves both issues by combining unique-predicate hybrid encoding with one-hop
+mediator lookahead.
+Seed-masked cues and unique-predicate hybrid prior. Stripping surface mentions of S q from
+q yields a seed-masked query ˜q that isolates relational and wh-target cues {c1, . . . , cL} (comprising q,
+˜q, and decomposed sub-clauses). Let R≤H(S q) ⊆R denote the unique predicates reachable within
+6
+
+
+Single-Step CAF-GMKR Pipeline (Zero Training · Zero Retrieval LLM Calls)
+Query q
+Seeds Sq
+Gq
+Bin
+Stage I
+Role Prior α1
+Lookahead β1
+Prior π1(u, e, v)
+Stage II (1 … H)
+3-Zone Flow
+(H, ε) Decay
+Frontier 1 : H
+Stage III
+Multi-Parent
+CVT Blocks
+Pool Π0, (e)
+Stage IV
+CEF Knapsack
+( ≤Bin)
+Prompt F *
+SLM
+Set ̂
+(a) Hybrid Prior (§4.1)
+1. Predicate Bi-Encoder:̃
+q
+
+⊗
+0.89
+0.51
+0.14
+Role α1
+2. CVT Sibling Lookahead β1:
+s1
+β1 = 0.94 ✓
+β1 = 0.12 ×
+π1 = max(α1, 0.40α1 + 0.60β1)
+(b) Gated Decay (§4.2)
+1. Gate Circuit:
+gt
+(7D)
+Input gin
+Read gread̃
+ft ≤ε1/H
+max →Mt
+⊗Mt −1
+2. 3-Zone Hub Cooling:
+M short (K)
+M long (K)
+M comp (K)
+ε
+Bridge 0.78
+Hub 0.04
+Prop. 1: mt + H(v) ≤ε mt(v)
+(ε = 0.05, |Vmem| ≤3K)
+(c) Knapsack (§4.3–4.4)
+1. Locked CVT & Dedup:
+equal
+(e1, equal, e2)
+Dedup 1 ×
+ΔE = Eb ∖Fkept
+2. Surrogate CEF + BPE:
+Rel
+Con
+Join
+Qual
+End
+#1
+#2 #3
+Bin
+0.993 OPT · 0 Overflows
+Thm. 1: max{F(Aunit), F(Adens)}
+Ceiling: T(q, F * ) ≤Bin
+Figure 2: Four-stage architecture of CAF-GMKR, serially coupling directional hop priors and CVT sibling lookahead, stateful
+(H, ϵ) activation flow, multi-parent atomic provenance, and three-layer submodular knapsack readout for single-step frozen
+SLM inference.
+H hops of S q, where |R≤H| ≪|Eq|. Each unique predicate r ∈R≤H is verbalized once into ψ(r)
+and encoded alongside {cℓ} in a single batched pass of frozen BGE-base-en-v1.5 (Xiao et al., 2024).
+Combining rescaled cosine similarity sbge(r) = clamp[0,1]((scos(r) −0.35)/0.65), lexical segment over-
+lap slex(r), and ontology meta-relation penalty Ωmeta(r) ∈[0, 0.88] yields the base predicate prior
+α0(r) = clamp[0,1]
+  max(sbge(r), 0.68sbge(r) + 0.32slex(r)) · (1 −Ωmeta(r)).
+Directional role orientation. Hierarchical KG predicates organize semantics into domain, subject-
+type, and object-role segments. Forward traversal u →v along (u, r, v) exposes the object role, whereas
+inverse traversal v →u exposes the subject type. Stage I computes a directional Hop-1 prior α1(u, e, v) =
+δdir(u, e, v) α0(r) (δdir ∈{1, 0.30, 0.28, 0.12}; Eq. S3) that preserves aligned role traversals while discounting
+unqueried parent pointers and inverse seed-role echoes.
+7
+
+
+Hop 0
+Hop 1: Hubs/CVTs
+Hop 2
+(a) Isotropic / Unqualified Diffusion
+(Hub Spillover & Wrong-Show Drift)
+(b) CAF-GMKR Coupled Activation Flow
+(β1 Joint-CVT Ignition & Hub Contraction)
+(H, ε) Cooling
+(m2 ≤0.05)
+β1 Sibling Lock
+0.0
+0.5
+1.0
+Activation Potential Ψ(x, y)
+#1
+#2
+#3
+#4
+#5
+#6
+#7
+#8
+#9
+#10
+#11
+#12
+#13
+#14
+#15
+#16
+Serialized Prompt Evidence Slot (Multi-Seed WebQSP Query)
+Frozen BGE
+Residual-Guided
+KELP Path
+CAF-GMKR (Ours)
+A
+·
+·
+A
+·
+·
+·
+×
+·
+·
+·
+·
+A
+·
+·
+·
+A
+A
+×
+A
+·
+×
+·
+·
+×
+·
+·
+·
+·
+A
+A
+×
+×
+A
+·
+×
+·
+·
+·
+·
+·
+A
+A
+A
+A
+A
+A
+A
+A
+A
+·
+·
+·
+Block 1: Peter
+Block 2: Brian
+Block 3: Stewie Block 4: Quagmire
+(c) Top-16 Prompt Slots: Four 3-Edge CVT Blocks Pack All Gold Roles in Ranks #1–#12 (F1 = 1.00)
+A: Verified Anchor
+Star: Gold Answer Role
+×: Wrong-Show Drift
+·: Off-Path Hub
+3-Edge Atomic Block
+Figure 3: Retrieval dynamics visualized as activation potential Ψ(x, y) and directional edge flux on a multi-seed WebQSP query:
+(a) unguided diffusion, (b) CAF-GMKR coupled activation flow, and (c) top-16 serialized prompt slots across four paradigms.
+One-hop CVT sibling lookahead (β1). When a seed-incident edge e1 = (u, r1, v) enters an opaque
+mediator v ∈Vcvt, α1(u, e1, v) cannot verify secondary constraints attached to v. Stage I inspects the
+immediate neighborhood N(v) to compute a cached lookahead score β1(u, e1, v) ∈[0, 1] (Eq. S4): on CVT
+nodes, β1 = clamp[0,1]
+ 0.45 αmax
+2
+(v) + 0.65 cmax(v) + ∆qual(v) when secondary entity/year constraint match
+cmax(v) > 0 (including cmax(v) = 1 on multi-seed joins w ∈S q \ {u}) and clamp[0,1]
+ 0.85 αmax
+2
+(v) + ∆qual(v)
+otherwise, where αmax
+2
+(v) = maxe2∈N(v) α1(v, e2, z) over named neighbors z ∈Vnamed and ∆qual(v) =
+0.08 qcvt(v) + 0.04 Iopen(v) captures role/temporal qualifiers and open-ended incumbency markers. The
+resulting Hop-1 transition prior is:
+π1(u, e1, v) = max
+
+α1(u, e1, v), 0.40 α1(u, e1, v) + 0.60 β1(u, e1, v)
+
+.
+(2)
+4.2. Stage II: Stateful graph activation flow and (H, ϵ) contraction
+To bound frontier growth while preserving multi-hop continuity, CAF-GMKR maintains a three-
+zone entity memory Mt = (Mshort
+t
+, Mlong
+t
+, Mcomp
+t
+) under per-zone cap K (K = 120 at 8k, 160 at 12k):
+8
+
+
+Mshort
+t
+stores newly admitted frontier entities at hop t (cleared at the start of hop t + 1), Mlong
+t
+retains
+persistent states surviving decay above θin, and Mcomp
+t
+holds sub-threshold decayed states scaled by
+γcomp = 0.50. Node v carries unified activation mt(v) = max Mshort
+t
+(v), Mlong
+t
+(v), Mcomp
+t
+(v), initialized at
+Mshort
+0
+(s) = Mlong
+0
+(s) = 1.0 for s ∈S q.
+Prior-modulated input and read gating. For each transition (u, e, v) at hop t ∈{1, . . . , H} from
+active node u, we extract a normalized feature vector gt(u, e, v) ∈[0, 1]7: prior relation match rt (π1 at
+t = 1; conditional pair prior π12(r1, r2) at t = 2, computed in O(1) from cached predicate vectors via
+spherical interpolation in Eq. S5), endpoint constraint match ct, path continuity pt = mt−1(u), calibrated
+answer direction dans
+t
+∈[0, 1] (Eq. S6), target-type alignment τt ∈{0, 1}, degree-normalized hub penalty
+hv = min(1, degGq(v)/Dmax) (Dmax = 160), and hop progress δt = t/H. Drawing on gated memory
+principles from long short-term memory (LSTM) networks (Hochreiter and Schmidhuber, 1997) without
+learned weights, deterministic input and read gates govern admission:
+gin(gt) = clamp[0,1]
+ 0.35rt + 0.20ct + 0.20pt + 0.15dans
+t
++ 0.10τt
+,
+(3)
+gread(mt−1(u), gt) = clamp[0,1]
+ 0.40mt−1(u) + 0.25rt + 0.20ct + 0.15pt
+.
+(4)
+Transitions failing both gin < θin (0.12) and gread < θread (0.10) are pruned. Admitted Hop-1 bridges are
+stratified by trailing predicate group κ(r1) (≤32 per group) before writing gt(u, e, v) = max(gin, gread) to
+Mshort
+1
+(when gin ≥θin) and Mlong
+1
+(when gread ≥θread).
+(H, ϵ)-bounded multi-feature forgetting contraction. Additive positive terms in heuristic forget
+gates (e.g., f0 + 0.30cv + 0.20mt−1) can exceed ϵ1/H, allowing stale hub entries to occupy finite memory
+slots. At the start of each hop t, CAF-GMKR decays existing entries in Mlong
+t−1 , Mshort
+t−1 , and Mcomp
+t−1
+via a
+unit-supremum multiplier:
+˜ft(v) = ρmax ϕ(v, t),
+ρmax = ϵ1/H,
+ϕ(v, t) = clamp[0,1]
+ 0.40 + 0.35cv + 0.25mt−1(v) −0.25hv −0.15δt
+,
+(5)
+where ϵ = 0.05 bounds residual mass after H unreinforced hops. Active entries satisfying m · ˜ft(v) ≥θin
+remain in Mlong
+t
+; positive sub-threshold entries demote to Mcomp
+t
+scaled by γcomp = 0.50, and existing
+Mcomp
+t−1
+entries continue multiplying by ˜ft(v) before per-zone top-K truncation.
+Proposition 1 (Bounded (H, ϵ) unreinforced state contraction). For any horizon H ≥1, target ceiling
+ϵ ∈(0, 1], demotion factor γcomp ∈(0, 1], and per-zone cap K ∈Z+, the memory trajectory {Mt}H
+t=0 under
+Eqs. (3)–(5) satisfies:
+(i) Unit-interval and capacity invariance: mt(v) ∈[0, 1] for all v ∈Vq and |supp(Mshort
+t
+) ∪supp(Mlong
+t
+) ∪
+supp(Mcomp
+t
+)| ≤3K at every hop t.
+(ii) Uniform H-step unreinforced contraction: Any entity v with mt0(v) ∈[0, 1] that receives no new gate
+write during {t0 + 1, . . . , t0 + H} satisfies, for all feature realizations in [0, 1]4:
+mt0+H(v) ≤mt0(v)
+H
+Y
+k=1
+˜ft0+k(v) ≤mt0(v)  ϵ1/HH = ϵ mt0(v).
+(6)
+Proof. Part (i) follows from clamp[0,1] closure in Eqs. (3)–(5), γcomp ∈(0, 1], and independent top-K
+truncation on each zone. For Part (ii), ϕ(v, t) ∈[0, 1] implies 0 ≤˜ft(v) ≤ϵ1/H at every step. Without
+new writes, an entry at step t0 + k either remains in Mlong (multiplied by ˜ft0+k(v)), demotes to Mcomp
+(multiplied by γcomp ˜ft0+k(v) ≤
+˜ft0+k(v)), or is evicted to 0 by top-K truncation, yielding mt0+H(v) ≤
+mt0(v) QH
+k=1 ˜ft0+k(v) ≤ϵ mt0(v).
+9
+
+
+Coupled hub suppression and parameter-specific separation. Proposition 1 bounds unreinforced
+persistence; preventing high-degree hubs from being repeatedly re-ignited at later hops relies jointly on
+Stage I/II write suppression (Ωmeta, directional role discount, hub feature hv, and categorical value-hub
+filtering) and Eq. (5). Under our locked decay ceiling ϵ = 0.05, Eq. (5) also induces strong multi-
+step separation between verified bridges (cv = 0.9, hv = 0.05, m0 = 0.8) and unaligned saturated hubs
+(cv = 0, hv = 1.0, m0 = 1.0): at locked H = 2 (ρmax = 0.051/2 ≈0.2236, δ1 = 0.5, δ2 = 1.0), two
+unreinforced steps yield ϕbr = (0.8275, 0.5895) ⇒m2(br) = 0.0195 versus ϕhub = (0.3250, 0.0182) ⇒
+m2(hub) = 0.00030, a 66.1× retention ratio even before γcomp demotion (15.8× at H = 3).
+Serial Hop-2 expansion and Stage II →IV block scoring. At Hop 2, CAF-GMKR expands
+exclusively from the top-K retained frontier entities v ∈F1 (ranked prior to Hop-2 decay, suppressing
+categorical value hubs and unqueried symmetric co-attribute bounces u
+r−→v
+r←−z). Decayed memory
+weight directly modulates Hop-2 gating and candidate path scoring via vmem(v) = max m2(v), 0.5 m1(v):
+named one-hop blocks (u
+e1−→v) receive s(p) = clamp[0,1]
+ 0.68α1 + 0.22g1 + 0.10dans
+1
+−0.06Ωmeta(r1)
+(discounted by 0.75 if v merely echoes a query constraint), whereas two-hop CVT chains (u
+e1−→v
+e2−→z)
+receive:
+s(p) = clamp[0,1]
+
+0.64 π12(r1, r2) + 0.18 g2 + 0.18 cmax(v) + 0.06 vmem(v) + ∆(2)
+qual(v)
+
+,
+(7)
+with non-CVT two-hop bridges scored analogously via clamp[0,1]
+ κbr(0.60π12 + 0.22g2 + 0.12cmax(v) +
+0.06vmem(v)) (κbr ∈{0.92, 0.58}; Eq. S8). A lower-priority (< 0.285) seed-connected continuation pool
+Πrem preserves remaining facts for wide budgets.
+4.3. Stage III: Multi-parent atomic path blocks and qualifier bundling
+To prevent dangling CVT identifiers and shared-prefix severing at Bin, Stage III encapsulates candidate
+chains into indivisible atomic evidence blocks. Standalone one-hop edges terminating in Vcvt are
+forbidden. For every admitted two-hop chain (u
+e1−→v
+e2−→z), if Stage I identified a verified sibling
+constraint or role/temporal qualifier equal on v, CAF-GMKR bundles the ordered tuple Eb = (e1, equal, e2)
+as a single block b ∈Π; otherwise Eb = (e1, e2) (or Eb = (e1) for named one-hop edges). Each edge e
+tracks its full multi-parent provenance set P(e) = {b ∈Π : e ∈Eb}.
+Proposition 2 (Seed-connected atomic provenance invariance). Let every primary block b ∈Π be a
+contiguous chain rooted at S q with terminal zb ∈Vnamed (and any support block specify prerequisite
+anchor vpre(b) ∈Vq). Under sequential block admission emitting incremental uncovered edges ∆E(b |
+Fkept) = Eb \ Fkept and admitting support blocks only when vpre(b) ∈V(Fkept), every prefix of Fkept induces
+an S q-connected subgraph with zero dangling Vcvt leaf vertices (whenever named neighbors exist in Gq).
+Proof. By induction on admitted blocks. Fkept = ∅holds vacuously. Admitting primary block b adds
+Eb \ Fkept; because Eb connects u ∈S q to zb ∈Vnamed (with optional equal linking internal bridge v1 to
+named constraint c ∈Vnamed), Fkept ∪Eb remains S q-connected with only named leaves. Rejecting a later
+block b′ sharing e1 ∈Fkept leaves e1 intact for already admitted block b.
+4.4. Stage IV: Three-layer submodular knapsack readout and exact BPE admission
+Because shared-edge deduplication (∆E(b | Fkept)) and full-prompt BPE tokenization are non-additive
+across blocks—and dynamically shrinking block costs during heap pops would violate lazy-heap upper-
+bound monotonicity—Stage IV cleanly separates selection into three layers: (1) a static-cost surrogate
+submodular knapsack over the stratified primary pool Π0 ⊆Π (|Π0| ≤220, ≤24 per relation group),
+where each block p ∈Π0 carries its standalone positive token cost c(p) ∈Z+ under front primacy
+10
+
+
+budget Bfront = min Bin, max(160, min(1,350, ⌊0.55 P
+p∈Π0 c(p)⌋)); (2) subadditive shared-edge union
+realization; and (3) exact BPE prompt ceiling verification.
+From (q, S q, Π0) and Stage II/III block scores s(p) (ˆsg = maxp∈g s(p), smax = maxg ˆsg, s∗
+z =
+maxp→z s(p)), Layer 1 constructs a leakage-free demand set D = Drel ⊔Dcon ⊔Djoin ⊔Dqual ⊔Dend (exact
+definitions of consistency factor ηp ∈[0.15, 1] and gatep = clamp[0.15,1](s(p)/0.55) appear in Eq. S9):
+• Relation-group demands Drel: Weight v j = 1.45 ˆsg for top multi-edge groups (ˆsg ≥0.80 smax) and
+vj = ˆsg otherwise, with affinity a jp = 0.25 ηp so four consistent paths saturate a relation group.
+• Constraint, multi-seed join, and CVT-qualifier demands: Weights v j ∈{1.35, 0.95} for matched
+non-seed query tokens (ajp = 0.18 gatep), vj = 1.50 per seed on multi-seed joins (a jp = 0.12), and
+vqual = 1.15 smax (aqual,p = 0.25) for verified CVT qualifiers.
+• Fanout-calibrated endpoint demands Dend: Each candidate answer entity z receives vend(z) =
+2.2 (s∗
+z)2.4 ψfan(z) (aend(z),p = min(1, ηp(s(p)/s∗
+z)2), set to ηp if s(p)/s∗
+z ≥0.96), where ψfan(z) = 1 for
+primary groups (ˆsg ≥0.82 smax) and (1 + 0.55 max(0, rankg(z) −1))−1 for secondary groups.
+For any subset A ⊆Π0, we define the additive-saturation coverage utility:
+F(A) =
+X
+j∈D
+vj min
+ 
+1,
+X
+p∈A
+ajp
+!
+,
+vj ≥0, a jp ∈[0, 1].
+(8)
+Theorem 1 (Submodularity and static-cost surrogate knapsack guarantee). For any D with v j ≥0 and
+ajp ∈[0, 1], F : 2Π0 →R≥0 in Eq. (8) is normalized, monotone non-decreasing, and submodular.
+Let A∗
+surr = arg maxA⊆Π0: P
+p∈A c(p)≤B F(A) denote the global optimum of the static additive-cost surrogate
+knapsack over {p ∈Π0 : 0 < c(p) ≤B}.
+(i) Cost-Effective Forward (CEF) twin-greedy bound: Running Minoux lazy-heap greedy over static
+costs c(p)—skipping any popped item exceeding residual budget B −P
+q∈A c(q) while continuing to
+scan remaining feasible items—under unit gain (arg max ∆F(p | A)) and density gain (arg max ∆F(p |
+A)/c(p)), and returning ACEF = arg max{F(Aunit), F(Adens)}, preserves lazy upper-bound monotonicity
+and guarantees:
+F(ACEF) ≥1
+2
+ 
+1 −1
+e
+!
+F(A∗
+surr) ≈0.3161 F(A∗
+surr).
+(9)
+(ii) Three-seed greedy bound: Evaluating 1- and 2-item subsets plus skip-enabled density-greedy
+extensions from all feasible 3-item seeds guarantees F(ASvir) ≥(1 −1/e)F(A∗
+surr) ≈0.6321 F(A∗
+surr).
+Proof. Each gj(A) = P
+p∈A ajp is modular non-decreasing and σ(x) = min(1, x) is non-decreasing concave,
+so σ◦g j and its non-negative conic sum F are normalized, monotone, and submodular. Because c(p) > 0 is
+static throughout selection, submodularity ensures ∆F(p | At+1)/c(p) ≤∆F(p | At)/c(p), keeping Minoux
+lazy priority queues exact (Minoux, 1978). With oversized-item skipping, taking max{F(Aunit), F(Adens)}
+yields Eq. (9) (Leskovec et al., 2007), and Part (ii) follows from Sviridenko (2004).
+To diagnose continuous diminishing returns across budgets without discrete step artifacts, we charac-
+terize the exact fractional relaxation via parametric linear programming:
+11
+
+
+Proposition 3 (Parametric LP concave envelope and monotone shadow price). Introducing auxiliary
+demand-coverage variables y ∈[0, 1]|D|, the fractional coverage relaxation over x ∈[0, 1]|Π0| at budget
+B ≥0 is equivalent to the parametric linear program:
+˜Φ(B) =
+max
+x∈[0,1]|Π0|, y∈[0,1]|D|
+
+X
+j∈D
+vjy j
+ yj ≤
+X
+p∈Π0
+ajpxp (∀j ∈D),
+X
+p∈Π0
+c(p)xp ≤B
+.
+(10)
+For all B ≥0, ˜Φ(B) is continuous, piecewise-linear, non-decreasing, and concave on [0, ∞) with ˜Φ(B) ≥
+F(A∗
+surr), and its right-derivative λ+(B) = ˜Φ′
++(B) equals the minimal optimal dual multiplier on the budget
+constraint P
+p c(p)xp ≤B, satisfying λ+(B1) ≥λ+(B2) ≥0 for all 0 ≤B1 < B2.
+Proof. Every discrete 0–1 solution xA ∈{0, 1}|Π0| with P
+p∈A c(p) ≤B is feasible in Eq. (10) with
+y j = min(1, P
+p∈A ajp), giving ˜Φ(B) ≥F(A∗
+surr). By LP strong duality, ˜Φ(B) = minλ,µ,α,β≥0
+λB + 1⊤α +
+1⊤β
+ µ j + βj ≥vj, c(p)λ + αp ≥P
+j∈D ajpµ j
+	. Because ˜Φ(B) is the pointwise minimum of affine
+functions of B with slopes λ ≥0 over a B-independent dual polyhedron, ˜Φ(B) is piecewise-linear,
+continuous, non-decreasing, and concave on [0, ∞) (unlike polymatroid water-filling, primal simplex
+bases may retract early cross-demand variables x∗
+p(B) at saturation breakpoints). By concave sensitivity,
+˜Φ′
++(B) = min{λ∗≥0 : (λ∗, µ∗, α∗, β∗) optimal at B}, which is non-increasing in B.
+Primacy sequencing, deduplicated realization, and guarantee inheritance. In Layer 2, the chosen
+set ACEF is ordered into (b(1), . . . , b(|ACEF|)) by greedy marginal gain density ∆F(b | S k−1)/c(b) (preserving
+F(ACEF) while placing highest utility-per-token blocks in Ranks #1–#20), followed by remaining blocks
+Π0\ACEF and Πrem, and emitted via shared-edge deduplication ∆E(b | Fkept) = Eb\Fkept. In Layer 3, binary-
+search block-prefix admission plus connectivity-safe singleton backfill enforces exact BPE compliance
+TM(q, F∗) ≤Bin without severing any block. Because shared-edge union is subadditive (| S
+p∈ACEF Ep|tok ≤
+P
+p∈ACEF c(p) ≤Bfront), whenever TM(q, S
+p∈ACEF Ep) ≤Bin (holding across 8k/12k budgets where Bfront ≤
+1,350), the entire surrogate solution ACEF is retained intact in F∗, and monotonicity of F yields F(F∗) ≥
+F(ACEF) ≥1
+2(1 −1/e)F(A∗
+surr) relative to the surrogate optimum; under tighter ceilings (Bin < Bfront),
+Layer 3 acts as an exact hard-budget safety projection.
+5. Experimental setup
+5.1. Benchmarks, protocol discipline, and frozen generator
+All experiments follow a strictly locked, leakage-audited evaluation protocol:
+• WebQSP (reified Freebase multigraph): Following standard Freebase KGQA protocols (Baek et al.,
+2023; Liu et al., 2024a; Yih et al., 2016), we evaluate on the full WebQSP test split (N = 1,639: 1,081
+one-hop, 473 two-hop/CVT, and 85 unannotated-hop questions), where each question provides an
+identical public two-hop Freebase neighborhood Gq (mean 4,306.0 triples, median 4,415, max 10,810)
+and shared upstream linked topic seeds S q with zero evaluation-label leakage. All single-factor design
+screening and final hyperparameter freezing of CAF-GMKR occurred exclusively on a held-out 50-
+query validation subset (seed = 42), with zero access to the test split prior to freezing (hyperparameter
+categorization and perturbation sensitivity appear in Supplementary Tables S7–S8).
+• MetaQA (binary movie KG quasi-experiment and horizon diagnostic): To test zero-shot transfer
+and hop-horizon boundaries without modifying any hyperparameter of frozen CAF-GMKR (H = 2),
+we evaluate on 1,000-question test subsets (seed = 42) across MetaQA one-hop, two-hop, and
+three-hop splits (Zhang et al., 2018) (N = 3,000 total) over a 134,741-triple binary movie KG
+(Vcvt = ∅).
+12
+
+
+Table 1: Taxonomy of the ten training-free, single-step KGQA paradigms evaluated under identical subgraphs and exact BPE
+ceilings.
+Paradigm
+Core Retrieval & Scoring Mechanism
+Selection Unit
+Stateful
+CVT Lock
+Budget Allocation
+No-Knowledge
+Closed-book parametric SLM control
+∅
+–
+–
+–
+KAPING (Baek et al., 2023)
+2-hop verbalized triples + MPNet-base-v2 cosine
+Flat triple
+No
+No
+Heuristic top-k
+Okapi BM25 (Robertson and Zaragoza, 2009)
+Exact flat-token BM25 (k1 = 1.2, b = 0.75)
+Flat triple
+No
+No
+Heuristic top-k
+Frozen BGE (Xiao et al., 2024)
+Query-prefixed BGE-base-en-v1.5 triple cosine
+Flat triple
+No
+No
+Heuristic top-k
+KELP (Liu et al., 2024a)
+1/2-hop BGE path cosine + (k1, k2, γ) coverage
+Path block
+No
+No
+Coverage rule
+HippoRAG-PPR (Jiménez Gutiérrez et al., 2024)
+Specificity-reset converged PPR (α = 0.5)
+Walk triple
+Stationary
+No
+Node-flux top-k
+BM25+MMR (Carbonell and Goldstein, 1998)
+Normalized BM25 + token Jaccard MMR (λ = 0.7)
+Flat triple
+No
+No
+Marginal diversity
+BM25 + Path-Block
+BM25 candidate pool + rule-based atomic path blocks
+Path block
+No
+No
+Heuristic order
+Residual-Guided (Sei et al., 2026)
+Multi-hop vector residual (wres=0.3, wq=0.5, wtype=0.2)
+Path block
+Vector cov.
+No
+Hop quota [15, 9, 5, 2]
+CAF-GMKR (Ours)
+Hybrid prior + β1 lookahead + (H, ϵ) gated flow
+Atomic CVT block
+3-Zone (H, ϵ)
+Yes
+Surrogate CEF + BPE
+• Frozen local SLMs, cross-family parity, and serving throughput: Reflecting institutional on-
+premise privacy deployments, our primary cohort uses locally hosted 5-bit quantized 27B instruction-
+tuned Qwen3 weights (Yang et al., 2025) (248k BPE vocabulary) served on an NVIDIA GeForce
+RTX 3090 GPU (24 GB VRAM, FlashAttention enabled) in deterministic non-reasoning greedy mode
+(temperature = 0.0, top-p = 1.0, seed = 42, Bout = 512, zero retries), achieving 1,149.1 tokens/s
+prefill and 32.0 tokens/s decode throughput across five exact BPE input ceilings (1,024, 2,048, 4,096,
+8,000, and 12,000 tokens) plus soft 4k/6k evidence targets. To test cross-scale and cross-family
+generalization across distinct BPE tokenizers, we additionally evaluate identically quantized 5-bit
+Qwen3-8B (151k BPE vocabulary) and Meta Llama-3.1-8B-Instruct (Grattafiori et al., 2024) (128k
+tiktoken BPE vocabulary) under their native BPE ceilings. All dense retrievers (Frozen BGE, KELP,
+Residual-Guided Retrieval, and CAF-GMKR) share the exact same frozen BGE-base-en-v1.5 encoder
+(Xiao et al., 2024) on an RTX 3090 GPU with batch size = 256 and a 106-entry embedding cache.
+5.2. Compared training-free paradigms and metrics
+Table 1 summarizes all ten single-step paradigms evaluated end-to-end under identical candidate
+subgraphs Gq, prompt templates, and exact BPE token accounting; in addition, we benchmark a controlled
+multi-step iterative Think-on-Graph agent (W = 3, D = 2; Sun et al., 2024) equipped with identical Gq,
+S q, and one-hop CVT neighbor previews across all three local SLMs (complete four-decimal numerical
+tables appear in Supplementary Material Tables S1–S10).
+All metrics are computed over the full planned denominator (N = 1,639 on WebQSP, partitioned by
+ground-truth shortest chain into n = 1,081 one-hop and n = 473 two-hop; N = 1,000 per hop on MetaQA;
+any transient inference timeout is retained unedited as 0.0). Downstream QA is measured via macro Set
+F1 (primary metric), Hits@1, and set exact match (EM), stratified into one-hop and two-hop cohorts.
+Structured IR quality is measured via answer entity recall (AER), shortest-chain gold path recall (GPR),
+top-20 primacy recall (Ans@20), mean First Answer Fact Rank, the empirical cumulative distribution
+function (ECDF) P(First Rank ≤k), and Seed-Connected Fact Rate. Every head-to-head claim reports
+10,000-resample paired bootstrap 95% confidence intervals (seed = 42), query-level Win/Tie/Loss counts,
+and two-sided paired p-values.
+6. Results and analysis
+6.1. Ten-method effectiveness and Pareto efficiency under exact BPE ceilings
+CAF-GMKR achieves the highest QA accuracy across every metric and exact token ceiling on
+the WebQSP test split (Fig. 4; Supplementary Tables S1–S2). Under the 8,000-token BPE ceiling,
+CAF-GMKR attains 0.7362 Set F1, 0.7913 Hits@1, and 0.6181 EM with zero budget violations
+13
+
+
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+QA Score (0–1, N = 1,639)
+No-Knowledge
+HippoRAG-PPR
+Okapi BM25
+BM25+Path-Block
+BM25+MMR
+KAPING
+Frozen BGE
+Residual-Guided
+KELP Path
+CAF-GMKR (Ours)
+.629
+.692
+.717
+.746
+(a) 10-Method QA Effectiveness
+F1 (8k)
+F1 (12k)
+Hits@1 (12k)
+0.0
+0.1
+0.2
+0.3
+Δ Set F1 (95% Boot CI)
+vs. HippoRAG-PPR
+vs. Okapi BM25
+vs. BM25+Path
+vs. BM25+MMR
+vs. KAPING
+vs. Frozen BGE
+vs. Res.-Guided
+vs. KELP (All)
+vs. Res.-Guided (2h)
+vs. KELP (2h)
+All p ≤0.0002
+(b) Paired Bootstrap Forest Plot
+8k Ceiling
+12k Ceiling
+1-Hop Queries
+(n = 1,081)
+2-Hop / CVT
+(n = 473)
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+Answer Set F1 (0–1)
+(c) Hop-Depth Stratification
+CAF (12k)
+CAF (8k)
+KELP (12k)
+Res.-Guid. (12k)
+BGE (12k)
+BM25 (12k)
++9.5% vs. Res.-Guided
++5.2% vs. KELP
+102
+103
+104
+Mean Retrieval Latency (ms, log)
+0.5
+0.6
+0.7
+0.8
+12k Set F1 (zoomed //)
+(d) 12k Quality–Latency Frontier
+12k Pareto Frontier
+Dominates KELP:
+26.7× faster, +2.9% F1
+Figure 4: Ten-method evaluation on WebQSP (N = 1,639): (a) Set F1 and Hits@1 under exact 8k/12k ceilings, (b) paired
+bootstrap 95% CIs for ∆Set F1, (c) hop-depth stratification, and (d) 12k quality–latency frontier (double-slash mark indicates
+zoomed vertical axis).
+(mean/max prompt tokens = 7,627.8/8,000). Expanding the ceiling to 12,000 tokens elevates CAF-
+GMKR to 0.7458 Set F1, 0.8017 Hits@1, and 0.6260 EM (mean/max = 11,073.8/12,000, 0/1,639
+overflows). Paired bootstrap inference (Fig. 4b) confirms statistically significant improvements over both
+leading multi-hop challengers:
+• Versus KELP path selection (0.7147 at 8k, 0.7170 at 12k): CAF-GMKR gains ∆Set F1 =
++0.0215 (95% CI [+0.0088, +0.0341], W/T/L = 212/1302/125, p = 0.0002) at 8k and +0.0288
+14
+
+
+([+0.0173, +0.0408], 201/1331/107, p < 0.0001) at 12k, with +3.36% and +3.42% EM gains
+(p ≤0.0002) while consuming fewer average tokens at 12k (11,073.8 vs. 11,215.2).
+• Versus Residual-Guided Retrieval (0.6841 at 8k, 0.6918 at 12k): CAF-GMKR outperforms
+Residual-Guided Retrieval by ∆Set F1 = +0.0522 ([+0.0383, +0.0663], 249/1283/107, p < 0.0001)
+at 8k and +0.0540 ([+0.0406, +0.0676], 248/1289/102, p < 0.0001) at 12k, alongside +5.25% and
++5.43% EM improvements (p < 0.0001).
+Hop-depth stratification over the full planned cohorts (n = 1,081 one-hop, n = 473 two-hop; Fig. 4c)
+explains the magnitude of these margins. Flat dense (Frozen BGE) and KAPING retrievers perform
+competitively on one-hop attributes (0.7313–0.7497) but suffer severe degradation on two-hop/CVT
+questions (0.4090 and 0.3534 at 8k). Residual-Guided Retrieval substantially improves two-hop Set F1
+to 0.6987 at 8k (0.7047 conditional on 469 non-timeout responses) and 0.7148 at 12k, yet still trails
+KELP (0.7537 and 0.7574) because linear query-vector subtraction lacks mediator lookahead. CAF-
+GMKR advances two-hop Set F1 to 0.8063 (8k) and 0.8093 (12k), exceeding Residual-Guided Retrieval
+by +10.76 points ([+0.0788, +0.1373], p < 0.0001; +10.16 points conditional) and KELP by +5.26
+points (p < 0.0001) at 8k. Because KELP encodes thousands of entity-specific path strings per query
+(O(|Pq|)) whereas CAF-GMKR encodes only unique reachable predicates (O(|R≤H|)) under identical GPU
+batching (batch size = 256), CAF-GMKR occupies the dominant corner of the 12k quality–latency
+frontier (357.5 ms, a 26.7× retrieval speedup over KELP’s 9,550.3 ms and 1.44× over Residual-Guided
+Retrieval’s 514.7 ms; Fig. 4d), cutting total 12k end-to-end serving latency (retrieval plus 27B prefill and
+decoding; Table S7) from 19.9 s (KELP) to 10.6 s (7.9 s at 8k).
+6.2. Primacy exposure, tight-budget scaling, and cross-family generalization
+Analyzing the ECDF of the First Answer Fact Rank (Fig. 5a–b) reveals the retrieval-positioning
+mechanism behind our QA gains. Across the full test split (Fig. 5a), flat BGE places trivial one-hop facts
+at Rank 1 (43.4%) but stalls at 66.6% by Rank 20, whereas CAF-GMKR overtakes all methods by Rank 3
+(62.6%) and reaches 86.0% by Rank 20 (mean First Answer Rank 8.61, compared to 11.52 for KELP,
+13.97 for Residual-Guided Retrieval, and 20.25 for BGE).
+On two-hop queries (Fig. 5b), the ECDF uncovers a striking structural limitation of fixed per-hop
+quotas in Residual-Guided Retrieval (Sei et al., 2026): because that method emits up to 15 one-hop paths
+before serializing multi-hop paths, its two-hop answer exposure remains near zero through Rank 15 (1.3%)
+before jumping to 59.8% at Rank 20. In contrast, CAF-GMKR evaluates one-hop and two-hop atomic
+blocks on a unified cost-normalized submodular scale, surging to 45.5% by Rank 3, 70.2% by Rank 10,
+and 83.9% by Rank 20 (+17.1 points over KELP and +24.1 points over Residual-Guided Retrieval).
+Concentrating complete chains into early prompt slots directly counteracts mid-context attention dilution
+(Liu et al., 2024b).
+Exact tight-to-wide BPE scaling (1k–12k). Sweeping exact BPE ceilings across 1,024, 2,048, 4,096,
+8,000, and 12,000 tokens on 27B Qwen3 (Fig. 5c; Supplementary Table S9; soft 4k/6k operating points
+in Table S3) confirms monotonic scaling with zero hard-budget overflows across all five CAF-GMKR
+runs (0.6817 →0.7158 →0.7329 →0.7362 →0.7458 Set F1). At every tight ceiling, CAF-GMKR
+significantly outperforms Residual-Guided Retrieval (+0.0747 at 1k, +0.0689 at 2k, +0.0597 at 4k; all
+p < 0.0001, with +12.18 to +19.05 points on two-hop queries), Frozen BGE (+0.1779, +0.1808, and
++0.1710; all p < 0.0001), and Okapi BM25 (+0.3849, +0.3527, and +0.3212; all p < 0.0001). Notably,
+CAF-GMKR at 1,024 tokens (1,006.8 mean tokens, 1.8 s end-to-end latency, 0.6817 F1) already matches
+Residual-Guided Retrieval at 8,000 tokens (0.6841 F1); at 2,048 tokens (2,019.9 mean tokens, 2.8 s
+end-to-end), CAF-GMKR (0.7158 F1, 0.7600 two-hop F1) already surpasses KELP at 8,000 tokens
+15
+
+
+1
+2
+5
+10
+20
+50
+150
+Prompt Fact Rank k (log scale)
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+P(First Rank ≤k)
+(a) Full-Split Exposure (N = 1,639)
+Primacy Zone
+(k ≤20)
+1
+2
+5
+10
+20
+50
+150
+Prompt Fact Rank k (log scale)
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+2-Hop P(First Rank ≤k)
+(b) 2-Hop Exposure (n = 473)
+k=20: 83.9% vs.
+66.8% (KELP)
+Quota Delays
+2-Hop (k ≤15)
+1k
+2k
+4k
+8k
+12k
+Exact BPE Input Ceiling Bin
+0.50
+0.55
+0.60
+0.65
+0.70
+0.75
+0.80
+Set F1 (zoomed //)
+(c) Exact-BPE Scaling & 8B Sweet Spot
+CAF (27B)
+CAF (Qwen-8B)
+CAF (Llama-8B)
+Res.-Guid. (27B)
+BGE (27B)
+2k CAF (.716) >
+8k KELP (.715)
+Qwen3-27B
+(248k Vocab)
+Qwen3-8B
+(151k Vocab)
+Llama-3.1-8B
+(128k Vocab)
+Frozen Local SLM Backbone
+0.0
+0.2
+0.4
+0.6
+0.8
+Answer Set F1 (0–1)
+(d) Cross-Family & Agent QA
+2k CAF > 8k Res.-Guided
++24–31% F1 vs. Multi-Step ToG
+CAF (2k, 1 Call)
+CAF (1k, 1 Call)
+Res.-Guid. (8k)
+ToG (4.2–4.7 Calls)
+CAF-GMKR (Ours)
+KELP Path
+Residual-Guided
+Frozen BGE
+Okapi BM25
+Figure 5: Primacy exposure, exact-BPE scaling, and cross-backbone evaluation on WebQSP (N = 1,639): (a) full-split and (b)
+two-hop (n = 473) First Answer Rank ECDFs at 8k, (c) exact-BPE scaling (1k–12k) and 8B sweet spots (double-slash mark
+indicates zoomed vertical axis), and (d) cross-family and iterative Think-on-Graph (ToG) QA comparison.
+16
+
+
+(0.7147 F1, 0.7537 two-hop F1) using 3.7× fewer tokens; and at 4,096 tokens (0.7329 F1), it retains
+99.6% of its 8,000-token accuracy at half the context budget.
+Cross-scale/cross-family 8B sweet spot and iterative agent comparison. Evaluating Qwen3-
+8B and non-Qwen Llama-3.1-8B-Instruct (Fig. 5c–d; Supplementary Table S10) demonstrates both
+tokenizer-agnostic generalization and a critical scale-dependent phenomenon. Across both 8B backbones
+(0/1,639 overflows on all CAF-GMKR and Llama-3.1-8B runs), CAF-GMKR significantly surpasses
+Residual-Guided Retrieval, Frozen BGE, and Okapi BM25 (p < 0.0001; e.g., +3.73% and +4.58% over
+Residual-Guided Retrieval at 8k, and +6.06% [+13.07% two-hop] on Llama-3.1-8B at 2k). Crucially,
+whereas 27B rises monotonically through 12k, both 8B SLMs peak at tight 2k–4k ceilings and degrade
+significantly at 8k: Qwen3-8B peaks at 4,096 tokens (0.7022 vs. 0.6935 at 8k: ∆F1 = +0.0087,
+[+0.0005, +0.0169], p = 0.0374), and Llama-3.1-8B peaks at 2,048 tokens (0.6821 vs. 0.6537 at 8k:
+∆F1 = +0.0284, [+0.0163, +0.0404], p < 0.0001), as wide 8k prompts induce mid-context dilution and
+verbose entity-list enumeration that hits Bout = 512 (26 →36 truncated outputs on Qwen3-8B; 4 →68
+on Llama-3.1-8B). Consequently, single-call 2k CAF-GMKR exceeds 8k Residual-Guided Retrieval
+across all three backbones (Fig. 5d). Furthermore, compared with multi-step iterative Think-on-Graph
+(W = 3, D = 2; 4.17–4.69 calls, 1,645–1,913 cumulative tokens, and 3.99–9.11 s latency per query),
+single-call 1k CAF-GMKR gains +27.41 (27B), +31.31 (Qwen3-8B), and +23.53 (Llama-3.1-8B) Set
+F1 points (p < 0.0001), because local 8B–27B agents irreversibly prune multi-hop CVT branches during
+greedy beam steps (0.348–0.444 AER vs. 0.797–0.799).
+6.3. Causal ablations and cross-dataset reification quasi-experiment
+Leave-one-out test ablations (N = 1,639; Fig. 6a and Supplementary Tables S4, S9, and S10) separate
+candidate-discovery effects from wide- versus tight-budget readout effects:
+(1) Hybrid dense hop prior and CVT lookahead drive multi-hop QA. Removing frozen BGE predicate
+priors (0.6635 F1) reduces Full Set F1 by −7.27 points (p < 0.0001) and Two-Hop Set F1 by −12.12
+points (0.8063 →0.6851, p < 0.0001). Disabling β1 CVT lookahead and sibling qualifier bundling
+(0.7243 F1) reduces Full Set F1 by −1.19 points (p = 0.0036), Two-Hop Set F1 by −3.88 points
+(0.8063 →0.7676, p < 0.0001), and Two-Hop GPR by −8.15 points (p < 0.0001).
+(2) Stateful (H, ϵ) forgetting elevates two-hop chain recall. Replacing three-zone (H, ϵ) memory with
+an equal-width stateless frontier (0.7380 F1; 0.7967 two-hop F1) confirms that stateful contraction
+improves Two-Hop GPR by +6.46 points ([+0.0379, +0.0911], p < 0.0001) and saves 160 tokens
+per query, while leaving overall Set F1 statistically indistinguishable (∆F1 = −0.0018, p = 0.6420)
+on ≤2-hop WebQSP because uncontracted frontiers retain extra scattered one-hop triples.
+(3) Submodular atomic readout resolves crowding and governs tight-budget QA. On validation
+screening (Fig. 6b), unnormalized atomic path packing dropped to 0.6274 F1 due to one-hop crowding,
+whereas cost-normalized submodular selection lifted Set F1 by +21.49 points to 0.8423. On the full
+test split, contrasting wide (8k) and tight (2k) ceilings directly tests our three-layer readout hypothesis:
+at 8k where |Π0| ≤220 fits without primary-pool truncation, full CAF-GMKR significantly improves
+AER by +1.31% (p < 0.0001), GPR by +0.90%–0.93% (p ≤0.0178), and First Answer Rank
+(8.61 vs. 10.67–10.79) with modest F1 differences (+0.40%–0.44%, p ≥0.29); however, under
+the tight 2,048-token ceiling on 27B where capacity competition binds, full CAF-GMKR (0.7158
+F1, 0.8586 AER) significantly outperforms both heuristic path ordering (∆F1 = +0.0171,
+[+0.0057, +0.0289], p = 0.0028; ∆AER = +0.0219, p < 0.0001) and flat triple slicing (∆F1 =
+17
+
+
+−2
+0
+5
+10
+15
+Gain of Full Model (% pts)
+w/o Dense Prior (8k)
+w/o CVT Look. (8k)
+w/o Contraction (8k)
+w/o Submod. (8k)
+w/o Submod. (2k)**
+w/o Atomic (2k)**
+(a) Test Ablations (N = 1,639)
+Δ Full F1
+Δ 2-Hop F1
+Δ GPR / AER***
+Par. Union
++Decay
++Hub Gate
++Role
++Blocks
+KELP
+Res.-Guided
+CAF-GMKR
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+Validation Score (0–1, n = 50)
+0.68
+0.63
+0.81
+0.84
+(b) Single-Factor Dev Screening
+Gold Path Recall
+Val Set F1
+Unnorm. Crowding
+( →ΔF/cb)
+Okapi BM25
+(Flat)
+Frozen BGE
+(Flat)
+Residual-Guided
+(3-Hop)
+KELP Path
+(2-Hop)
+CAF-GMKR
+(Ours, H=2)
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+Zero-Shot Set F1 (0–1)
+0.85
+0.260.21
+0.89
+0.41
+0.23
+0.95
+0.70
+0.37
+0.94
+0.75
+0.16
+0.95
+0.81
+0.16
+(c) Zero-Shot MetaQA (1/2/3-Hop) vs. WebQSP (CVT) Diagnostic
+MetaQA 1-Hop (N = 1,000, Binary)
+MetaQA 2-Hop (N = 1,000, Binary)
+WebQSP 2-Hop (n = 473, Reified CVTs)
+MetaQA 3-Hop (N = 1,000, > H = 2 Bound)
+2h Binary Parity (0.95)  |  +10.8% vs. Res.-Guided on CVTs  |  H = 2 Ceiling on 3-Hop (0.16)
+Figure 6: Causal attribution and external transfer: (a) test-split ablations across 8k wide and 2k tight BPE ceilings (N = 1,639,
+95% CIs; ∗∗p < 0.003 on Full F1, ∗∗∗p < 0.0001 on GPR/AER), (b) validation progression (n = 50), and (c) zero-shot MetaQA
+(1/2/3-hop) versus WebQSP (CVT) diagnostic.
+18
+
+
++0.0175, [+0.0060, +0.0291], p = 0.0022; ∆AER = +0.0235, p < 0.0001) (Fig. 6a). At ultra-
+tight 1,024 tokens, CAF-GMKR continues to boost AER across all three backbones (+1.66%–
+1.83%, p ≤0.0062) and +1.09% Hits@1 on 27B, though on uncalibrated 8B generators bundled
+sibling qualifiers slightly increase output verbosity, leaving raw 8B Set F1 statistically neutral relative
+to unbundled readout (−0.0018 to −0.0105, p ≥0.12; Table S10).
+Cross-dataset reification quasi-experiment and horizon diagnostic (MetaQA 1/2/3-hop vs. We-
+bQSP). Evaluating the frozen CAF-GMKR configuration zero-shot across MetaQA one-hop (N = 1,000),
+two-hop (N = 1,000), and three-hop (N = 1,000) isolates both stateless mediator blindness and the
+geometric boundary of the fixed H = 2 horizon (Fig. 6c; Supplementary Table S6). On MetaQA one-hop
+(mean 417.6 prompt tokens, 0/5,000 overflows), all five methods achieve ≈1.00 recall and 0.9271–0.9307
+Set F1 (CAF-GMKR leads at 0.9307 and Rank 1.29). On MetaQA two-hop, where chains traverse binary
+movie relations (actor →movie →director) with zero CVT nodes (Vcvt = ∅), CAF-GMKR achieves
+0.9463 Set F1, 0.9480 Hits@1, and 0.8810 EM (0/1,000 overflows), significantly beating BM25 (+9.67%
+F1, p < 0.0001), Frozen BGE (+5.52% F1, p < 0.0001), and KELP on Exact Match (+4.90% EM,
+p < 0.0001), while matching Residual-Guided Retrieval on Set F1 (0.9463 vs. 0.9487, p = 0.5486;
++1.50% EM for CAF-GMKR) using 24.5% fewer tokens (1,231.8 vs. 1,630.7). Contrasting binary
+MetaQA two-hop parity against reified Freebase WebQSP two-hop (+10.76 points Set F1 over Residual-
+Guided Retrieval: 0.8063 vs. 0.6987, p < 0.0001) isolates opaque n-ary CVT disambiguation as the
+exact structural condition where β1 sibling lookahead and atomic qualifier bundling are indispensable.
+Conversely, on explicit MetaQA three-hop queries (N = 1,000, 0/5,000 overflows), strictly preserving
+frozen H = 2 restricts both two-hop path selectors to shortcuttable instances: CAF-GMKR (0.1578 Set
+F1, 0.1405 AER, 100% seed-connected) matches two-hop KELP (0.1605 F1, 0.1413 AER, p = 0.3222),
+whereas three-hop Residual-Guided Retrieval reaches 0.3719 Set F1 (0.2732 GPR, p < 0.0001) and
+flat three-hop pool rankers (BGE 0.2331, BM25 0.2122) recover disconnected leaf facts (76.6%–77.1%
+seed-connected). Crucially, CAF-GMKR uses only 2,192.2/8,000 tokens on MetaQA three-hop (72.6%
+unused budget slack where λ+(B) →0, consuming just 2.6 s total end-to-end latency), confirming that
+fixed horizon depth rather than token capacity limits ≥3-hop recall.
+6.4. Verification of mathematical bounds and empirical node trajectories
+Fig. 7 and empirical trace statistics verify all three mathematical properties: (1) across 200 multi-
+demand surrogate knapsack pools (|Π0| ≤22) solved to global optimality via Dantzig branch-and-bound
+(Fig. 7a), standalone unit greedy drops to 0.790 OPT and standalone density greedy drops to 0.837 OPT,
+whereas CEF twin-greedy selection attains the exact 1.000 OPT global optimum on 70.0% (140/200)
+of instances with a mean ratio of 0.993 and minimum of 0.874, far exceeding the 0.316 and 0.632
+worst-case bounds without O(|Π0|5) three-seed enumeration; (2) whereas indivisible multi-token path
+blocks induce erratic discrete ∆F/∆B spikes whenever a block crosses a budget threshold, the exact
+parametric-LP shadow price λ+(B) solved via dual simplex decays monotonically across basis-exchange
+breakpoints (Fig. 7b); and (3) whereas an unbounded additive gate violates ϵ = 0.05 by 6× (m3 = 0.314),
+Eq. (5) drives all unreinforced states below ϵ m0 at h = H while achieving 66.1× (H = 2) and 15.8×
+(H = 3) two-step bridge-over-hub retention at h = 2 (Fig. 7c). Empirically, across 500 WebQSP test
+subgraphs (2,287 high-degree hub neighbors with degGq(v) ≥100), Stage II prunes or evicts 20.7% of
+hubs at Hop 1 and cools the full hub cohort to mean m2 = 0.0095 (90th percentile 0.0149), whereas
+β1-verified CVT mediators (n = 1,959) and constraint-verified low-degree named bridges (degGq(v) ≤20,
+n = 279) retain 3.0× (0.0290) and 7.9× (0.0756) higher Hop-2 activation after a single transition.
+19
+
+
+Unit
+Only
+Density
+Only
+CEF Twin
+(Ours)
+0.75
+0.80
+0.85
+0.90
+0.95
+1.00
+Ratio F(A)/F(A *
+OPT) (zoomed //)
+(a) Exact B&B Optimality Ratio
+200 B&B Pools
+Global OPT = 1.00
+CEF Mean = 0.993, Min = 0.874
+(140/200 Hit Exact 1.000 OPT)
+0
+20
+40
+60
+80
+Token Budget B (tokens)
+0.0
+0.1
+0.2
+0.3
+0.4
+Marginal Utility / Token
+(b) Parametric LP Shadow Price
+LP λ + (B)
+Jump ΔF/ΔB
+h = 0 (Seed)
+h = 1 (Hop 1)
+h = 2 (Locked H = 2)
+h = 3 (H = 3)
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+Unreinforced State mt0 + h(v)
+(c) Bounded (H, ε) Unreinforced State Contraction
+Unbounded Gate (m3 = 0.314 > ε)
+Supremum εh/H (H = 3)
+Bridge (H = 2, m0 = 0.8)
+Hub (H = 2, m0 = 1.0)
+Bridge (H = 3, m0 = 0.8)
+Ceiling ε = 0.05
+At h = 2: 66.1 × (H = 2) & 15.8 × (H = 3) Bridge/Hub Ratio
+All Bounded Trajectories ≤εm0 at h = H
+0.314 > ε
+Figure 7: Numerical verification of theoretical properties: (a) branch-and-bound optimality ratios across 200 pools (double-
+slash mark indicates zoomed vertical axis), (b) exact parametric-LP shadow price λ+(B) versus discrete jumps ∆F/∆B, and (c)
+(H, ϵ) unreinforced contraction trajectories.
+20
+
+
+7. Discussion, theoretical implications, and limitations
+7.1. Theoretical and practical implications for structured IR
+Three broader principles emerge for structured RAG systems. First, context capacity cannot sub-
+stitute for primacy-aware topological ordering: even under an exact 12,000-token ceiling with a 27B
+generator, flat dense retrieval trails CAF-GMKR by 33.27 points on two-hop questions, and on 8B SLMs
+expanding the window from 2k–4k to 8k actively degrades Set F1 (p ≤0.0374) through mid-context
+dilution and output-enumeration overflow. Second, reified multigraphs demand lookahead-coupled
+state transitions: our MetaQA-versus-WebQSP quasi-experiment demonstrates that while vector-residual
+beam search suffices on binary entity graphs, n-ary CVT schemas require one-hop sibling verification
+prior to frontier pruning. Third, separating surrogate knapsack selection from exact BPE realization
+explains wide- versus tight-budget regimes: whereas a 27B generator partially absorbs mid-prompt
+ordering differences when Π0 fits intact inside 8k, tightening the ceiling to 2,048 BPE tokens exposes
+statistically significant QA gains (+1.71%–1.75% F1, p ≤0.0028) from cost-normalized submodular
+atomic selection.
+7.2. Scope boundaries and limitations
+We note three explicit scope boundaries of this work:
+(1) Fixed two-hop horizon. To preserve sub-second retrieval latency and strict pre-test hyperparameter
+freezing, CAF-GMKR fixes H = 2. While two hops plus three-edge CVT qualifier attachment cover
+> 99% of answerable WebQSP chains and achieve 0.9463 F1 on MetaQA two-hop, our MetaQA
+three-hop diagnostic (0.1578 F1 at 2,192.2/8,000 tokens vs. 0.3719 for three-hop Residual-Guided
+Retrieval) confirms that explicit ≥3-hop chains require adaptive horizon expansion (H →3), for
+which simultaneous LP shadow-price exhaustion (λ+(B) = 0) and large residual budget slack (> 5,800
+unused tokens) provide an observable zero-leakage trigger.
+(2) Upstream topic entity linking. Following controlled retrieval evaluation (Baek et al., 2023; Liu
+et al., 2024a), all ten paradigms share identical upstream seed entities S q; when upstream entity
+linking misses all topic seeds (≈1.8% of WebQSP test questions), seed-anchored traversal degrades
+to lexical fallback.
+(3) Single-step local SLM scope and 8B span calibration. While single-call CAF-GMKR substantially
+outperforms iterative Think-on-Graph agents across 8B–27B local SLMs (+23.5–31.3 points at 1k),
+when task-specific supervision or unconstrained frontier cloud LLM budgets are available, fine-tuned
+semantic parsers (Luo et al., 2024a) or frontier multi-agent planners remain complementary upper-
+bound paradigms; moreover, lightweight output-format calibration could further align 8B generators
+when consuming multi-edge CVT qualifier bundles under tight budgets.
+8. Conclusion
+This paper introduced CAF-GMKR, a training-free, single-step structured retrieval and evidence
+selection architecture for context-bounded KGQA over frozen local SLMs. By coupling directional hybrid
+hop priors and one-hop CVT sibling lookahead with an (H, ϵ)-contracting three-zone graph memory, multi-
+parent atomic path-block provenance, and three-layer submodular knapsack readout under exact BPE
+ceilings, CAF-GMKR resolves hub diffusion, mediator collisions, and budget-boundary chain severing.
+Evaluations across WebQSP (N = 1,639, spanning five exact BPE ceilings from 1k to 12k, soft targets, and
+three 5-bit local backbones: Qwen3-27B, Qwen3-8B, and Llama-3.1-8B-Instruct) and zero-shot MetaQA
+21
+
+
+(N = 3,000 across one- to three-hop splits) establish consistent QA gains over nine single-step baselines
+(p ≤0.0002) and iterative Think-on-Graph agents (+23.5–31.3 points at 1k), significant tight-budget
+readout gains (p ≤0.0028 at 2k), tight 2k–4k accuracy sweet spots on 8B SLMs, 0.993 OPT empirical
+surrogate knapsack optimality, and 26.7× faster 12k retrieval than path selection, while delineating exact
+H = 2 horizon boundaries. Future work will investigate LP shadow-price-triggered adaptive horizon
+routing (H ≥3) over heterogeneous enterprise knowledge graphs.
+Acknowledgments
+This work was supported in part by the National Natural Science Foundation of China under Grant
+62601365 and in part by the Nanjing Institute of Technology Research Fund General Program under
+Grant CKJA202307.
+Ethics statement
+This study evaluates algorithmic information retrieval methods exclusively over publicly available,
+non-personal encyclopedic and movie knowledge graph benchmarks (WebQSP and MetaQA). No human
+participants, animal subjects, personally identifiable information, or institutional review board protocols
+were involved.
+Declaration of competing interest
+The authors declare that they have no known competing financial interests or personal relationships
+that could have appeared to influence the work reported in this paper.
+Data availability
+WebQSP and MetaQA are publicly available benchmarks. Complete algebraic specifications, evalua-
+tion protocols, and four-decimal numerical tables are provided in the Supplementary Material; reproduction
+code and scripts will be made available upon request.
+References
+Baek, J., Aji, A.F., Saffari, A., 2023. Knowledge-augmented language model prompting for zero-shot
+knowledge graph question answering, in: Proceedings of the 1st Workshop on Natural Language
+Reasoning and Structured Explanations, Association for Computational Linguistics, Toronto, Canada.
+pp. 78–106. doi:10.18653/v1/2023.nlrse-1.7.
+Bollacker, K., Evans, C., Paritosh, P., Sturge, T., Taylor, J., 2008. Freebase: A collaboratively created graph
+database for structuring human knowledge, in: Proceedings of the 2008 ACM SIGMOD International
+Conference on Management of Data, ACM. pp. 1247–1250. doi:10.1145/1376616.1376746.
+Carbonell, J., Goldstein, J., 1998. The use of MMR, diversity-based reranking for reordering documents
+and producing summaries, in: Proceedings of the 21st Annual International ACM SIGIR Conference
+on Research and Development in Information Retrieval, ACM. pp. 335–336. doi:10.1145/290941.
+291025.
+22
+
+
+Edge, D., Trinh, H., Cheng, N., Bradley, J., Chao, A., Mody, A., Truitt, S., Metropolitansky, D.,
+Osazuwa Ness, R., Larson, J., 2024. From local to global: A GraphRAG approach to query-focused
+summarization. arXiv preprint arXiv:2404.16130 doi:10.48550/arXiv.2404.16130.
+Gao, J., Cao, Z., Li, W., 2024. SelfCP: Compressing over-limit prompt via the frozen large language
+model itself. Information Processing & Management 61, 103873. doi:10.1016/j.ipm.2024.103873.
+Gong, C., Wei, Z., Tao, W., Miao, D., 2026. Enhancing large language models for knowledge graph
+question answering via multi-granularity knowledge injection and structured reasoning path-augmented
+prompting. Information Processing & Management 63, 104614. doi:10.1016/j.ipm.2026.104614.
+Grattafiori, A., Dubey, A., Jauhri, A., Pandey, A., Kadian, A., Al-Dahle, A., Letman, A., Mathur, A.,
+Schelten, A., Vaughan, A., et al., 2024. The Llama 3 herd of models. arXiv preprint arXiv:2407.21783
+doi:10.48550/arXiv.2407.21783.
+Haveliwala, T.H., 2002. Topic-sensitive PageRank, in: Proceedings of the 11th International Conference
+on World Wide Web, ACM. pp. 517–526. doi:10.1145/511446.511513.
+He, X., Tian, Y., Sun, Y., Chawla, N.V., Laurent, T., LeCun, Y., Bresson, X., Hooi, B., 2024. G-Retriever:
+Retrieval-augmented generation for textual graph understanding and question answering, in: Advances
+in Neural Information Processing Systems, pp. 132876–132907.
+Hochreiter, S., Schmidhuber, J., 1997. Long short-term memory. Neural Computation 9, 1735–1780.
+doi:10.1162/neco.1997.9.8.1735.
+Jiang, J., Zhou, K., Zhao, W.X., Wen, J.R., 2023. UniKGQA: Unified retrieval and reasoning for solving
+multi-hop question answering over knowledge graph, in: The Eleventh International Conference on
+Learning Representations. URL: https://openreview.net/forum?id=Z63RvyAZ2Vh.
+Jiménez Gutiérrez, B., Shu, Y., Gu, Y., Yasunaga, M., Su, Y., 2024. HippoRAG: Neurobiologically
+inspired long-term memory for large language models, in: Advances in Neural Information Processing
+Systems, pp. 59532–59569.
+Leskovec, J., Krause, A., Guestrin, C., Faloutsos, C., VanBriesen, J.M., Glance, N.S., 2007. Cost-effective
+outbreak detection in networks, in: Proceedings of the 13th ACM SIGKDD International Conference
+on Knowledge Discovery and Data Mining, ACM. pp. 420–429. doi:10.1145/1281192.1281239.
+Lewis, P., Perez, E., Piktus, A., Petroni, F., Karpukhin, V., Goyal, N., Kuttler, H., Lewis,
+M., Yih, W.T., Rocktäschel, T., Riedel, S., Kiela, D., 2020.
+Retrieval-augmented gen-
+eration for knowledge-intensive NLP tasks, in:
+Advances in Neural Information Process-
+ing Systems, pp. 9459–9474.
+URL: https://proceedings.neurips.cc/paper/2020/hash/
+6b493230205f780e1bc26945df7481e5-Abstract.html.
+Linders, J., Tomczak, J.M., 2025. Knowledge graph-extended retrieval augmented generation for question
+answering. Applied Intelligence 55, 1102. doi:10.1007/s10489-025-06885-5.
+Liu, H., Wang, S., Zhu, Y., Dong, Y., Li, J., 2024a. Knowledge graph-enhanced large language models
+via path selection, in: Findings of the Association for Computational Linguistics: ACL 2024, Asso-
+ciation for Computational Linguistics, Bangkok, Thailand. pp. 6311–6321. doi:10.18653/v1/2024.
+findings-acl.376.
+23
+
+
+Liu, N.F., Lin, K., Hewitt, J., Paranjape, A., Bevilacqua, M., Petroni, F., Liang, P., 2024b. Lost in the
+middle: How language models use long contexts. Transactions of the Association for Computational
+Linguistics 12, 157–173. doi:10.1162/tacl_a_00638.
+Luo, H., E, H., Tang, Z., Peng, S., Guo, Y., Zhang, W., Ma, C., Dong, G., Song, M., Lin, W., Zhu,
+Y., Luu, A.T., 2024a. ChatKBQA: A generate-then-retrieve framework for knowledge base question
+answering with fine-tuned large language models, in: Findings of the Association for Computational
+Linguistics: ACL 2024, Association for Computational Linguistics. pp. 2039–2056. doi:10.18653/
+v1/2024.findings-acl.122.
+Luo, L., Li, Y.F., Haffari, G., Pan, S., 2024b. Reasoning on graphs: Faithful and interpretable large
+language model reasoning, in: The Twelfth International Conference on Learning Representations.
+URL: https://openreview.net/forum?id=ZGNWW7xZ6Q.
+Mavromatis, C., Karypis, G., 2022. ReaRev: Adaptive reasoning for question answering over knowledge
+graphs, in: Findings of the Association for Computational Linguistics: EMNLP 2022, Association for
+Computational Linguistics. pp. 2447–2458. doi:10.18653/v1/2022.findings-emnlp.181.
+Minoux, M., 1978. Accelerated greedy algorithms for maximizing submodular set functions, in: Opti-
+mization Techniques. Springer. volume 7 of Lecture Notes in Control and Information Sciences, pp.
+234–243. doi:10.1007/BFb0006528.
+Nemhauser, G.L., Wolsey, L.A., Fisher, M.L., 1978. An analysis of approximations for maximizing
+submodular set functions—I. Mathematical Programming 14, 265–294. doi:10.1007/BF01588971.
+Pan, S., Luo, L., Wang, Y., Chen, C., Wang, J., Wu, X., 2024. Unifying large language models and
+knowledge graphs: A roadmap. IEEE Transactions on Knowledge and Data Engineering 36, 3580–3599.
+doi:10.1109/TKDE.2024.3352100.
+Peng, B., Zhu, Y., Liu, Y., Bo, X., Shi, H., Hong, C., Zhang, Y., Tang, S., 2025. Graph retrieval-augmented
+generation: A survey. ACM Transactions on Information Systems 44, 1–52. doi:10.1145/3777378.
+Reimers, N., Gurevych, I., 2019. Sentence-BERT: Sentence embeddings using siamese BERT-networks,
+in: Proceedings of the 2019 Conference on Empirical Methods in Natural Language Processing and the
+9th International Joint Conference on Natural Language Processing, Association for Computational
+Linguistics. pp. 3980–3990. doi:10.18653/v1/D19-1410.
+Robertson, S., Zaragoza, H., 2009. The probabilistic relevance framework: BM25 and beyond. Founda-
+tions and Trends in Information Retrieval 3, 333–389. doi:10.1561/1500000019.
+Saxena, A., Tripathi, A., Talukdar, P., 2020. Improving multi-hop question answering over knowledge
+graphs using knowledge base embeddings, in: Proceedings of the 58th Annual Meeting of the As-
+sociation for Computational Linguistics, Association for Computational Linguistics. pp. 4498–4507.
+doi:10.18653/v1/2020.acl-main.412.
+Sei, K., Maurya, S.K., Kobashi, Y., Matsuo, Y., 2026. Training-free residual-guided retrieval for multi-hop
+KGQA with single-step LLM inference, in: Proceedings of the 15th International Joint Conference on
+Natural Language Processing and the 5th Conference of the Asia-Pacific Chapter of the Association for
+Computational Linguistics (Volume 2: Short Papers), pp. 430–442. doi:10.18653/2026.aacl-short.
+29.
+24
+
+
+Shi, J., Cao, S., Hou, L., Li, J., Zhang, H., 2021. TransferNet: An effective and transparent framework for
+multi-hop question answering over relation graph, in: Proceedings of the 2021 Conference on Empirical
+Methods in Natural Language Processing, Association for Computational Linguistics. pp. 4149–4158.
+doi:10.18653/v1/2021.emnlp-main.341.
+Song, Y., Shen, X., Xia, R., 2025. From phrases to subgraphs: Fine-grained semantic parsing for
+knowledge graph question answering, in: Findings of the Association for Computational Linguistics:
+ACL 2025, Association for Computational Linguistics, Vienna, Austria. pp. 5232–5246. doi:10.18653/
+v1/2025.findings-acl.272.
+Sui, Y., He, Y., Liu, N., He, X., Wang, K., Hooi, B., 2025. FiDeLiS: Faithful reasoning in large language
+models for knowledge graph question answering, in: Findings of the Association for Computational
+Linguistics: ACL 2025, Association for Computational Linguistics, Vienna, Austria. pp. 8315–8330.
+doi:10.18653/v1/2025.findings-acl.436.
+Sun, H., Bedrax-Weiss, T., Cohen, W.W., 2019.
+PullNet: Open domain question answering with
+iterative retrieval on knowledge bases and text, in: Proceedings of the 2019 Conference on Empirical
+Methods in Natural Language Processing and the 9th International Joint Conference on Natural
+Language Processing, Association for Computational Linguistics, Hong Kong, China. pp. 2380–2390.
+doi:10.18653/v1/D19-1242.
+Sun, H., Dhingra, B., Zaheer, M., Mazaitis, K., Salakhutdinov, R., Cohen, W.W., 2018. Open domain
+question answering using early fusion of knowledge bases and text, in: Proceedings of the 2018
+Conference on Empirical Methods in Natural Language Processing, Association for Computational
+Linguistics, Brussels, Belgium. pp. 4231–4242. doi:10.18653/v1/D18-1455.
+Sun, J., Xu, C., Tang, L., Wang, S., Lin, C., Gong, Y., Ni, L.M., Shum, H.Y., Guo, J., 2024. Think-on-
+graph: Deep and responsible reasoning of large language model on knowledge graph, in: The Twelfth
+International Conference on Learning Representations. URL: https://openreview.net/forum?
+id=nnVO1PvbTv.
+Sviridenko, M., 2004. A note on maximizing a submodular set function subject to a knapsack constraint.
+Operations Research Letters 32, 41–43. doi:10.1016/S0167-6377(03)00062-2.
+Wan, J., Yu, T., Jiang, K., Fu, Y., Jiang, W., Zhu, J., 2025. Digest the knowledge: Large language
+models empowered message passing for knowledge graph question answering, in: Proceedings of
+the 63rd Annual Meeting of the Association for Computational Linguistics (Volume 1: Long Papers),
+Association for Computational Linguistics, Vienna, Austria. pp. 15426–15442. doi:10.18653/v1/
+2025.acl-long.750.
+Xia, Y., Luo, J., Zhou, G., Lan, M., Chen, X., Chen, J., 2024. DT4KGR: Decision transformer for fast
+and effective multi-hop reasoning over knowledge graphs. Information Processing & Management 61,
+103648. doi:10.1016/j.ipm.2024.103648.
+Xiao, S., Liu, Z., Zhang, P., Muennighoff, N., Lian, D., Nie, J.Y., 2024. C-Pack: Packed resources for
+general Chinese embeddings, in: Proceedings of the 47th International ACM SIGIR Conference on
+Research and Development in Information Retrieval, ACM. pp. 641–649. doi:10.1145/3626772.
+3657878.
+25
+
+
+Yang, A., Li, A., Yang, B., Zhang, B., Hui, B., Zheng, B., Yu, B., Gao, C., Huang, C., Lv, C., et al., 2025.
+Qwen3 technical report. arXiv preprint arXiv:2505.09388 doi:10.48550/arXiv.2505.09388.
+Yao, G., Tang, Y., Wu, H., Cao, J., Sui, Y., Song, D., Ji, S., 2027. U-RAG: Utility-aware retrieval-
+augmented generation via marginal gain modeling. Information Processing & Management 64, 105186.
+doi:10.1016/j.ipm.2026.105186.
+Yih, W.T., Richardson, M., Meek, C., Chang, M.W., Suh, J., 2016. The value of semantic parse labeling
+for knowledge base question answering, in: Proceedings of the 54th Annual Meeting of the Association
+for Computational Linguistics (Volume 2: Short Papers), Association for Computational Linguistics,
+Berlin, Germany. pp. 201–206. doi:10.18653/v1/P16-2033.
+Zhang, J., Zhang, X., Yu, J., Tang, J., Tang, J., Li, C., Chen, H., 2022. Subgraph retrieval enhanced model
+for multi-hop knowledge base question answering, in: Proceedings of the 60th Annual Meeting of the
+Association for Computational Linguistics (Volume 1: Long Papers), Association for Computational
+Linguistics, Dublin, Ireland. pp. 5773–5784. doi:10.18653/v1/2022.acl-long.396.
+Zhang, Y., Dai, H., Kozareva, Z., Smola, A.J., Song, L., 2018. Variational reasoning for question
+answering with knowledge graph, in: Proceedings of the Thirty-Second AAAI Conference on Artificial
+Intelligence, pp. 6069–6076. doi:10.1609/aaai.v32i1.12057.
+Zhu, X., Xie, Y., Liu, Y., Li, Y., Hu, W., 2025. Knowledge graph-guided retrieval augmented generation,
+in: Proceedings of the 2025 Conference of the Nations of the Americas Chapter of the Association for
+Computational Linguistics: Human Language Technologies (Volume 1: Long Papers), Association for
+Computational Linguistics. pp. 8912–8924. doi:10.18653/v1/2025.naacl-long.449.
+26
+
+
+Supplementary Material
+Coupled Activation Flow and Submodular Path Selection for Context-Bounded Knowledge Graph
+Question Answering
+Yang Gao, Zuoxu Zhao, Jianshu Zhang, Xing Wang, and Lin Meng
+S1. Complete algebraic specification of CAF-GMKR
+To enable standalone clean-room reimplementation without inspecting source code, Eqs. (S1)–(S9) specify all
+auxiliary scoring terms referenced in Section 4 of the main manuscript. Let clamp[a,b](x) = min(b, max(a, x)).
+Stage I lexical segment overlap and ontology meta-relation penalty. For a dotted KG predicate r =
+seg1. . . . .segm, let Tfull(r), Ttail2(r), and Tleaf(r) denote token sets of the full predicate, trailing two segments, and
+leaf segment, respectively, and let Qact and Qexp denote non-seed active and synonym-expanded query token sets.
+Lexical overlap slex(r) ∈[0, 1] and ontology meta-relation penalty Ωmeta(r) ∈[0, 0.88] are:
+slex(r) = clamp[0,1]
+ 
+max
+ |Qns
+exp ∩Tleaf|
+|Tleaf|
+, 0.70
+|Qns
+exp ∩Ttail2|
+|Ttail2|
++ 0.20|Qexp ∩Tfull|
+|Tfull|
++ 0.10 I[Qact ∩Tleaf , ∅]
+!!
+,
+Ωmeta(r) =
+
+0.45,
+if r = freebase.valuenotation.has_no_value,
+0.88,
+if r has ontology meta prefix (type.*, freebase.*, common.image.*),
+0.15–0.30,
+if r is notable_types/notable_for/webpage and queried,
+0.72,
+if r has unqueried topic meta prefix (common.topic.*, user.*),
+0.35,
+if r has moderate unit prefix (measurement_unit.*);
+0 otherwise.
+(S1)
+Stage I seed-masked BGE similarity and base prior. Encoding cues (c0 = q, c1 = ˜q, c2, . . . ) (weights
+w0 = 1, w1 = 0.98, wℓ≥2 = 0.92) and verbalized unique predicates ψ(r) once with frozen BGE-base-en-v1.5 yields
+cosine matrix S r,ℓ= ⟨ur, vℓ⟩. Suppressing seed-echo cosines when ˜q , q on non-copular queries gives:
+scos(r) = max
+
+max(0.98S r,1, 0.55S r,1 + 0.45S r,0), max
+ℓ≥2 min wℓS r,ℓ, 0.55wℓS r,ℓ+ 0.45 max(S r,1, 0.35)
+,
+sbge(r) = clamp[0,1]
+ (scos(r) −0.35)/0.65,
+α0(r) = clamp[0,1]
+
+max sbge, 0.68sbge + 0.32slex
+ 1 −Ωmeta(r)
+,
+(S2)
+with copular identity queries (‘who/what is ...‘) additionally taking max with 0.75slex(r) + 0.25sbge(r) when
+slex(r) ≥0.45.
+Directional Hop-1 role multiplier. For named endpoints u, v ∈Vnamed along triple e = (x, r, y) with subject-
+type tokens Tsubj(r), object-role tokens Tobj(r), leading wh-noun tokens Wwh, and non-generic relational cue tokens
+Rrel, α1(u, e, v) = δdir(u, e, v) α0(r) uses:
+δdir(u, e, v) =
+
+0.28,
+forward e = (u, r, v), Tsubj ∩Wwh , ∅, Tobj ∩(Wwh ∪Rrel) = ∅,
+0.30,
+inverse e = (v, r, u), Tleaf(r) ⊆{par, parent}, parent < Qexp,
+0.12,
+inverse e = (v, r, u), Tobj ∩Wwh , ∅, Tsubj ∩Wwh = ∅, Ttail2 ∩Rrel = ∅,
+1.00,
+otherwise (including whenever u ∈Vcvt or v ∈Vcvt).
+(S3)
+One-hop CVT and bridge lookahead (β1). For neighbor v of seed u, let αmax
+2
+(v) = max(e2,z)∈N(v): z∈Vnamed\S q
+α1(v, e2, z), let cmax(v) ∈[0, 1] be the maximum secondary constraint match across incident named leaves (1.0 for
+multi-seed joins z ∈S q \ {u} or verbatim masked phrases, 0.90 for year matches, and 0.45 covnode + 0.55 cov1.5
+q
+for multi-token entity matches), and let qcvt(v) ∈[0, 1] score CVT role/title/temporal edges (0.35 + 0.65 |Tleaf∩Qexp|
+|Tleaf|
+,
+27
+
+
+scaled by 0.45 on unqueried deputy titles such as Vice President, or 0.28 on temporal/union qualifiers). Writing
+∆qual(v) = 0.08 qcvt(v) + 0.04 Iopen(v) and ηdeg(v) = 1 −0.55 min(1, deg(v)/Dmax):
+β1(u, e1, v) =
+
+clamp[0,1]
+ 0.45 αmax
+2
+(v) + 0.65 cmax(v) + ∆qual(v),
+v ∈Vcvt, cmax(v) > 0,
+clamp[0,1]
+ 0.85 αmax
+2
+(v) + ∆qual(v),
+v ∈Vcvt, cmax(v) = 0,
+clamp[0,1]
+ (0.35 αmax
+2
+(v) + 0.65 cmax(v)) ηdeg(v),
+v ∈Vnamed, cmax(v) > 0,
+clamp[0,1]
+ 0.55 αmax
+2
+(v) ηdeg(v),
+v ∈Vnamed, cmax = 0, q decomp., α1 ≥0.22,
+0,
+otherwise.
+(S4)
+Zero-BGE-call spherical Hop-2 pair prior (π12). Using cached unit vectors ur1, ur2 and cue cosines S r,ℓ
+from Stage I with weights (w1, w2) = (0.38, 0.62), the cosine of ˜u12 = (w1ur1 + w2ur2)/∥w1ur1 + w2ur2∥2 with
+cue cℓis computed in O(1) as S (r1,r2),ℓ= (w1S r1,ℓ+ w2S r2,ℓ)/
+q
+w2
+1 + w2
+2 + 2w1w2⟨ur1, ur2⟩, giving α12(r1, r2) =
+clamp[0,1]
+  max(sbge,12, 0.72sbge,12 + 0.28slex,12)(1 −max(0.5Ωmeta(r1), Ωmeta(r2))) and conditional Hop-2 relation
+prior (with πraw
+12 = max(0.78α12 + 0.22α1(v, e2, z), 0.88α12)):
+π12(r1, r2) = κbounce ·
+
+q
+max(0.02, α1(u, e1, v)) πraw
+12 ,
+v < Vcvt and cmax(v) < 0.35,
+πraw
+12 ,
+otherwise,
+(S5)
+where κbounce = 0.25 on unqueried symmetric co-attribute bounces (u
+r−→v
+r←−z) and 1 otherwise.
+Calibrated answer direction (dans
+t
+). For candidate transition (u, e, v) with prior rt, lookahead βt, and type
+alignment τt ∈{0, 1}, let Icue = I[rt ≥0.15 ∨τt > 0]:
+dans
+t
+(u, e, v) =
+
+0,
+if v ∈S q,
+1.00 (if Icue) else 0.45,
+if e = (u, r, v) (forward),
+0.95 (if Icue) else 0.55,
+if e = (v, r, u) and u ∈Vcvt,
+0.85,
+if e = (v, r, u), v ∈Vcvt, βt ≥0.25,
+0.75 (if rt ≥0.45), 0.35 (if Icue), else 0,
+if e = (v, r, u) between named entities.
+(S6)
+Stage II →IV block scoring and Stage IV demand consistency. Hop-1 named blocks (u
+e1
+−→v) and frontier
+priority b1(u, e1, v) are scored by:
+s1(p) = clamp[0,1]
+
+κecho
+ 0.68 α1(u, e1, v)+0.22 g1+0.10 dans
+1 −0.06 Ωmeta(r1)
+,
+b1 = clamp[0,1]
+ 0.65 π1+0.35 g1
+,
+(S7)
+where κecho = 0.75 if v verbatim-echoes a query constraint and 1 otherwise.
+At Hop 2, with vmem(v) =
+max(m2(v), 0.5m1(v)) and ∆(2)
+qual(v) = I[π12 ≥0.20] 0.045qcvt(v) + 0.035Iopen(v), two-hop blocks (u
+e1
+−→v
+e2
+−→z)
+receive:
+s2(p) =
+
+clamp[0,1]
+ κ(2)
+echo(0.64 π12 + 0.18 g2 + 0.18 cmax(v) + 0.06 vmem(v) + ∆(2)
+qual(v)),
+v ∈Vcvt,
+clamp[0,1]
+ κ(2)
+echo κbr(0.60 π12 + 0.22 g2 + 0.12 cmax(v) + 0.06 vmem(v)),
+v ∈Vnamed,
+(S8)
+where κbr = 0.92 when cmax(v) ≥0.35 or q is decomposable (0.58 otherwise), and κ(2)
+echo = 0.68 if z echoes a query
+constraint while v possesses novel siblings (1 otherwise). Finally, in Stage IV, for block p ∈Π0 matching |Cp| of
+Cmax = maxq∈Π0 |Cq| query constraints and touching |S p| topic seeds:
+ηp =
+0.35 + 0.65
+ |Cp|
+Cmax
+!2
+I[Cmax>0]
+· 0.42I[multi-seed join exists∧|S p|<2],
+gatep = clamp[0.15,1]
+ s(p)
+0.55
+!
+,
+(S9)
+and tail blocks b ∈(Π0 \ ACEF) ∪Πrem are ordered by prio(b) = µep(b)µrg(b)µjoin(b) s(b)/ √c(b) (µep ∈{1.15, 0.85},
+µrg ∈{1.12, 1.0}, µjoin ∈{1.55, 0.78, 1.0}).
+28
+
+
+S2. Ten-method exact 8,000-token and 12,000-token BPE input-ceiling tables
+Tables S1 and S2 report complete end-to-end question answering (QA), structured information retrieval (IR)
+exposure, token accounting, retrieval latency, and 10,000-resample paired bootstrap 95% confidence intervals
+(seed = 42) across all ten paradigms on the WebQSP test split (N = 1,639). Every overall and hop-stratified metric
+(n = 1,081 one-hop, n = 473 two-hop, n = 85 unannotated-hop) uses the full planned denominator with transient
+inference timeouts retained unedited as 0.0.
+Table S1: Complete ten-method results on the WebQSP test split (N = 1,639; 1,081 one-hop, 473 two-hop, 85 unannotated-hop)
+under the exact 8,000-token BPE input ceiling. Eight of ten methods achieved 0/1,639 hard-budget overflows; transient
+inference timeouts or fallback boundary overflows (Residual-Guided: 10 timeouts, including 4 on two-hop; conditional on
+469 non-timeout two-hop responses, Residual-Guided 2h F1 is 0.7047 and ∆2h-F1 is +0.1016; Okapi BM25: 2 timeouts;
+HippoRAG-PPR: 2 timeouts, 1 overflow max = 8,591; BM25 + Path-Block: 4 connection drops, 1 overflow max = 8,059) are
+retained unedited as 0.0 in the full denominator.
+Method
+Set F1
+Hits@1
+EM
+1h / 2h F1
+AER (1h / 2h)
+GPR
+Ans@20
+1stRk
+Mean/Max PT
+CAF-GMKR ∆Set F1 (95% CI, W/T/L, p)
+CAF-GMKR (Ours)
+0.7362
+0.7913
+0.6181
+0.7573 / 0.8063
+0.9185 (0.964 / 0.971)
+0.7897
+0.7582
+8.61
+7627.8 / 8000
+Reference (Mean Ret = 1273.9 ms)
+KELP (Liu et al., 2024a)
+0.7147
+0.7743
+0.5845
+0.7486 / 0.7537
+0.8964 (0.952 / 0.921)
+0.7735
+0.7006
+11.52
+7554.6 / 8000
++0.0215 [+0.0088, +0.0341] (212/1302/125, p=0.0002)
+Residual-Guided (Sei et al., 2026)
+0.6841
+0.7474
+0.5656
+0.7262 / 0.6987
+0.8642 (0.922 / 0.877)
+0.7048
+0.6703
+13.97
+7562.6 / 8000
++0.0522 [+0.0383, +0.0663] (249/1283/107, p<0.0001)
+Frozen BGE (Xiao et al., 2024)
+0.6033
+0.6730
+0.4979
+0.7315 / 0.4090
+0.7677 (0.949 / 0.481)
+0.6878
+0.5832
+20.25
+7936.9 / 8000
++0.1329 [+0.1145, +0.1518] (369/1173/97, p<0.0001)
+KAPING (Baek et al., 2023)
+0.5884
+0.6571
+0.4704
+0.7313 / 0.3534
+0.7304 (0.932 / 0.392)
+0.6583
+0.5250
+23.48
+7928.5 / 8000
++0.1478 [+0.1280, +0.1673] (416/1115/108, p<0.0001)
+BM25+MMR (Carbonell and Goldstein, 1998)
+0.5078
+0.5802
+0.4082
+0.6260 / 0.3170
+0.7018 (0.851 / 0.479)
+0.4940
+0.3805
+30.93
+7938.2 / 8000
++0.2284 [+0.2071, +0.2491] (566/990/83, p<0.0001)
+BM25 + Path-Block
+0.4800
+0.5394
+0.3923
+0.6043 / 0.2722
+0.6602 (0.813 / 0.421)
+0.5021
+0.3584
+34.11
+7916.5 / 8059
++0.2562 [+0.2345, +0.2781] (594/966/79, p<0.0001)
+Okapi BM25 (Robertson and Zaragoza, 2009)
+0.4612
+0.5186
+0.3734
+0.5796 / 0.2616
+0.6426 (0.797 / 0.395)
+0.4886
+0.3473
+35.07
+7937.7 / 8000
++0.2750 [+0.2533, +0.2976] (625/931/83, p<0.0001)
+HippoRAG-PPR (Jiménez Gutiérrez et al., 2024)
+0.4587
+0.5308
+0.3612
+0.5707 / 0.2751
+0.5908 (0.749 / 0.327)
+0.5479
+0.1981
+46.26
+7928.8 / 8591
++0.2776 [+0.2552, +0.2997] (633/919/87, p<0.0001)
+No-Knowledge
+0.2176
+0.2563
+0.1653
+0.2217 / 0.2206
+0.0000 (0.000 / 0.000)
+0.0000
+0.0000
+0.00
+155.4 / 176
++0.5186 [+0.4954, +0.5422] (1049/558/32, p<0.0001)
+Table S2: Complete ten-method results on the WebQSP test split (N = 1,639) under the exact 12,000-token BPE input
+ceiling (No-Knowledge closed-book control reused identically). Eight of ten methods achieved 0/1,639 hard-budget overflows;
+BM25+MMR and BM25 + Path-Block each had 1/1,639 transient tokenizer fallback overflow (max = 12,834 and 13,839).
+Method
+Set F1
+Hits@1
+EM
+1h / 2h F1
+AER (1h / 2h)
+GPR
+Mean/Max PT
+Ret (ms)
+CAF-GMKR ∆Set F1 & ∆2h-F1 (95% CI, p)
+CAF-GMKR (Ours)
+0.7458
+0.8017
+0.6260
+0.7705 / 0.8093
+0.9259 (0.971 / 0.980)
+0.8132
+11073.8 / 12000
+357.5
+Reference (0/1,639 overflows)
+KELP
+0.7170
+0.7743
+0.5918
+0.7504 / 0.7574
+0.9109 (0.963 / 0.946)
+0.8002
+11215.2 / 12000
+9550.3
++0.0288 [+0.0173, +0.0408]; 2h +0.0519 (p<10−4)
+Residual-Guided
+0.6918
+0.7523
+0.5717
+0.7308 / 0.7148
+0.8753 (0.933 / 0.892)
+0.7124
+10227.2 / 12000
+514.7
++0.0540 [+0.0406, +0.0676]; 2h +0.0945 (p<10−4)
+Frozen BGE
+0.6287
+0.6974
+0.5186
+0.7404 / 0.4766
+0.7983 (0.958 / 0.568)
+0.7302
+11887.7 / 12000
+1549.8
++0.1171 [+0.1002, +0.1341]; 2h +0.3327 (p<10−4)
+KAPING
+0.6269
+0.6980
+0.5070
+0.7497 / 0.4448
+0.7710 (0.945 / 0.503)
+0.6979
+11870.9 / 12000
+3571.0
++0.1188 [+0.1011, +0.1370]; 2h +0.3645 (p<10−4)
+BM25+MMR
+0.5489
+0.6205
+0.4423
+0.6556 / 0.3919
+0.7459 (0.884 / 0.556)
+0.5498
+11896.0 / 12834
+1617.2
++0.1968 [+0.1771, +0.2165]; 2h +0.4174 (p<10−4)
+BM25 + Path-Block
+0.5133
+0.5754
+0.4246
+0.6290 / 0.3290
+0.7047 (0.854 / 0.481)
+0.5634
+11856.4 / 13839
+130.8
++0.2325 [+0.2115, +0.2533]; 2h +0.4803 (p<10−4)
+HippoRAG-PPR
+0.4953
+0.5674
+0.3929
+0.6025 / 0.3292
+0.6512 (0.809 / 0.399)
+0.6161
+11874.4 / 12000
+152.1
++0.2505 [+0.2292, +0.2714]; 2h +0.4801 (p<10−4)
+Okapi BM25
+0.4952
+0.5546
+0.4057
+0.6169 / 0.2939
+0.6894 (0.849 / 0.440)
+0.5451
+11896.1 / 12000
+97.3
++0.2506 [+0.2292, +0.2717]; 2h +0.5154 (p<10−4)
+No-Knowledge
+0.2176
+0.2563
+0.1653
+0.2217 / 0.2206
+0.0000 (0.000 / 0.000)
+0.0000
+155.4 / 176
+12.3
++0.5282 [+0.5050, +0.5511]; 2h +0.5887 (p<10−4)
+29
+
+
+S3. Soft evidence-target operating points (4k and 6k)
+Table S3 reports full-split comparisons under soft evidence-token targets (4k and 6k), auditing both outer
+word-estimated evidence tokens (Mean EvT) and realized BPE prompt tokens (Mean PT) over the unified full
+planned denominators (n = 1,081 one-hop, n = 473 two-hop).
+Table S3: Soft evidence-target operating-point comparison on WebQSP test (N = 1,639), disclosing both outer word-estimated
+evidence tokens (Mean EvT) and realized BPE prompt tokens (Mean PT).
+Regime
+Method
+Set F1
+Hits@1
+EM
+1h / 2h F1
+AER
+GPR
+Mean EvT / PT
+CAF-GMKR ∆Set F1 (95% CI, p)
+4k Soft Target
+CAF-GMKR (Ours)
+0.7318
+0.7858
+0.6174
+0.7534 / 0.7999
+0.9191
+0.7978
+4280.0 / 8413.8
+Reference (2h vs. KELP: +0.0542, p<10−4)
+KELP
+0.7111
+0.7688
+0.5827
+0.7466 / 0.7457
+0.8961
+0.7729
+3859.6 / 7572.4
++0.0207 [+0.0076, +0.0342] (p = 0.0020)
+Frozen BGE
+0.6076
+0.6766
+0.5021
+0.7359 / 0.4117
+0.7691
+0.6894
+3992.1 / 7845.0
++0.1242 (p < 0.0001)
+KAPING
+0.5984
+0.6693
+0.4832
+0.7340 / 0.3842
+0.7342
+0.6615
+3990.8 / 7811.2
++0.1334 (p < 0.0001)
+Okapi BM25
+0.4594
+0.5180
+0.3728
+0.5751 / 0.2654
+0.6419
+0.4879
+3994.3 / 7890.6
++0.2724 (p < 0.0001)
+6k Soft Target
+CAF-GMKR (Ours)
+0.7407
+0.7987
+0.6211
+0.7637 / 0.8048
+0.9259
+0.8219
+6183.3 / 12149.3
+Reference (2h vs. KELP: +0.0435, p=0.0002)
+KELP
+0.7169
+0.7736
+0.5906
+0.7485 / 0.7613
+0.9098
+0.7986
+5623.9 / 11048.5
++0.0238 [+0.0118, +0.0361] (p < 0.0001)
+Frozen BGE
+0.6330
+0.7016
+0.5229
+0.7399 / 0.4928
+0.7998
+0.7318
+5989.4 / 11762.1
++0.1076 (p < 0.0001)
+KAPING
+0.6239
+0.6949
+0.5046
+0.7408 / 0.4550
+0.7702
+0.6968
+5988.0 / 11730.4
++0.1167 (p < 0.0001)
+Okapi BM25
+0.4873
+0.5479
+0.3984
+0.6071 / 0.2888
+0.6845
+0.5398
+5991.7 / 11805.2
++0.2534 (p < 0.0001)
+S4. Component ablations, developmental progression, and MetaQA transfer
+Tables S4, S5, and S6 report formal leave-one-out component ablations (N = 1,639), single-factor validation
+progression (n = 50), and zero-shot external transfer across MetaQA one-hop, two-hop, and three-hop (N = 1,000
+per split; N = 3,000 total).
+Table S4: Leave-one-out component ablations on the WebQSP test split (N = 1,639, exact 8,000-token BPE ceiling; 0/9,834
+budget overflows across all six runs; full planned n = 1,081 one-hop and n = 473 two-hop denominators).
+Ablation Variant
+Set F1
+Hits@1
+EM
+1h / 2h F1
+AER
+GPR (2h GPR)
+1stRk
+∆Set F1 (95% CI, p)
+∆2h-F1 / Structural ∆(p)
+Full CAF-GMKR
+0.7362
+0.7913
+0.6181
+0.7573 / 0.8063
+0.9185
+0.7897 (0.6848)
+8.61
+Reference
+Reference
+w/o Dense Hop Prior
+0.6635
+0.7254
+0.5412
+0.7000 / 0.6851
+0.8273
+0.6702 (0.4648)
+23.20
++0.0727 [+0.0581, +0.0878] (p<10−4)
+2h +0.1212 / GPR +0.1195 (p<10−4)
+w/o CVT Lookahead
+0.7243
+0.7743
+0.6095
+0.7571 / 0.7676
+0.9129
+0.7705 (0.6033)
+10.89
++0.0119 [+0.0038, +0.0203] (p=0.0036)
+2h +0.0388 / 2h-GPR +0.0815 (p<10−4)
+w/o Stateful Contraction
+0.7380
+0.7919
+0.6181
+0.7642 / 0.7967
+0.9259
+0.7818 (0.6203)
+8.18
+−0.0018 [−0.0097, +0.0061] (p=0.6420)
+2h +0.0096 / 2h-GPR +0.0646 (p<10−4)
+w/o Submodular Knapsack
+0.7318
+0.7944
+0.6217
+0.7523 / 0.8025
+0.9054
+0.7807 (0.7045)
+10.67
++0.0044 [−0.0038, +0.0129] (p=0.2940)
+AER +0.0131 (p<10−4) / GPR +0.0090 (p=0.0178)
+w/o Atomic Path Blocks
+0.7323
+0.7950
+0.6193
+0.7546 / 0.7986
+0.9054
+0.7804 (0.7045)
+10.79
++0.0040 [−0.0043, +0.0127] (p=0.3500)
+AER +0.0131 (p<10−4) / GPR +0.0093 (p=0.0160)
+Table S5: Validation single-factor screening (n = 50, held-out WebQSP validation subset, exact 8k BPE ceiling).
+Design Variant / Baseline
+Set F1
+Hits@1
+EM
+1h / 2h F1
+AER
+GPR
+Ans@20
+1stRk
+Parallel Path–Walk Union
+0.6821
+0.7600
+0.6000
+0.7012 / 0.6854
+0.8396
+0.5451
+0.6350
+42.95
++ Continuous Compression Decay
+0.6940
+0.7600
+0.6000
+0.7012 / 0.7227
+0.8384
+0.5518
+0.6350
+42.60
++ Endpoint & Hub Forget Gate
+0.6946
+0.7600
+0.6000
+0.7012 / 0.7245
+0.8567
+0.5518
+0.6450
+41.80
++ Lexical Role Orientation
+0.6541
+0.7200
+0.5400
+0.6294 / 0.7458
+0.8212
+0.5947
+0.6680
+36.40
++ Unnormalized Atomic Path Blocks
+0.6274
+0.7000
+0.5200
+0.5985 / 0.7280
+0.7915
+0.5812
+0.6520
+34.15
+KELP (Liu et al., 2024a)
+0.8028
+0.8400
+0.6400
+0.8180 / 0.8229
+0.9600
+0.8415
+0.8850
+5.12
+Residual-Guided (Sei et al., 2026)
+0.8127
+0.8000
+0.7000
+0.8371 / 0.8133
+0.9547
+0.7496
+0.7263
+10.96
+CAF-GMKR (Ours, Frozen)
+0.8423
+0.8800
+0.7400
+0.8470 / 0.8854
+0.9800
+0.8883
+0.9538
+2.59
+30
+
+
+Table S6: Zero-shot external generalization and horizon-boundary diagnostic on MetaQA one-hop (N = 1,000), two-hop
+(N = 1,000), and three-hop (N = 1,000) test subsets (Zhang et al., 2018) under exact 8,000-token BPE ceilings (CAF-GMKR,
+KELP, and Residual-Guided achieved 0/3,000 hard-budget overflows across all three splits; on one-hop and three-hop all
+five methods achieved 0/5,000 overflows; on three-hop Residual-Guided had 4/1,000 transient timeouts retained as 0.0; on
+two-hop Okapi BM25 and Frozen BGE each had 1 fallback overflow max = 8,085 and 8,287).
+Split
+Method
+Set F1
+Hits@1
+EM
+AER
+GPR
+SeedConn
+Mean/Max PT
+CAF-GMKR ∆Set F1 / ∆EM (95% CI, p)
+MetaQA 1-Hop (N=1,000)
+CAF-GMKR (H=2)
+0.9307
+0.9080
+0.8670
+1.0000
+1.0000
+1.0000
+417.6 / 1376
+Reference (Mean 1stRk = 1.29)
+Okapi BM25
+0.9293
+0.9110
+0.8660
+1.0000
+1.0000
+1.0000
+417.6 / 1376
+∆F1= + 0.0014 [−0.0038, +0.0065] (p=0.5962)
+Frozen BGE
+0.9278
+0.9090
+0.8700
+1.0000
+1.0000
+1.0000
+417.6 / 1376
+∆F1= + 0.0029 [−0.0017, +0.0077] (p=0.2166)
+KELP
+0.9271
+0.9080
+0.8690
+1.0000
+1.0000
+1.0000
+417.6 / 1376
+∆F1= + 0.0035 [−0.0010, +0.0083] (p=0.1298)
+Residual-Guided
+0.9271
+0.9150
+0.8690
+0.9995
+0.9995
+1.0000
+416.7 / 1376
+∆F1= + 0.0035 [−0.0013, +0.0084] (p=0.1442)
+MetaQA 2-Hop (N=1,000)
+CAF-GMKR (H=2)
+0.9463
+0.9480
+0.8810
+0.9618
+0.9566
+1.0000
+1231.8 / 8000
+Reference (Ans@20 = 0.8606)
+Residual-Guided
+0.9487
+0.9420
+0.8660
+0.9622
+0.9556
+0.9996
+1630.7 / 7997
+∆F1= −0.0024 (p=0.5486); ∆EM= + 0.0150 (p=0.0622)
+KELP
+0.9434
+0.9470
+0.8320
+0.9594
+0.9147
+1.0000
+1489.4 / 8000
+∆F1= + 0.0029 (p=0.4460); ∆EM=+0.0490 (p<10−4)
+Frozen BGE
+0.8911
+0.8990
+0.7750
+0.9124
+0.8962
+0.9082
+2627.4 / 8287
+∆F1=+0.0552 [+0.0406, +0.0700] (p<10−4)
+Okapi BM25
+0.8497
+0.8650
+0.7660
+0.8706
+0.8607
+0.8995
+2611.1 / 8085
+∆F1=+0.0967 [+0.0784, +0.1155] (p<10−4)
+MetaQA 3-Hop (N=1,000)
+Residual-Guided (h≤3)
+0.3719
+0.5840
+0.1900
+0.3855
+0.2732
+0.9970
+5170.8 / 8000
+∆F1= −0.2141 [−0.2374, −0.1914] (p<10−4)
+Frozen BGE (Flat 3h Pool)
+0.2331
+0.4760
+0.0700
+0.3757
+0.1867
+0.7660
+7975.6 / 8000
+∆F1= −0.0753 [−0.0903, −0.0606] (p<10−4)
+Okapi BM25 (Flat 3h Pool)
+0.2122
+0.4380
+0.0670
+0.3344
+0.1781
+0.7707
+7975.3 / 8000
+∆F1= −0.0544 [−0.0686, −0.0405] (p<10−4)
+KELP (h≤2)
+0.1605
+0.3960
+0.0540
+0.1413
+0.1411
+1.0000
+2738.6 / 8000
+∆F1= −0.0027 [−0.0080, +0.0027] (p=0.3222; Parity)
+CAF-GMKR (H=2)
+0.1578
+0.3790
+0.0540
+0.1405
+0.1404
+1.0000
+2192.2 / 7233
+Reference (72.6% unused budget slack at H=2)
+31
+
+
+S5. Hyperparameter taxonomy, serving latency, and sensitivity analysis
+Table S7 classifies all CAF-GMKR parameters into three governance tiers—(I) shared hardware and protocol
+constants, (II) structural capacity and contraction invariants, and (III) normalized convex-blend weights frozen
+exclusively on the n = 50 held-out validation subset prior to any test run—together with the end-to-end 27B
+serving latency decomposition on an NVIDIA GeForce RTX 3090 GPU (24 GB VRAM, FlashAttention enabled:
+1,149.1 tokens/s prefill, 32.0 tokens/s decode, mean 21.6 completion tokens ≈0.68 s decode). Table S8 reports
+one-at-a-time perturbation sensitivity across five key hyperparameters on the n = 50 validation subset.
+Table S7: Categorized CAF-GMKR hyperparameters, shared evaluation hardware, and end-to-end 27B serving latency
+decomposition.
+Tier
+Module / Stage
+Parameter
+Locked Value / Measured Latency
+I. Protocol
+Generator SLMs
+Qwen3-27B / Qwen3-8B / Llama-3.1-8B (5-bit Q5_K_XL)
+temp = 0.0, top-p = 1.0, non-reasoning, Bout = 512, seed = 42
+Dense Bi-Encoder
+Frozen BGE-base-en-v1.5 (RTX 3090 24GB)
+768-d L2-normalized, batch size = 256, 106-entry cache
+Statistical Inference
+Paired bootstrap confidence intervals
+10,000 resamples (seed = 42), two-sided paired p-values
+II. Capacity
+Stage II Horizon & Zones
+Horizon H; Per-zone cap K; Degree cap Dmax
+H = 2; K = 120 (1k–8k) / 160 (12k); Dmax = 160 / 200 (12k)
+Stage II Contraction & Gates
+Ceiling ϵ; Thresholds (θin, θread); Demotion γcomp
+ϵ = 0.05 (ρmax = ϵ1/H); θin = 0.12, θread = 0.10; γcomp = 0.50
+Stage III Atomic Provenance
+CVT bundle (e1, equal, e2)
+Zero standalone CVT leaves; multi-parent map P(e)
+Stage IV Surrogate Pool
+Pool cap |Π0|; Front budget Bfront; Solver
+|Π0| ≤220 (≤24/group); Bfront ≤1,350; CEF + HiGHS dual LP
+III. Blend
+Stage I Priors
+α0 blend (0.68, 0.32); π1 lookahead (0.40, 0.60)
+Frozen on n = 50 validation; Ωmeta ∈[0, 0.88]
+Stage II Gate Features
+gin (0.35, 0.20, 0.20, 0.15, 0.10); gread (0.40, 0.25, 0.20, 0.15)
+Unit-simplex convex combinations; ϕ (0.40, +0.35, +0.25, −0.25, −0.15)
+Stage IV Demands
+Saturation ajp = 0.25ηp; Endpoint 2.2(s∗
+z)2.4ψfan
+Four paths saturate a group; ψfan suppresses secondary group tail
+Latency
+CAF-GMKR (1k / 2k / 4k)
+Retrieval + 27B Prefill + 27B Decode
+1k: 0.42+0.88+0.49 = 1.8 s; 2k: 0.41+1.76+0.58 = 2.8 s; 4k: 4.6 s
+CAF-GMKR (8k / 12k)
+Retrieval + 27B Prefill + 27B Decode
+8k: 0.58 s (warm) + 6.64 s (7,628 PT) + 0.68 s = 7.9 s; 12k: 0.36+9.64+0.68 = 10.6 s
+KELP (12k) / ToG (W=3, D=2)
+Single-step BGE path vs. 4.17-call iterative agent
+KELP 12k: 19.9 s (1.88× slower vs. 12k); ToG 27B: 9.1 s (5.1× slower vs. 1k)
+MetaQA 2h / 3h (CAF-GMKR)
+Retrieval + 27B Prefill + 27B Decode
+2-Hop (1,232 PT): 1.9 s total; 3-Hop (2,192 PT): 2.6 s total
+Table S8: One-at-a-time hyperparameter perturbation sensitivity on the held-out WebQSP validation subset (n = 50; locked
+default values shown in bold). Retrieval recall and primacy metrics remain completely invariant across wide plateaus in β1 blend
+weight wβ ∈[0.40, 0.80], contraction ceiling ϵ ∈[0.01, 0.15], memory cap K ∈[60, 180], and degree cap Dmax ∈[100, 240],
+degrading only when the input gate threshold is raised to θin ≥0.20 (which over-prunes moderate-prior one-hop gold edges by
+−4.0% GPR).
+Swept Hyperparameter
+Perturbed Grid Values (Locked Default in Bold)
+AER
+GPR
+2h GPR
+Ans@20
+Mean 1stRk
+Stage I β1 Lookahead Blend wβ
+0.40, 0.50, 0.60, 0.70, 0.80 (all 5 points identical)
+0.9800
+0.8900
+0.7812
+0.9538
+2.59
+Stage II Contraction Ceiling ϵ
+0.01, 0.03, 0.05, 0.10, 0.15 (all 5 points identical)
+0.9800
+0.8900
+0.7812
+0.9538
+2.59
+Stage II Hub Degree Cap Dmax
+100 / 160 / 240
+0.9800 / 0.9800 / 0.9800
+0.8900 / 0.8900 / 0.8900
+0.7812 / 0.7812 / 0.7812
+0.9538 / 0.9538 / 0.9538
+2.47 / 2.59 / 2.59
+Stage II Per-Zone Memory Cap K
+30 / 60 / 120 / 180
+0.9800 / 0.9800 / 0.9800 / 0.9800
+0.8913 / 0.8913 / 0.8900 / 0.8900
+0.7854 / 0.7854 / 0.7812 / 0.7812
+0.9522 / 0.9538 / 0.9538 / 0.9538
+2.47 / 2.59 / 2.59 / 2.59
+Stage II Input Gate Threshold θin
+0.08 / 0.12 / 0.20 / 0.28 (θread = max(0.05, θin −0.02))
+0.9800 / 0.9800 / 0.9800 / 0.9800
+0.8900 / 0.8900 / 0.8500 / 0.8500
+0.7812 / 0.7812 / 0.7812 / 0.8438
+0.9538 / 0.9538 / 0.9538 / 0.9547
+2.59 / 2.59 / 2.51 / 2.71
+32
+
+
+S6. Exact tight-budget scaling, cross-family 8B generalization, and iterative agent comparison
+Tables S9 and S10 report complete four-decimal evaluations on the locked WebQSP test split (N = 1,639;
+full planned n = 1,081 one-hop and n = 473 two-hop denominators) across exact tight BPE input ceilings (1,024,
+2,048, and 4,096 tokens on 27B Qwen3), tight-budget Stage III–IV readout ablations, cross-scale and cross-family
+8B local SLMs (5-bit Qwen3-8B (Yang et al., 2025) with 151k BPE vocabulary and 5-bit Llama-3.1-8B-Instruct
+(Grattafiori et al., 2024) with 128k tiktoken BPE vocabulary), and controlled multi-step iterative Think-on-Graph
+(W = 3, D = 2; Sun et al., 2024) equipped with identical candidate subgraphs Gq, topic seeds S q, and one-hop CVT
+neighbor previews.
+Table S9: Exact tight-budget BPE scaling (1,024, 2,048, and 4,096 tokens), tight-budget Stage III–IV readout ablations, and
+multi-step iterative Think-on-Graph (W = 3, D = 2) on WebQSP test (N = 1,639; 27B Qwen3). Sixteen of seventeen runs
+achieved 0/1,639 hard-budget overflows (only Frozen BGE at 4k had 1/1,639 fallback overflow max = 4,114); rare transient
+API errors or timeouts (≤4/1,639) are retained unedited as 0.0 in full denominators.
+Ceiling
+Method / Variant
+Set F1
+Hits@1
+EM
+1h / 2h F1
+AER (1h / 2h)
+GPR
+1stRk
+Mean/Max PT
+CAF-GMKR ∆Set F1 & ∆2h / ∆AER (95% CI, p)
+1,024 BPE
+CAF-GMKR (Ours)
+0.6817
+0.7492
+0.5595
+0.7196 / 0.7057
+0.7965 (0.846 / 0.818)
+0.5356
+4.00
+1006.8 / 1024
+Reference (415.5 ms ret.; 1.8 s E2E; 1.0 call)
+w/o Submodular Knapsack
+0.6773
+0.7383
+0.5668
+0.7130 / 0.7055
+0.7799 (0.824 / 0.809)
+0.5424
+3.69
+1003.3 / 1024
++0.0044 [−0.0083, +0.0170] (p=0.4940); AER +0.0166 (p=0.0062)
+w/o Atomic Path Blocks
+0.6774
+0.7383
+0.5680
+0.7140 / 0.7038
+0.7790 (0.823 / 0.808)
+0.5415
+3.67
+1004.4 / 1024
++0.0043 [−0.0084, +0.0170] (p=0.5098); AER +0.0175 (p=0.0032)
+Residual-Guided (Sei et al., 2026)
+0.6070
+0.6748
+0.4966
+0.6921 / 0.5152
+0.7095 (0.809 / 0.599)
+0.5297
+6.59
+1009.1 / 1024
++0.0747 [+0.0564, +0.0928] (352/1099/188); 2h +0.1905 (p<10−4)
+Frozen BGE (Xiao et al., 2024)
+0.5038
+0.5638
+0.4106
+0.7059 / 0.1224
+0.6047 (0.854 / 0.134)
+0.5211
+2.85
+1002.4 / 1024
++0.1779 [+0.1564, +0.1998] (509/972/158); 2h +0.5833 (p<10−4)
+Okapi BM25 (Robertson and Zaragoza, 2009)
+0.2968
+0.3466
+0.2337
+0.3869 / 0.1335
+0.3793 (0.494 / 0.175)
+0.2118
+6.84
+1003.2 / 1024
++0.3849 [+0.3628, +0.4079] (841/734/64); 2h +0.5722 (p<10−4)
+Think-on-Graph (W=3, D=2)
+0.4076
+0.4924
+0.3093
+0.4546 / 0.3652
+0.4441
+–
+–
+1587.7 cum (4.17×)
++0.2741 [+0.2525, +0.2969] (p<10−4); 9.11 s E2E (1,645.4 tot. tok.)
+2,048 BPE
+CAF-GMKR (Ours)
+0.7158
+0.7749
+0.5973
+0.7475 / 0.7600
+0.8586 (0.906 / 0.895)
+0.6326
+5.27
+2019.9 / 2048
+Reference (411.9 ms ret.; 1639/1639 API OK; > KELP 8k)
+w/o Submodular Knapsack
+0.6987
+0.7596
+0.5869
+0.7306 / 0.7392
+0.8366 (0.882 / 0.873)
+0.6344
+5.26
+2016.5 / 2048
++0.0171 [+0.0057, +0.0289] (142/1361/136, p=0.0028); AER +0.0219 (p<10−4)
+w/o Atomic Path Blocks
+0.6983
+0.7584
+0.5869
+0.7301 / 0.7391
+0.8351 (0.881 / 0.871)
+0.6335
+5.20
+2014.8 / 2048
++0.0175 [+0.0060, +0.0291] (144/1361/134, p=0.0022); AER +0.0235 (p<10−4)
+Residual-Guided
+0.6469
+0.7114
+0.5387
+0.7259 / 0.5762
+0.7780 (0.869 / 0.701)
+0.6126
+8.19
+2030.4 / 2048
++0.0689 [+0.0529, +0.0850] (298/1199/142); 2h +0.1838 (p<10−4)
+Frozen BGE
+0.5350
+0.5937
+0.4436
+0.7274 / 0.1816
+0.6549 (0.903 / 0.195)
+0.5746
+4.71
+2025.3 / 2048
++0.1808 [+0.1592, +0.2022] (480/1015/144); 2h +0.5784 (p<10−4)
+Okapi BM25
+0.3631
+0.4198
+0.2898
+0.4668 / 0.1813
+0.4706 (0.606 / 0.237)
+0.2982
+12.20
+2020.8 / 2048
++0.3527 [+0.3300, +0.3760] (773/802/64); 2h +0.5787 (p<10−4)
+4,096 BPE
+CAF-GMKR (Ours)
+0.7329
+0.7834
+0.6150
+0.7647 / 0.7800
+0.8970 (0.947 / 0.934)
+0.7222
+6.74
+4008.2 / 4096
+Reference (445.1 ms ret.; 99.6% of 8k F1 at 0.5× budget)
+Residual-Guided
+0.6732
+0.7395
+0.5595
+0.7284 / 0.6582
+0.8290 (0.897 / 0.813)
+0.6734
+11.14
+4057.9 / 4096
++0.0597 [+0.0452, +0.0742] (269/1267/103); 2h +0.1218 (p<10−4)
+Frozen BGE
+0.5619
+0.6205
+0.4655
+0.7318 / 0.2649
+0.7062 (0.930 / 0.311)
+0.6290
+9.11
+4058.0 / 4114
++0.1710 [+0.1511, +0.1911] (446/1083/110); 2h +0.5151 (p<10−4)
+Okapi BM25
+0.4117
+0.4728
+0.3289
+0.5237 / 0.2199
+0.5657 (0.715 / 0.316)
+0.3904
+21.27
+4063.6 / 4096
++0.3212 [+0.2983, +0.3438] (713/866/60); 2h +0.5601 (p<10−4)
+Table S10: Cross-scale (Qwen3-8B, 151k BPE vocabulary) and cross-family (Llama-3.1-8B-Instruct, 128k tiktoken BPE
+vocabulary) evaluation on WebQSP test (N = 1,639; 5-bit GGUF Q5_K_XL). All twelve Llama-3.1-8B runs and nine of
+ten Qwen3-8B runs achieved 0/1,639 hard-budget overflows (only Qwen3-8B Frozen BGE at 8k had 1 fallback overflow
+max = 8,331). On 8B SLMs, wide 8k prompts increase Bout = 512 length truncations (26 →36 on Qwen3-8B; 4 →68
+on Llama-3.1-8B), creating statistically significant tight-budget sweet spots at 4k (0.7022 > 0.6935, p = 0.0374) and 2k
+(0.6821 > 0.6537, p < 0.0001).
+Backbone
+Ceiling
+Method / Variant
+Set F1
+Hits@1
+EM
+1h / 2h F1
+AER
+GPR
+Mean/Max PT
+Key Paired Comparison (∆Set F1, 95% CI, p)
+Qwen3-8B
+1,024
+CAF-GMKR (Ours)
+0.6675
+0.7389
+0.4960
+0.7115 / 0.6733
+0.7970
+0.5355
+1007.5 / 1024
+Reference (1k); vs. ToG: +0.3131 [+0.2911, +0.3355] (p<10−4)
+1,024
+w/o Submodular Knapsack
+0.6728
+0.7322
+0.5162
+0.7139 / 0.6880
+0.7802
+0.5420
+1003.6 / 1024
+−0.0053 [−0.0177, +0.0072] (p=0.4040); AER +0.0168 (p=0.0054)
+1,024
+w/o Atomic Path Blocks
+0.6745
+0.7340
+0.5192
+0.7170 / 0.6868
+0.7792
+0.5419
+1004.5 / 1024
+−0.0070 [−0.0192, +0.0050] (p=0.2588); AER +0.0178 (p=0.0024)
+2,048
+CAF-GMKR (Ours)
+0.6896
+0.7608
+0.5082
+0.7257 / 0.7184
+0.8590
+0.6333
+2019.9 / 2048
+Exceeds 8k Residual-Guided (0.6562) by +0.0334 at 0.25× tokens
+4,096
+CAF-GMKR (Peak)
+0.7022
+0.7553
+0.5107
+0.7328 / 0.7460
+0.8967
+0.7219
+4010.5 / 4096
+vs. 8k CAF: +0.0087 [+0.0005, +0.0169] (p=0.0374)
+8,000
+CAF-GMKR (Ours)
+0.6935
+0.7578
+0.4997
+0.7239 / 0.7319
+0.9179
+0.7896
+7612.1 / 8000
+Reference (8k; 36 length-truncated vs. 26 at 4k)
+8,000
+Residual-Guided
+0.6562
+0.7242
+0.4716
+0.7112 / 0.6371
+0.8643
+0.7048
+7611.0 / 8000
+8k CAF +0.0373 [+0.0234, +0.0513]; 2h +0.0948 (p<10−4)
+8,000
+Frozen BGE
+0.5815
+0.6473
+0.4204
+0.7052 / 0.3890
+0.7678
+0.6880
+7939.5 / 8331
+8k CAF +0.1121 [+0.0940, +0.1309]; 2h +0.3429 (p<10−4)
+8,000
+Okapi BM25
+0.4732
+0.5461
+0.3276
+0.5790 / 0.3016
+0.6424
+0.4887
+7938.3 / 8000
+8k CAF +0.2203 [+0.1995, +0.2419]; 2h +0.4303 (p<10−4)
+8,000
+No-Knowledge
+0.1817
+0.2196
+0.1293
+0.2001 / 0.1529
+0.0000
+0.0000
+149.6 / 169
+8k CAF +0.5119 [+0.4893, +0.5341] (p<10−4)
+Agent
+Think-on-Graph (W=3, D=2)
+0.3544
+0.4344
+0.2459
+0.4169 / 0.2689
+0.3670
+–
+1802.2 cum (4.69×)
+4.43 s E2E (1,879.9 tot. tok.); 1k CAF 2h +0.4043 (p<10−4)
+Llama-3.1-8B
+1,024
+CAF-GMKR (Ours)
+0.6533
+0.7431
+0.4582
+0.6799 / 0.6892
+0.7987
+0.5377
+1001.7 / 1017
+Reference (1k); vs. ToG: +0.2353 [+0.2150, +0.2558] (p<10−4)
+1,024
+w/o Submodular Knapsack
+0.6629
+0.7474
+0.4887
+0.6835 / 0.7127
+0.7811
+0.5460
+997.8 / 1017
+−0.0096 [−0.0224, +0.0033] (p=0.1466); AER +0.0176 (p=0.0036)
+1,024
+w/o Atomic Path Blocks
+0.6638
+0.7444
+0.4869
+0.6834 / 0.7146
+0.7804
+0.5442
+998.7 / 1017
+−0.0105 [−0.0232, +0.0025] (p=0.1158); AER +0.0183 (p=0.0024)
+2,048
+CAF-GMKR (Peak)
+0.6821
+0.7553
+0.4826
+0.7054 / 0.7273
+0.8627
+0.6433
+2013.4 / 2041
+vs. 8k CAF: +0.0284 [+0.0163, +0.0404] (p<10−4)
+2,048
+w/o Submodular Knapsack
+0.6851
+0.7682
+0.4966
+0.7067 / 0.7360
+0.8389
+0.6443
+2010.1 / 2041
+−0.0030 [−0.0156, +0.0097] (p=0.6584); AER +0.0238 (p<10−4)
+2,048
+w/o Atomic Path Blocks
+0.6839
+0.7645
+0.4960
+0.7053 / 0.7362
+0.8378
+0.6436
+2010.4 / 2041
+−0.0018 [−0.0143, +0.0108] (p=0.7850); AER +0.0249 (p<10−4)
+2,048
+Residual-Guided
+0.6215
+0.7126
+0.4301
+0.6698 / 0.5967
+0.7809
+0.6198
+2024.2 / 2041
+2k CAF +0.0606 [+0.0446, +0.0764]; 2h +0.1307 (p<10−4)
+2,048
+Frozen BGE
+0.5661
+0.6528
+0.3807
+0.6851 / 0.3690
+0.6564
+0.5780
+2020.5 / 2041
+2k CAF +0.1160 [+0.0965, +0.1358]; 2h +0.3583 (p<10−4)
+2,048
+Okapi BM25
+0.4650
+0.5534
+0.3221
+0.5271 / 0.3813
+0.4758
+0.3033
+2020.4 / 2041
+2k CAF +0.2171 [+0.1969, +0.2377]; 2h +0.3461 (p<10−4)
+8,000
+CAF-GMKR (Ours)
+0.6537
+0.7261
+0.4594
+0.6639 / 0.7257
+0.9205
+0.7996
+7563.1 / 7993
+Reference (8k; 68 length-truncated vs. 4 at 2k)
+8,000
+Residual-Guided
+0.6080
+0.6968
+0.4204
+0.6331 / 0.6382
+0.8669
+0.7082
+7470.4 / 7993
+8k CAF +0.0458 [+0.0294, +0.0623]; 2h +0.0875 (p<10−4)
+8,000
+Frozen BGE
+0.5604
+0.6461
+0.3929
+0.6352 / 0.4640
+0.7771
+0.7001
+7930.6 / 7993
+8k CAF +0.0933 [+0.0745, +0.1121]; 2h +0.2617 (p<10−4)
+8,000
+Okapi BM25
+0.5178
+0.6065
+0.3478
+0.5836 / 0.4364
+0.6531
+0.5031
+7928.3 / 7993
+8k CAF +0.1359 [+0.1161, +0.1558]; 2h +0.2893 (p<10−4)
+8,000
+No-Knowledge
+0.2653
+0.3484
+0.1690
+0.2691 / 0.2834
+0.0000
+0.0000
+172.4 / 192
+8k CAF +0.3885 [+0.3663, +0.4110] (p<10−4)
+Agent
+Think-on-Graph (W=3, D=2)
+0.4180
+0.5253
+0.2849
+0.4393 / 0.4214
+0.3477
+–
+1821.2 cum (4.53×)
+3.99 s E2E (1,913.2 tot. tok.); 1k CAF 2h +0.2678 (p<10−4)
+33

@@ -1,0 +1,4292 @@
+GaussPilot: Querying Gaussian Futures for End-to-End Autonomous Driving
+Rui Song1*†
+Yuhan Zhou1*
+Tianhui Cai1*
+Yuxiao Chen2
+Maximilian Igl2
+George Wilfert1
+Yun Zhang1
+Wenhao Ding2
+Boris Ivanovic2†
+Marco Pavone2,3
+Jiaqi Ma1
+1
+2
+3
+Project page: https://gausspilot.github.io
+Abstract
+Recent work has explored accurate future prediction to im-
+prove end-to-end autonomous driving by anticipating scene
+evolution and potential risks. However, perfect future pre-
+diction is neither realistic nor necessary for effective plan-
+ning. Instead, an effective planner should remain robust to
+inevitable prediction errors. To address this challenge, we
+propose GaussPilot, a Gaussian-based planning framework
+that leverages imperfect future predictions through three key
+components: (i) a Gaussian Scene Forecaster predicts fu-
+ture spatial attributes and latent features, providing struc-
+tured future information without requiring explicit scene re-
+construction; (ii) a Predictive Trajectory Generator gener-
+ates candidate trajectories by leveraging both observed and
+predicted Gaussian representations, enabling planning to
+anticipate future scene evolution; and (iii) a Latent Simu-
+lator Proxy evaluates these trajectories through spatiotem-
+poral Gaussian attention, learns planning utility from simu-
+lator supervision, and guides trajectory generation through
+differentiable optimization.
+By querying Gaussian fea-
+tures, GaussPilot enables future-aware planning without re-
+quiring accurate future scene reconstruction. Our exper-
+iments show that GaussPilot achieves top-ranking perfor-
+mance on both open-loop (NAVSIM v1 and v2) and closed-
+loop (NavSafe-∞) benchmarks, while demonstrating robust
+planning under increasingly severe future prediction errors.
+1. Introduction
+End-to-end autonomous driving systems often anticipate
+how the surrounding environment may evolve based on
+raw sensor inputs, such as camera images and LiDAR
+point clouds, before planning the ego vehicle’s next mo-
+tion [8, 19, 34, 37, 43, 66]. Future prediction provides a
+*Equal contribution
+†Project lead
++2.5 s
+Collision
++2.5 s
+Safe
+Real Scene
+Baseline Planner
+GaussPilot
+0
+2
+4
+6
+0.29
+2.06
+Localization
+agents shifted by 2 m
+0.04
+0.02
+Representation
+feature noise, 1 σ
+0.51
+4.87
+Missed detection
+75 % of the agents removed
+0.94
+3.96
+False positive
+3 phantom vehicles
+PDMS lost on navtest
+Robust to different kinds of forecast error
+GaussPilot queries Gaussians of the history and the future
+Baseline trusts the forecast future
+Figure 1. Planning with imperfect predictions. GaussPilot uses
+trajectory-conditioned Gaussian querying over both historical ob-
+servations and future predictions.
+Compared to a future-BEV
+baseline that relies more heavily on predicted futures, GaussPilot
+achieves more robust planning performance across different types
+and severities of prediction errors, as shown by the PDMS results.
+natural way to make such information available. Recent
+studies have leveraged world models to improve driving
+through future feature prediction [31, 33, 55, 62, 65], or to
+evaluate candidate trajectories using predicted bird’s-eye-
+view (BEV) states [32]. These approaches establish a useful
+connection between forecasting and planning, where infor-
+mation about future scene evolution can support decisions
+made from current observations.
+However, using the predicted future information to en-
+hance the planning remains challenging when there are er-
+rors in the predictions. Over-reliance on imperfect predic-
+1
+arXiv:2612.05215v1  [cs.RO]  3 Dec 2026
+
+
+tions tends to make a model have incorrect assessments
+of potential collisions and free space, hence negatively af-
+fecting trajectory planning and selection. This limitation
+motivates us to design an interface that allows the planner
+to integrate future information from different locations and
+times in a robust way. By attending to both future predic-
+tions and actual observations, the planner can still benefit
+from future information even when the predictions are spa-
+tially and temporally imperfect.
+Gaussian representations provide a natural basis for this
+interface. An explicit Gaussian associates a learned fea-
+ture with a spatial center and extent, making geometric in-
+formation available alongside latent scene content [21, 26].
+GaussianFusion [39] has demonstrated how such represen-
+tations can integrate multi-sensor observations and support
+trajectory refinement. We build on this Gaussian representa-
+tion to expose predicted scene evolution through trajectory-
+conditioned queries. The focus is on how candidates re-
+trieve spatial and temporal evidence from a shared forecast.
+We introduce GaussPilot, an end-to-end driving frame-
+work that plans by querying history and future Gaussian
+scene representations. Given a short observation history en-
+coded by a frozen GaussianFusion encoder, our Gaussian
+Scene Forecaster (GSF) predicts future Gaussian features,
+which are then combined with observed Gaussians to form
+a shared scene memory. A Predictive Trajectory Generator
+(PTG) proposes candidate trajectories, while a Latent Simu-
+lator Proxy (LSP) evaluates them by querying this memory
+conditioned on each trajectory. This allows each trajectory
+to access reliable information from history and predicted
+representations across different locations and times, even
+when future predictions are imperfect, as shown in Fig. 1.
+The scene forecast is computed only once and shared across
+candidates, enabling trajectory evaluation directly in feature
+space without decoding future occupancy maps. We eval-
+uate GaussPilot on open-loop NAVSIM [10] and closed-
+loop NavSafe-∞[1], achieving 93.9 PDMS on NAVSIM
+v1 [10], 91.3 EPDMS on NAVSIM v2 [3], and 71.92 Driv-
+ing Score with a 57.71% Success Rate on NavSafe-∞,
+demonstrating leading performance across both evaluation
+settings.
+Contributions. Our contributions are threefold: (i) we in-
+troduce GaussPilot, an end-to-end driving framework that
+predicts future Gaussian scene representations and uses
+them alongside current observations for trajectory genera-
+tion and evaluation; (ii) we develop a trajectory-conditioned
+Gaussian querying mechanism that allows the planner to
+gather information from different spatial locations and pre-
+diction times. We demonstrate that this approach enables
+effective planning even when future predictions are imper-
+fect; and (iii) we show that GaussPilot achieves leading
+performance on both open-loop NAVSIM and closed-loop
+NavSafe-∞benchmarks, demonstrating the effectiveness
+of future-aware Gaussian-based planning.
+2. Related work
+End-to-end planning and trajectory scoring.
+End-to-
+end planners map sensor observations directly to future
+ego trajectories. Early methods regress the ego trajectory
+from a learned scene representation, often supervised with
+intermediate perception and prediction tasks such as de-
+tection, mapping, and motion forecasting [8, 19, 24, 43].
+Since several trajectories can be reasonable in the same
+scene, later methods produce multiple candidates, either
+by predicting a distribution over a discrete trajectory vo-
+cabulary [25, 34] or by generating trajectories with dif-
+fusion and flow-matching models [37, 48, 69]. Selecting
+among candidates is commonly done by scoring each tra-
+jectory. Such evaluations use either rule-based scores com-
+puted by forward-simulating each proposal [9] or scorers
+trained to predict simulator-based metrics [16, 28, 34, 52].
+Another line of work optimizes trajectory generators with
+reinforcement learning, using rewards derived from simu-
+lator scores [41, 49, 66, 69]. Our LSP learns to estimate
+simulator-based planning scores from observed and pre-
+dicted Gaussian scene features, using candidate trajectories
+as queries. It guides PTG optimization and compares can-
+didates at inference.
+World models for planning. World models predict how
+a driving scene evolves and have been used to inform
+planning through several representations.
+Some image-
+and video-based world models predict future camera ob-
+servations jointly with ego trajectories [56], while others
+use them to compare driving maneuvers with image-based
+rewards [47] or as auxiliary supervision and intermedi-
+ate reasoning for vision-language-action planners [33, 53].
+Occupancy-based world models forecast 3D semantic oc-
+cupancy, which can be predicted jointly with ego mo-
+tion [60] or conditioned on ego actions and evaluated with
+occupancy-based planning costs [51], while recent tokeniz-
+ers improve the efficiency of long-horizon occupancy fore-
+casting [38]. Other methods predict future scene features
+without decoding them into images or occupancy. Latent
+world models predict future features from current features
+and ego trajectories as a self-supervised objective [31, 62],
+and BEV world models predict future BEV features that
+are used to refine [55] or evaluate [32] candidate trajecto-
+ries. Closest to our LSP, WoTE [32] rolls out a future BEV
+state for every candidate trajectory and scores each candi-
+date from these states with a reward model trained on simu-
+lator scores, and World4Drive [62] similarly predicts a sep-
+arate future latent for each driving intention before selecting
+a trajectory. These candidate-conditioned approaches asso-
+ciate different trajectories or intentions with separate future
+predictions. GaussPilot predicts a Gaussian future shared
+2
+
+
+by all candidates, and evaluates each trajectory through at-
+tention over observed and predicted scene tokens without
+decoding future images, occupancy, or a dense BEV grid.
+Gaussian representations for driving. Gaussian primi-
+tives have emerged as a sparse, spatially structured alterna-
+tive to dense voxel and BEV grids for representing driving
+scenes. For perception, semantic Gaussians refined from
+camera or LiDAR features are converted into 3D occu-
+pancy [2, 21, 22, 26, 58], and differentiable splatting is used
+to build BEV features or to provide rendering-based super-
+vision [4, 5, 14, 40]. Per-scene 3DGS reconstructions of
+driving logs also serve as sensor simulators for closed-loop
+evaluation and reinforcement learning [15, 17, 50, 63, 64].
+Beyond single frames, several works model how Gaus-
+sian scenes evolve over time: they propagate historical
+Gaussians for streaming occupancy, forecast future occu-
+pancy and motion with Gaussian world models, or pre-train
+Gaussian-centric latent world models [6, 11, 13, 68, 70]. A
+smaller set of methods plans from Gaussians directly, us-
+ing forecast Gaussian flows, jointly learned Gaussian sim-
+ulators, or a cascade planning head that queries current-
+frame Gaussians [6, 13, 39, 61]. GaussPilot forecasts the
+planar Gaussians of a frozen encoder [39], including their
+features, centers, scales, and orientations, as residual up-
+dates. It keeps the forecast as a shared token representation
+and evaluates candidate trajectories through spatiotemporal
+attention over observed and predicted Gaussian features.
+3. Method
+GaussPilot uses predicted scene evolution to inform plan-
+ning while retaining evidence from observed history.
+A
+Gaussian Scene Forecaster (GSF) predicts future Gaussian
+tokens, which are combined with historical tokens into a
+shared scene memory. A Predictive Trajectory Generator
+(PTG) proposes candidate trajectories from this memory,
+and a Latent Simulator Proxy (LSP) evaluates them through
+trajectory-conditioned queries. These queries gather evi-
+dence across locations and times, so that useful information
+in imperfect forecasts remains accessible alongside actual
+observations.
+As shown in Fig. 2, at frame t, GaussPilot receives his-
+torical sensor observations ot−Np:t, the corresponding ego
+poses, and the current ego status st.
+The history con-
+tains Np preceding frames and the current frame, while
+Nf future frames define the planning horizon, with con-
+secutive frames ∆t apart. The output is a trajectory τ =
+(p1, . . . , pT ) ∈RT ×3, where pj = (xj, yj, ψj) gives pla-
+nar position and heading in the current ego frame at step
+t + j, for j = 1, . . . , T and T = Nf. The framework is
+summarized as
+ˆGt+1:t+Nf = GSFϕ(Ht),
+Z = Eη
+ Gt−Np:t, ˆGt+1:t+Nf , st
+
+,
+{τk}K
+k=1 = PTGθ(Z; v0),
+ˆτ = arg
+max
+τ∈{τk}K
+k=1
+ˆSξ(τ, Z),
+(1)
+where K is the number of candidates, ˆτ is the selected tra-
+jectory, and v0 is the current speed. Ht collects historical
+Gaussian tokens, sensor features, and ego information. Eη
+constructs the shared scene memory. ˆSξ is the LSP score.
+The parameter groups ϕ, η, θ, ξ belong to GSF, the memory
+embedding, PTG, and LSP, respectively.
+3.1. Gaussian scene forecaster
+Gaussian scene representation. The frozen GaussianFu-
+sion encoder [39] represents each frame i as a set Gi of N
+Gaussian tokens, indexed by slots n = 1, . . . , N. Each to-
+ken carries a feature fi,n. Its geometric attributes, when
+available, are ai,n = (µi,n, gi,n): µi,n ∈R2 is a BEV
+center, and gi,n collects log-scale values and a planar unit
+heading vector. We write fi and ai for the features and
+available attributes of frame i, arranged in slot order. Hats
+on Gaussian features and attributes denote GSF predictions.
+Keeping latent features and available geometry together ex-
+poses scene content and spatial structure to the trajectory-
+conditioned querying in Sec. 3.3.
+Historical frames are encoded independently, and centers
+and headings are transformed into the ego frame at time t.
+The encoder reuses the same slot queries and initial anchors
+across frames. This provides fixed indices for temporal at-
+tention and regression without cross-frame matching, but
+does not guarantee persistent object identities.
+Spatiotemporal forecasting. GSF embeds the historical
+scene tokens and adds Nq learnable track queries. These
+queries are trained with auxiliary track supervision to pro-
+vide object-level temporal information.
+The forecasting backbone contains L Transformer
+blocks combining (i) temporal self-attention across frames
+at each Gaussian-slot and track-query index; (ii) spatial
+self-attention within each frame; (iii) deformable cross-
+attention [35, 67] to historical camera and LiDAR fea-
+tures; and (iv) cross-attention from future tokens to histori-
+cal Gaussian and track representations.
+After the L blocks, linear heads decode the future tokens
+into features and available geometric attributes as residuals
+relative to the current-frame slot:
+ˆft+j,n = ft,n + ∆fj,n,
+ˆat+j,n = at,n ⊕∆aj,n,
+(2)
+for j = 1, . . . , Nf. Feature updates apply to all slots, and
+attribute updates apply only to slots that carry both a center
+3
+
+
+Future camera
+and LiDAR
+(training only)
+t+1
+t+2
+…
+Observations
+Camera
+LiDAR
+…
+…
+t−Np
+t−1
+t
+Frozen
+Gaussian
+Fusion
+Encoder
+Gaussian Scene Forecaster (GSF)
+History GS tokens
+(observed)
+…
+Track queries
+(auxiliary, learnable)
+…
+Future GS tokens
+(training only)
+…
+Track-aware
+Spatiotemporal
+Transformer
+× L
+Future Gaussian
+features & attributes
+…
+Gaussian Scene Tokens
+t−2
+t−1
+t
+t+1
+t+2
+t+3
+⋮
+⋮
+History
+(observed)
+Future
+(predicted)
+time
+Predictive Trajectory
+Generator (PTG)
+K
+candidates
+Latent Simulator Proxy (LSP)
+Trajectory-Based Gaussian Querying
+Waypoint
+Queries
+q1
+q2
+qT
+⋮
+History
+(observed)
+t
+Future (predicted)
+t+1
+t+2
+t+3
+Time
+Trajectory Scores
+τ
+ŝ1
+ŝ2
+ŝ3
+Total
+τ1
+0.84
+τ2
+0.91
+τK
+0.78
+⋮
+⋮
+⋮
+⋮
+⋯
+⋯
+⋯
+⋯
+⋮
+Selected Trajectory
+Ego vehicle
+Dynamic
+Gaussians
+Candidate
+trajectory
+Attention
+(attended regions)
+Attention link
+(query → tokens)
+Prediction-Guided Training
+Ego tokens
+(poses, status st)
+…
+Latent distillation
+Shared scene memory in Gaussian tokens
+Control perturbations + kinematic rollout
+Figure 2. Overview of GaussPilot. A frozen encoder extracts historical Gaussian representations, and GSF forecasts future features and
+spatial attributes. PTG generates candidate trajectories from their shared scene memory. LSP uses waypoint queries to gather evidence
+across locations and times, predicts simulator sub-scores, and selects a trajectory. Teacher tokens encoded from future sensors supervise
+GSF during training. Simulator feedback trains LSP and guides PTG optimization.
+and geometric attributes. The operator ⊕adds residuals to
+the centers and log-scales and normalizes the heading vec-
+tor. The prediction heads are zero-initialized, so forecasting
+starts from a static copy of the current representation.
+Forecast supervision.
+Following feature-space forecast-
+ing [27], we train GSF by distilling teacher tokens extracted
+from logged future sensors with the frozen encoder. Logged
+future ego poses are used only to align target geometry to
+the current ego frame and are not provided to GSF. The
+training objective is
+LGSF =
+Nf
+X
+j=1
+h
+ℓf( ˆft+j, ft+j) + ℓa(ˆat+j, at+j)
+i
++ λtrkLtrk,
+(3)
+where ℓf aggregates token-feature smooth-ℓ1 losses over
+all slots, while ℓa combines weighted center and geome-
+try smooth-ℓ1 losses over corresponding slots with available
+predicted and teacher attributes. Unhatted future features
+and attributes are teacher targets. GSF predicts the repre-
+sentation that will be used directly by the planner, with-
+out decoding future images or occupancy. Ltrk provides
+auxiliary supervision from annotated tracks, weighted by
+λtrk ≥0. After pretraining, GSF is frozen. Track queries
+remain internal forecasting states of GSF at inference and
+are not passed to the planner.
+Shared scene memory. To retain observed evidence while
+using predicted scene changes, Eη embeds historical and
+forecast tokens into a common space of width D. We denote
+the history and future frame indices by Ih = {t−Np, . . . , t}
+and If = {t + 1, . . . , t + Nf}, with I = Ih ∪If. For
+i ∈Ih, ¯fi,n and ¯ai,n = (¯µi,n, ¯gi,n) denote observed fea-
+tures and available attributes. For i ∈If, they denote GSF
+predictions. Each scene token is embedded as
+zi,n = Projη( ¯fi,n) + χn + hi,n + γtime(δi),
+(4)
+where Projη applies layer normalization and a linear pro-
+jection. The learned type embedding χn indicates whether
+slot n carries geometry. The geometric embedding hi,n =
+ρ
+ γ(¯µi,n), γ(¯gi,n)
+
+uses an MLP ρ and sinusoidal encod-
+ings γ. Relative time δi = (i −t)∆t in seconds is en-
+coded by the fixed sinusoidal function γtime. All terms in
+Eq. (4) have dimension D. Stacking zi,n for i ∈I and
+n = 1, . . . , N, together with one ego-status embedding
+zego, gives Z ∈RNZ×D, where NZ = (Np+1+Nf)N +1.
+3.2. Predictive trajectory generator
+PTG uses a Transformer decoder whose planning query at-
+tends to Z, conditioning candidate generation on both ob-
+servations and predicted scene evolution. Additional agent
+queries receive an auxiliary detection loss. The nominal-
+control predictor πθ uses a tanh head to produce cθ =
+4
+
+
+πθ(Z) ∈[−1, 1]T ×2. An affine map U acts at each step to
+produce bounded physical controls uj = (αj, κj), denoting
+acceleration and path curvature. The differentiable planar
+kinematic rollout Roll maps this control sequence to a tra-
+jectory from the current ego pose and speed v0. As in dif-
+ferentiable motion planning [23], the control-to-trajectory
+mapping allows trajectory-level gradients to reach the con-
+trols (refer to Sec. 3.4).
+PTG generates candidates by perturbing the normalized
+controls:
+c(k) = clip[−1,1]
+ cθ + σkϵk
+
+,
+τk = Roll
+ U(c(k)); v0
+
+.
+(5)
+Here ϵk ∈RT ×2 is a control perturbation, and its scale
+σk ≥0 cycles through a predefined set across candidates.
+The nominal plan is retained with ϵ1 = 0. These candi-
+dates explore local variations in speed and curvature for the
+evaluation by LSP.
+3.3. Latent simulator proxy
+An interaction may remain informative even when its pre-
+dicted location or timing is inaccurate. LSP therefore eval-
+uates each candidate by gathering evidence across loca-
+tions and times from the shared Gaussian memory. Follow-
+ing simulator-supervised 1 trajectory scoring [34, 42], LSP
+maps the retrieved information to planning sub-scores.
+Waypoint queries. For a candidate τ, we omit its index k
+from the query notation. We encode each waypoint’s po-
+sition, heading, and time to make retrieval depend on the
+motion being evaluated:
+qj = ω(xj, yj, sin ψj, cos ψj) + γtime(j∆t),
+(6)
+where ω is an MLP, j = 1, . . . , T, and γtime is shared
+with Eq. (4). A learnable summary query q0 aggregates
+trajectory-level information.
+Trajectory-based Gaussian querying.
+LSP contextual-
+izes the scene memory once per scene by alternating self-
+attention within frames and across all frames, giving ˜Z with
+tokens ˜zi,n. All candidates query this same contextualized
+memory. Each candidate’s queries attend to one another and
+cross-attend to ˜Z, with access to all historical and predicted
+tokens. For one attention head, with its index omitted, the
+logit between waypoint query qj and a Gaussian token (i, n)
+with an available center is
+ej,(i,n) = (WQqj)⊤(WK ˜zi,n)
+√
+d
++ b
+ R(ψj)⊤(¯µi,n −pxy
+j )
+
+,
+(7)
+where qj denotes the current query state at this attention
+block, WQ, WK ∈Rd×D are learned projections, and d
+1The following “simulator” refers to the official (E)PDM-Scorer [10]
+operating on ground truth, not our Latent Simulator Proxy (LSP).
+is the per-head query/key width. With pxy
+j
+= (xj, yj)⊤
+and the planar rotation R(ψj), the learned per-head map
+b receives the Gaussian center expressed in the frame of
+waypoint j. It returns a scalar bias sampled bilinearly with
+zero padding. For the summary query and tokens without a
+center, including the ego-status token, only the dot-product
+term is used. A softmax over all NZ memory tokens pro-
+duces attention weights. The bias uses Gaussian geometry
+as a soft spatial cue while keeping information at other lo-
+cations and times accessible.
+Trajectory scoring. After query self- and cross-attention,
+a linear head followed by a sigmoid maps the output sum-
+mary query to one sub-score per simulator metric, forming
+ˆs(τ, Z) = (ˆsm(τ, Z))m∈M with entries in [0, 1]. The LSP
+score is
+ˆSξ(τ, Z) = Φ
+ ˆs(τ, Z)
+
+,
+(8)
+where M is the benchmark-specific metric set and Φ is
+the fixed score aggregation rule. The sub-scores assess as-
+pects such as collision avoidance, driving-rule compliance,
+progress, and comfort [3, 10]. The highest-scoring candi-
+date is selected. Neither future sensor observations nor sim-
+ulator evaluations are needed at inference.
+3.4. Prediction-guided training
+The GaussianFusion encoder and pretrained GSF remain
+frozen during planner training, while the memory embed-
+ding Eη is trained jointly with PTG and LSP. We first ini-
+tialize PTG with an ℓ1 behavior-cloning (BC) loss and its
+auxiliary detection loss. Training then alternates between
+collecting simulator-scored candidates and optimizing on
+an accumulated buffer. LSP is warmed up before its scores
+are used to optimize PTG.
+Simulator feedback. For each training scene indexed by
+ν, the simulator scores the nominal plan and its perturba-
+tions against the logged future, yielding a sub-score vector
+s = (sm)m∈M with entries in [0, 1]. The buffer B accu-
+mulates records (ν, τ, s) across rounds. We write Bν for the
+trajectories buffered for scene ν, and Sν(τ) = Φ(s) for the
+aggregate simulator score in the corresponding record.
+Fitting LSP. The LSP objective is
+Lproxy = E(ν,τ,s)∼B
+X
+m∈M
+BCE
+ ˆsm(τ, Zν), sm
+
+,
+(9)
+where Zν is the scene memory of scene ν and BCE is bi-
+nary cross-entropy with targets in [0, 1]. Inputs contain ac-
+tual GSF predictions, not future teacher tokens, while tar-
+gets come from simulator evaluation against the logged fu-
+ture. This pairing trains LSP to relate imperfect scene rep-
+resentations to planning utility using the same forecasting
+model at training and inference. Lproxy then updates LSP
+and Eη, and the auxiliary detection loss updates PTG and
+Eη.
+5
+
+
+Table 1. NAVSIM v1 and v2 open-loop results. C: camera; L: LiDAR. Higher is better for all metrics. ”–” denotes unreported results.
+NAVSIM v1
+NAVSIM v2
+Method
+Input
+NC
+DAC
+TTC
+Comf.
+EP
+PDMS
+NC
+DAC
+DDC
+TLC
+EP
+TTC
+LK
+HC
+EC
+EPDMS[a]
+IL-based Methods
+UniAD [19] CVPR’23
+C
+97.8
+91.9
+92.9
+100
+78.8
+83.4
+–
+–
+–
+–
+–
+–
+–
+–
+–
+–
+TransFuser [8] TPAMI’23
+C+L
+97.7
+92.8
+92.8
+100
+79.2
+84.0
+–
+–
+–
+–
+–
+–
+–
+–
+–
+–
+LTF [10] NeurIPS’24
+C
+97.4
+92.8
+92.4
+100
+79.0
+83.8
+97.6
+91.9
+99.2
+99.8
+87.6
+97.2
+96.6
+98.3
+86.3
+83.6
+Hydra-MDP [34] CVPRW’24
+C+L
+98.3
+96.0
+94.6
+100
+78.7
+86.5
+–
+–
+–
+–
+–
+–
+–
+–
+–
+–
+DiffusionDrive [37] CVPR’25
+C+L
+98.2
+96.2
+94.7
+100
+82.2
+88.1
+98.2
+95.9
+99.4
+99.8
+87.5
+97.3
+96.8
+98.3
+87.7
+84.5[b]
+GoalFlow [48] CVPR’25
+C+L
+98.4
+98.3
+94.6
+100
+85.0
+90.3
+–
+–
+–
+–
+–
+–
+–
+–
+–
+–
+SparseDriveV2 [44] ECCV’26
+C
+98.5
+98.4
+95.0
+99.9
+88.6
+92.0
+98.1
+98.1
+99.6
+99.8
+91.1
+97.3
+96.9
+98.2
+78.4
+90.1
+FlowR2A [30] NeurIPS’26
+C+L
+98.8
+98.0
+96.0
+100
+90.1
+92.8
+98.9
+98.1
+99.1
+99.7
+91.5
+98.5
+95.0
+98.3
+65.2
+88.9
+DrivoR [28] CVPR’26
+C
+98.9
+98.3
+96.2
+100
+89.1
+93.1
+–
+–
+–
+–
+–
+–
+–
+–
+–
+–
+ChainFlow-VLA [46] NeurIPS’26
+C
+98.8
+98.6
+96.1
+100
+90.8
+93.6
+–
+–
+–
+–
+–
+–
+–
+–
+–
+–
+DriveSuprim [52] AAAI’26
+C
+98.6
+98.6
+95.5
+100
+91.3
+93.5
+–
+–
+–
+–
+–
+–
+–
+–
+–
+–
+RAP-DINO [12] ICLR’26
+C
+99.1
+98.9
+96.7
+100
+90.3
+93.8
+–
+–
+–
+–
+–
+–
+–
+–
+–
+–
+GaussianFusion [39] NeurIPS’25
+C+L
+98.7
+98.1
+95.7
+–
+88.2
+92.0
+–
+–
+–
+–
+–
+–
+–
+–
+–
+–
+RLFT-based Methods
+DiffusionDriveV2 [69] arXiv’25
+C+L
+98.3
+97.9
+94.8
+99.9
+87.5
+91.2
+97.7
+96.6
+99.2
+99.8
+88.9
+97.2
+96.0
+97.8
+91.0
+87.5
+World-Model-based Methods
+WoTE [32] ICCV’25
+C+L
+98.5
+96.8
+94.9
+99.9
+81.9
+88.3
+98.5
+96.8
+98.8
+99.8
+86.1
+97.9
+95.5
+98.3
+82.9
+87.7[b]
+DriveVLA-W0 [33] ICLR’26
+C
+99.3
+97.4
+97.0
+99.9
+88.3
+93.0
+–
+–
+–
+–
+–
+–
+–
+–
+–
+–
+DriveDreamer-Policy [65] NeurIPS’26
+C
+98.4
+97.1
+95.1
+100
+83.5
+89.2
+98.4
+97.1
+99.5
+99.9
+87.9
+97.7
+97.6
+98.3
+79.4
+88.7
+World4Drive [62] ICCV’25
+C
+97.4
+94.3
+92.8
+100
+79.9
+85.1
+–
+–
+–
+–
+–
+–
+–
+–
+–
+–
+RFWorld [45] NeurIPS’26
+C+L
+99.0
+97.8
+96.0
+100
+84.6
+90.5
+–
+–
+–
+–
+–
+–
+–
+–
+–
+–
+SeerDrive [54] NeurIPS’25
+C+L
+98.8
+98.6
+95.8
+100
+84.2
+90.7
+–
+–
+–
+–
+–
+–
+–
+–
+–
+–
+OWMDrive [7] IROS’26
+C+L
+98.2
+97.6
+94.6
+99.8
+87.3
+90.8
+–
+–
+–
+–
+–
+–
+–
+–
+–
+–
+GeoWorldAD [57] CoRL’26
+C
+99.0
+97.8
+95.8
+99.9
+85.9
+91.0
+99.0
+97.8
+99.6
+99.7
+89.1
+98.6
+97.6
+98.0
+82.2
+90.4
+DriveFuture [18] NeurIPS’26
+C
+98.8
+99.1
+95.4
+100
+84.2
+90.7
+98.8
+99.1
+99.6
+99.9
+86.6
+98.4
+96.4
+98.3
+74.8
+89.9
+CoWorld-VLA [20] NeurIPS’26
+C
+99.1
+97.0
+96.5
+100
+84.0
+90.0
+99.1
+97.0
+99.6
+99.9
+87.8
+98.5
+97.7
+98.2
+86.2
+90.0
+GaussPilot
+C+L
+97.9
+98.8
+94.4
+100
+93.4
+93.9
+98.1
+98.5
+99.7
+99.8
+92.7
+97.7
+97.3
+98.4
+80.6
+91.3
+[a] EPDMS scores are computed using the corrected official implementation; see the official repository of [3] for details.
+[b] The results are reported in CoWorld-VLA [20]
+.
+Table 2. NavSafe-∞closed-loop results. Mean±std over three seeds. C: camera; L: LiDAR. Higher is better for all metrics.
+Closed-loop metrics
+Closed-loop ability scores
+Method
+Input
+DS
+SR
+DE
+Comf.
+TC
+VRUC
+TV
+TI
+Human Driver Reference
+Human Driver
+-
+100.00 ± 0.00
+100.00 ± 0.00
+316.52 ± 0.42
+75.15 ± 1.89
+100.00 ± 0.00
+100.00 ± 0.00
+100.00 ± 0.00
+100.00 ± 0.00
+IL-based Methods
+LTF [10] NeurIPS’24
+C
+53.04 ± 1.92
+27.74 ± 1.76
+163.71 ± 0.11
+97.81 ± 0.15
+31.67 ± 0.58
+25.00 ± 7.50
+28.48 ± 1.89
+15.56 ± 1.92
+DiffusionDrive [37] CVPR’25
+C+L
+44.77 ± 0.75
+20.95 ± 0.55
+165.08 ± 1.84
+97.68 ± 0.56
+21.33 ± 1.15
+11.67 ± 1.44
+23.64 ± 0.00
+22.22 ± 1.92
+DrivoR [28] CVPR’26
+C
+64.74 ± 1.60
+50.71 ± 0.71
+188.02 ± 1.07
+87.92 ± 1.25
+58.67 ± 2.52
+31.67 ± 5.77
+52.42 ± 2.62
+43.33 ± 0.00
+RAP [12] ICLR’26
+C
+47.70 ± 0.66
+27.26 ± 0.41
+220.78 ± 3.77
+48.38 ± 0.60
+32.33 ± 1.15
+14.17 ± 6.29
+28.79 ± 0.52
+22.22 ± 3.85
+SparseDriveV2 [44] ECCV’26
+C
+65.26 ± 1.72
+48.81 ± 3.04
+167.99 ± 1.01
+93.41 ± 0.43
+54.00 ± 0.00
+43.33 ± 8.04
+48.18 ± 4.17
+41.11 ± 3.85
+GTRS-Dense–V2-99 [36] arXiv’25
+C
+64.27 ± 0.76
+49.52 ± 1.15
+163.88 ± 0.87
+95.90 ± 0.63
+52.00 ± 1.73
+40.00 ± 2.50
+54.24 ± 0.52
+36.67 ± 0.00
+ReCogDrive–2B–IL [49] ICLR’26
+C
+48.98 ± 0.95
+28.21 ± 1.43
+166.94 ± 3.15
+97.58 ± 0.11
+30.00 ± 1.00
+16.67 ± 3.82
+31.21 ± 0.52
+26.67 ± 3.33
+MTDrive–SFT [29] arXiv’26
+C
+48.78 ± 0.88
+31.79 ± 1.43
+173.77 ± 0.76
+94.51 ± 1.25
+30.33 ± 1.15
+15.00 ± 6.61
+35.76 ± 1.39
+44.44 ± 1.92
+RLFT-based Methods
+ReCogDrive–2B–RL [49] ICLR’26
+C
+53.64 ± 1.42
+30.95 ± 2.06
+173.96 ± 1.90
+85.10 ± 0.49
+35.33 ± 2.31
+18.33 ± 6.29
+32.42 ± 1.39
+27.78 ± 5.09
+MTDrive–mtGRPO [29] arXiv’26
+C
+55.86 ± 0.50
+40.60 ± 0.90
+277.62 ± 3.17
+93.94 ± 0.41
+40.33 ± 2.89
+16.67 ± 1.44
+46.36 ± 0.91
+52.22 ± 3.85
+AutoVLA [66] NeurIPS’25
+C
+51.05 ± 0.80
+29.52 ± 2.43
+186.02 ± 0.58
+65.37 ± 0.47
+33.00 ± 2.65
+15.00 ± 4.33
+29.70 ± 2.92
+36.67 ± 8.82
+World-Model-based Methods
+SimWAM [59] arXiv’26
+C
+57.53 ± 2.72
+37.50 ± 1.56
+160.54 ± 1.64
+97.19 ± 0.27
+41.33 ± 0.58
+26.67 ± 7.22
+40.61 ± 0.52
+27.78 ± 5.09
+GaussPilot
+C+L
+71.92 ± 1.18
+57.71 ± 1.79
+203.90 ± 5.25
+93.53 ± 1.15
+59.19 ± 3.17
+50.83 ± 2.89
+60.00 ± 2.73
+53.33 ± 6.67
+Updating PTG. PTG is updated through the LSP score of
+its nominal plan τθ = Roll
+ U(πθ(Zν)); v0
+
+:
+Lgen = −λS ˆSξ(τθ, Zν) + λbc∥τθ −τ +
+ν ∥1,
+τ +
+ν = arg max
+τ∈Bν Sν(τ),
+(10)
+where λS, λbc
+≥0 weight proxy utility and behavior
+cloning, respectively, and τ +
+ν is the highest-scoring buffered
+trajectory for scene ν. Lgen is differentiated with respect
+to θ only: the LSP parameters are held fixed, and the scene
+memory is treated as a constant both as the input of PTG and
+as the context of LSP. The learned planning utility guides
+PTG through gradients of the waypoint encoding, relative-
+position bias, and kinematic rollout. The behavior-cloning
+term encourages proximity to the highest-scoring buffered
+trajectory, with λbc decaying over rounds.
+4. Experiments
+4.1. Setup
+Benchmarks and metrics.
+We train on NAVSIM
+navtrain and evaluate on navtest, using PDMS and
+EPDMS from the v1 and v2 metric suites [3, 10]. Closed-
+loop evaluation uses NavSafe-∞[1], with 280 scenarios
+across 28 safety event types. In NavSafe-∞, we report driv-
+ing score, success rate, driving efficiency, comfort, and four
+category-level ability scores over three seeds.
+Implementation and training. The frozen Gaussian en-
+coder [39] processes images from three front cameras and
+LiDAR point clouds. GSF predicts eight future Gaussian
+representations over 4 s from four observations spanning
+1.5 s. GSF is trained for 8 epochs with frozen-encoder tar-
+6
+
+
+Clean
+0.5
+1
+2
+Localization error (m)
+88
+90
+92
+94
+96
+PDMS ( ↑)
+Localization error
+95.46
+92.68
+94.31
+90.59
+Clean
+0.25
+0.5
+1
+Representation error (σ)
+Representation error
+95.73
+92.98
+94.87
+92.61
+Clean
+25
+50
+75
+Missed detection rate (%)
+Missed detections
+95.24
+92.13
+93.92
+87.78
+Clean
+1
+2
+3
+Number of phantom objects
+False positives
+94.82
+88.32
+89.60
+88.68
+Future Gaussian + History Gaussian (Full Method)
+Future BEV + History Gaussian
+Only Future Gaussian
+Only Future BEV
+Figure 3. Candidate selection under controlled prediction errors. Future tokens are extracted from logged future sensor frames by the
+frozen encoder. We perturb vehicle and pedestrian representations with localization error, representation error, missed detections, or false
+positives, one error type at a time. All variants select from the same 64 candidates. Curves report mean NAVSIM v1 navtest PDMS
+over three seeds. Rightmost labels show the most severe level.
+Best
+Good
+Fair
+Poor
+Token prediction accuracy
+84
+88
+92
+96
+PDMS ( ↑)
+Future-token accuracy
+88.85
+86.01
+87.00
+84.79
+Best
+Good
+Fair
+Poor
+Critic-region dynamic IoU
+Critic-region accuracy
+90.85
+88.83
+90.06
+86.42
+Figure 4.
+Planning across forecast-accuracy levels.
+Unlike
+Fig. 3, we use the actual future predictions generated by GSF
+rather than artificially injected errors. We divide the navtest scenes
+into four equal-size groups, from Best to Poor, based on predic-
+tion accuracy measured by Gaussian token latent features (left)
+and dynamic-object IoU within the critic region (right). All vari-
+ants are evaluated on the same scene groups. Colors and markers
+follow Fig. 3.
+gets. PTG receives 3 imitation-learning (IL) epochs fol-
+lowed by 20 planner-training rounds.
+NAVSIM’s PDM
+scorer supervises LSP, which guides PTG optimization with
+behavior-cloning regularization.
+4.2. Quantitative results
+NAVSIM. In Table 1,
+the full model reaches 93.9
+PDMS and 91.3 EPDMS. The final PDMS exceeds RAP-
+DINO [12], the second best model in v1, by 0.1. EPDMS
+exceeds GeoWorldAD by 0.9. It is worth highlighting that
+the final PDMS exceeds GaussianFusion by 1.9, as our
+GaussPilot borrows its Gaussian encoder. This implies that
+our design can enhance Gaussian-based planners by lever-
+aging future prediction.
+NavSafe-∞. GaussPilot also runs on NavSafe-∞to eval-
+uate its closed-loop performance. In Table 2, GaussPilot
+achieves 71.92 ± 1.18 DS and 57.71 ± 1.79% SR, both of
+which are the highest among comparable policies. It also
+achieves the highest scores in all four closed-loop abilities,
+demonstrating leading closed-loop performance.
+Table 3. Component ablation. When PTG is removed, we eval-
+uate three alternative trajectory generation strategies. ∆denotes
+the PDMS difference relative to the full model.
+GSF
+PTG
+LSP
+Replacement / Setting
+PDMS ↑
+∆
+✓
+✓
+✓
+Full Model
+93.9
+–
+×
+✓
+✓
+w/o Gaussian futures
+92.3
+-1.6
+✓
+✓
+×
+w/o prediction-guided training
+87.0
+-6.9
+✓
+×
+✓
+Imitation Planner[c]
+91.1
+-2.8
+✓
+×
+✓
+GaussianFusion Proposal[d]
+91.0
+-2.9
+✓
+×
+✓
+LSP-Optimized Planner[e]
+90.9
+-3.0
+[c] Imitation Planner: an imitation-only PTG plus 63 perturbations
+[d] GaussianFusion Proposal: original 64 proposals from GaussianFusion [39]
+[e] LSP-Optimized Planner: zero-initialized trajectories refined by gradient ascent
+on the LSP score.
+4.3. Robustness
+We compare four scoring variants that use Gaussian or BEV
+future representations, with or without historical Gaussian
+tokens. For a fair comparison, BEV features are constructed
+from the same future Gaussian tokens, and all variants eval-
+uate the same set of 64 candidate trajectories.
+We in-
+vestigate GaussPilot’s robustness to imperfect predictions
+through controlled perturbations, naturally occurring fore-
+cast errors, and qualitative examples, respectively.
+Controlled perturbations. Fig. 3 shows that GaussPilot
+consistently maintains the highest PDMS across all error
+types and severity levels tested. Historical evidence is par-
+ticularly beneficial under false positives. With the most se-
+vere perturbations, the full model achieves 94.82 PDMS,
+compared with 89.60 for future-only Gaussian querying.
+Gaussian querying also outperforms the BEV-based alter-
+native when both retain historical observations, shown by
+95.24 vs. 92.13 PDMS at a 75% missed-detection rate. The
+results support the contributions of historical evidence and
+the Gaussian querying to robust candidate selection.
+Natural forecast errors. GaussPilot’s advantage persists
+with actual GSF predictions as shown in Fig. 4. GaussPi-
+lot achieves the highest PDMS across all forecast-quality
+7
+
+
+camera
+GaussPilot plan at t0
+real
++1 s
++2 s
++3 s
++4 s
+(a) Car following
+small error
+GSF forecast
+Δ +0.1 m
+Δ −0.1 m
+Δ −0.8 m
+Δ −0.6 m
+camera
+real
+(b) Right turn
+moderate error
+GSF forecast
+Δ +2.5 m
+Δ +2.7 m
+Δ +3.8 m
+camera
+real
+(c) Left turn
+large error
+GSF forecast
+Δ +0.5 m
+Δ +4.7 m
+Δ +8.9 m
+Δ +4.9 m
+Figure 5. Visual analysis. Each example shows the plan at t0 and logged camera frames with predicted BEVs over the next 4 s. Green
+and blue denote the selected plan and recorded human trajectory. Thin green curves at t0 show candidates. Orange Gaussians decode as
+vehicles, and black boxes denote ground truth agents. ∆is the highlighted vehicle’s longitudinal prediction error. Positive values indicate
+predictions ahead of ground truth. Future images and occupancy decoding are used only for visualization.
+groups under both accuracy measures. Even in the poorest-
+quality groups, it exceeds the strongest alternative by 1.85
+and 0.79 PDMS, respectively. The results highlight query-
+ing Gaussian futures can effectively support robust planning
+despite imperfect future predictions.
+Qualitative analysis. Figure 5 demonstrates GaussPilot’s
+robustness against small, moderate, and large errors by
+showing car following and turning.
+Forecast errors are
+small in the first example but reach 8.9 m in the final left-
+turn example. Despite the large error, the selected plan still
+follows the turn safely without colliding with the front vehi-
+cle. Together, these results support GaussPilot’s robustness
+to imperfect future predictions through joint access to ob-
+served and predicted Gaussian representations.
+4.4. Ablation studies
+Table 3 shows that removing GSF reduces PDMS from
+93.9 to 92.3, while removing LSP yields 87.0. This high-
+lights the importance of a risk-aware LSP when choos-
+ing a trajectory. Replacing PTG with an imitation plan-
+ner, GaussianFusion proposals, or direct LSP-based opti-
+mization achieves 91.1, 91.0, and 90.9, respectively. These
+results validate the complementary contributions of future
+prediction, candidate generation, and trajectory evaluation.
+5. Conclusion
+We presented GaussPilot, a planning framework that com-
+bines observed Gaussian representations with a shared fore-
+cast of future scene features and geometry.
+Candidate
+trajectories query this memory through full spatiotempo-
+ral attention, and simulator-supervised trajectory evalua-
+tion guides both generator optimization and candidate se-
+lection. The final model achieves top-ranking performance
+among the compared methods on both open- and closed-
+loop benchmarks.
+GaussPilot supports planning directly
+from Gaussian scene forecasts without decoding future oc-
+cupancy maps. Its reliability remains dependent on the fore-
+cast and learned evaluator.
+Limitations. Although GaussPilot achieves strong overall
+planning scores, it relies on the reward learned by LSP, and
+we observe that optimization continuously balances differ-
+ent sub-metrics to improve the overall objective, e.g. trading
+off collision-related metrics against ego progress. This sug-
+gests that a single fixed reward may not fully capture the di-
+verse driving objectives required across different scenarios.
+A promising future direction is to move toward an agentic,
+multi-model framework, where specialized models or poli-
+cies can be orchestrated under different driving modes and
+objectives while retaining an end-to-end decision pipeline.
+8
+
+
+References
+[1] Yuxin Bao, Hongwei Ruan, Luobin Wang, Seth Z. Zhao,
+Ziyang Leng, Zihan Zhang, Yu Zeng, Rowan McAllister,
+Henrik Christensen, and Bolei Zhou. NavSafe-∞: Bench-
+marking Closed-Loop Driving Safety in Photorealistic En-
+vironments. arXiv preprint arXiv:2609.26618, 2026. 2, 6,
+14
+[2] Simon Boeder, Fabian Gigengack, and Benjamin Risse.
+Gaussianflowocc: Sparse and weakly supervised occupancy
+estimation using gaussian splatting and temporal flow.
+In
+2025 IEEE/CVF International Conference on Computer Vi-
+sion (ICCV), pages 24943–24954. IEEE, 2025. 3
+[3] Wei Cao, Marcel Hallgarten, Tianyu Li, Daniel Dauner,
+Xunjiang Gu, Caojun Wang, Yakov Miron, Marco Aiello,
+Hongyang Li, Igor Gilitschenski, Boris Ivanovic, Marco
+Pavone, Andreas Geiger, and Kashyap Chitta.
+Pseudo-
+simulation for autonomous driving. In Conference on Robot
+Learning (CoRL), 2025. 2, 5, 6, 14
+[4] Florian Chabot, Nicolas Granger, and Guillaume Lapouge.
+Gaussianbev: 3d gaussian representation meets perception
+models for bev segmentation.
+In 2025 IEEE/CVF Winter
+Conference on Applications of Computer Vision (WACV),
+pages 2250–2259. IEEE, 2025. 3
+[5] Loick Chambon, Eloi Zablocki, Alexandre Boulch, Mick-
+ael Chen, and Matthieu Cord.
+Gaussrender: Learning 3d
+occupancy with gaussian rendering. In 2025 IEEE/CVF In-
+ternational Conference on Computer Vision (ICCV), pages
+27010–27020. IEEE, 2025. 3
+[6] Cheng Chen, Hao Huang, and Saurabh Bagchi. Gem: Gaus-
+sian evolution model for occupancy forecasting and motion
+planning. arXiv preprint arXiv:2605.17682, 2026. 3
+[7] Junjie Cheng, Ruiqi Song, Ye Wu, Nanxing Zeng, Ximiao
+Li, and Yunfeng Ai. Owmdrive: Causality-aware end-to-end
+autonomous driving via 4d occupancy world model. arXiv
+preprint arXiv:2606.30421, 2026. 6
+[8] Kashyap Chitta, Aditya Prakash, Bernhard Jaeger, Zehao Yu,
+Katrin Renz, and Andreas Geiger.
+Transfuser: Imitation
+with transformer-based sensor fusion for autonomous driv-
+ing. IEEE transactions on pattern analysis and machine in-
+telligence, 45(11):12878–12895, 2022. 1, 2, 6
+[9] Daniel Dauner, Marcel Hallgarten, Andreas Geiger, and
+Kashyap Chitta. Parting with misconceptions about learning-
+based vehicle motion planning.
+In Conference on Robot
+Learning, pages 1268–1281. PMLR, 2023. 2
+[10] Daniel Dauner, Marcel Hallgarten, Tianyu Li, Xinshuo
+Weng, Zhiyu Huang, Zetong Yang, Hongyang Li, Igor
+Gilitschenski, Boris Ivanovic, Marco Pavone, et al. Navsim:
+Data-driven non-reactive autonomous vehicle simulation and
+benchmarking. Advances in Neural Information Processing
+Systems, 37:28706–28719, 2024. 2, 5, 6, 14
+[11] Tianchen Deng, Xuefeng Chen, Yi Chen, Qu Chen, Yuyao
+Xu, Lijin Yang, Le Xu, Yu Zhang, Bo Zhang, Wuxiong
+Huang, et al.
+Gaussiandwm: 3d gaussian driving world
+model for unified scene understanding and multi-modal gen-
+eration.
+In Proceedings of the IEEE/CVF Conference on
+Computer Vision and Pattern Recognition, pages 10656–
+10667, 2026. 3
+[12] Lan Feng, Yang Gao, Eloi Zablocki, Quanyi Li, Wuyang
+Li, Sichao Liu, Matthieu Cord, and Alexandre Alahi. Rap:
+3d rasterization augmented end-to-end planning.
+In In-
+ternational Conference on Learning Representations, pages
+37722–37737, 2026. 6, 7
+[13] Tuo Feng, Wenguan Wang, and Yi Yang. Gaussian-based
+world model: Gaussian priors for voxel-based occupancy
+prediction and future motion prediction. In 2025 IEEE/CVF
+International Conference on Computer Vision (ICCV), pages
+25239–25249. IEEE, 2025. 3
+[14] Wanshui Gan, Fang Liu, Hongbin Xu, Ningkai Mo, and
+Naoto Yokoya. Gaussianocc: Fully self-supervised and ef-
+ficient 3d occupancy estimation with gaussian splatting. In
+2025 IEEE/CVF International Conference on Computer Vi-
+sion (ICCV), pages 28980–28990. IEEE, 2025. 3
+[15] Hao Gao, Shaoyu Chen, Bo Jiang, Bencheng Liao, Yiang
+Shi, Xiaoyang Guo, Yuechuan Pu, Xiangyu Li, Wenyu Liu,
+Qian Zhang, et al.
+Rad:
+Training an end-to-end driv-
+ing policy via large-scale 3dgs-based reinforcement learn-
+ing. Advances in Neural Information Processing Systems,
+38:32551–32576, 2026. 3
+[16] Ke Guo, Haochen Liu, Xiaojun Wu, Jia Pan, and Chen Lv.
+ipad: Iterative proposal-centric end-to-end autonomous driv-
+ing. IEEE Robotics and Automation Letters, 2026. 2
+[17] Georg Hess, Carl Lindstr¨om, Maryam Fatemi, Christoffer
+Petersson, and Lennart Svensson.
+Splatad: Real-time li-
+dar and camera rendering with 3d gaussian splatting for au-
+tonomous driving. In 2025 IEEE/CVF Conference on Com-
+puter Vision and Pattern Recognition (CVPR), pages 11982–
+11992. IEEE, 2025. 3
+[18] Yufeng Hong, Xiaotian Zhou, Yingyan Li, Xiangpo Zhou,
+Lin Liu, Yadan Luo, Shaoqing Xu, Lei Yang, and Ziying
+Song. Drivefuture: Future-aware latent world models for au-
+tonomous driving. arXiv preprint arXiv:2605.09701, 2026.
+6
+[19] Yihan Hu, Jiazhi Yang, Li Chen, Keyu Li, Chonghao Sima,
+Xizhou Zhu, Siqi Chai, Senyao Du, Tianwei Lin, Wenhai
+Wang, et al.
+Planning-oriented autonomous driving.
+In
+2023 IEEE/CVF Conference on Computer Vision and Pat-
+tern Recognition (CVPR), pages 17853–17862. IEEE, 2023.
+1, 2, 6
+[20] Minqing Huang, Yujiao Xiang, Zihan Liang, Jiajie Huang,
+Jingqi Wang, Yuheng Zhou, Zhi Xu, Feiyang Tan, Hangning
+Zhou, Mu Yang, et al. Coworld-vla: Thinking in a multi-
+expert world model for autonomous driving. arXiv preprint
+arXiv:2605.10426, 2026. 6
+[21] Yuanhui Huang, Wenzhao Zheng, Yunpeng Zhang, Jie Zhou,
+and Jiwen Lu.
+Gaussianformer: Scene as gaussians for
+vision-based 3d semantic occupancy prediction. In European
+Conference on Computer Vision, pages 376–393. Springer,
+2024. 2, 3
+[22] Yuanhui Huang, Amonnut Thammatadatrakoon, Wenzhao
+Zheng,
+Yunpeng Zhang,
+Dalong Du,
+and Jiwen Lu.
+Gaussianformer-2: Probabilistic gaussian superposition for
+efficient 3d occupancy prediction.
+In 2025 IEEE/CVF
+Conference on Computer Vision and Pattern Recognition
+(CVPR), pages 27477–27486. IEEE, 2025. 3
+9
+
+
+[23] Zhiyu Huang, Haochen Liu, Jingda Wu, and Chen Lv. Dif-
+ferentiable integrated motion prediction and planning with
+learnable cost function for autonomous driving. IEEE trans-
+actions on neural networks and learning systems, 35(11):
+15222–15236, 2023. 5
+[24] Bo Jiang, Shaoyu Chen, Qing Xu, Bencheng Liao, Jiajie
+Chen, Helong Zhou, Qian Zhang, Wenyu Liu, Chang Huang,
+and Xinggang Wang. Vad: Vectorized scene representation
+for efficient autonomous driving.
+In 2023 IEEE/CVF In-
+ternational Conference on Computer Vision (ICCV), pages
+8306–8316. IEEE, 2023. 2
+[25] Bo Jiang, Shaoyu Chen, Hao Gao, Bencheng Liao, Qian
+Zhang, Wenyu Liu, and Xinggang Wang. Vadv2: End-to-
+end vectorized autonomous driving via probabilistic plan-
+ning. In International Conference on Learning Represen-
+tations, pages 68886–68900, 2026. 2
+[26] Haoyi Jiang, Liu Liu, Tianheng Cheng, Xinjie Wang, Tian-
+wei Lin, Zhizhong Su, Wenyu Liu, and Xinggang Wang.
+Gausstr: Foundation model-aligned gaussian transformer for
+self-supervised 3d spatial understanding. In 2025 IEEE/CVF
+Conference on Computer Vision and Pattern Recognition
+(CVPR), pages 11960–11970. IEEE, 2025. 2, 3
+[27] Efstathios Karypidis, Ioannis Kakogeorgiou, Spyridon Gi-
+daris, and Nikos Komodakis. Dino-foresight: Looking into
+the future with dino. Advances in Neural Information Pro-
+cessing Systems, 38:163779–163811, 2026. 4, 19
+[28] Ellington Kirby, Alexandre Boulch, Yihong Xu, Yuan Yin,
+Gilles Puy, ´Eloi Zablocki, Andrei Bursuc, Spyros Gidaris,
+Renaud Marlet, Florent Bartoccioni, et al. Driving on regis-
+ters. In Proceedings of the IEEE/CVF Conference on Com-
+puter Vision and Pattern Recognition, pages 32058–32069,
+2026. 2, 6
+[29] Xidong Li, Mingyu Guo, Chenchao Xu, Bailin Li, Wen-
+jing Zhu, Yangang Zou, Rui Chen, and Zehuan Wang. Mt-
+drive: Multi-turn interactive reinforcement learning for au-
+tonomous driving. arXiv preprint arXiv:2601.22930, 2026.
+6
+[30] Xirui Li, Zhe Liu, Xiaoqing Ye, Wenhua Han, Yifeng Pan,
+Junyu Han, and Hengshuang Zhao.
+Flowr2a: Learning
+reward-to-action distribution for multimodal driving plan-
+ning. arXiv preprint arXiv:2606.24231, 2026. 6
+[31] Yingyan Li, Lue Fan, Jiawei He, Yuqi Wang, Yuntao Chen,
+Zhaoxiang Zhang, and Tieniu Tan. Enhancing end-to-end
+autonomous driving with latent world model.
+In Inter-
+national Conference on Learning Representations, pages
+42942–42959, 2025. 1, 2
+[32] Yingyan Li, Yuqi Wang, Yang Liu, Jiawei He, Lue Fan, and
+Zhaoxiang Zhang.
+End-to-end driving with online trajec-
+tory evaluation via bev world model.
+In 2025 IEEE/CVF
+International Conference on Computer Vision (ICCV), pages
+27137–27146. IEEE, 2025. 1, 2, 6
+[33] Yingyan Li, Shuyao Shang, Weisong Liu, Bing Zhan,
+Haochen Wang, Yuqi Wang, Yuntao Chen, Xiaoman Wang,
+Yasong An, Chufeng Tang, et al. Drivevla-w0: World mod-
+els amplify data scaling law in autonomous driving. In In-
+ternational Conference on Learning Representations, pages
+7890–7911, 2026. 1, 2, 6
+[34] Zhenxin Li, Kailin Li, Shihao Wang, Shiyi Lan, Zhiding Yu,
+Yishen Ji, Zhiqi Li, Ziyue Zhu, Jan Kautz, Zuxuan Wu, et al.
+Hydra-mdp: End-to-end multimodal planning with multi-
+target hydra-distillation. arXiv preprint arXiv:2406.06978,
+2024. 1, 2, 5, 6
+[35] Zhiqi Li, Wenhai Wang, Hongyang Li, Enze Xie, Chong-
+hao Sima, Tong Lu, Qiao Yu, and Jifeng Dai. Bevformer:
+learning bird’s-eye-view representation from lidar-camera
+via spatiotemporal transformers. IEEE Transactions on Pat-
+tern Analysis and Machine Intelligence, 47(3):2020–2036,
+2024. 3
+[36] Zhenxin Li, Wenhao Yao, Zi Wang, Xinglong Sun, Joshua
+Chen, Nadine Chang, Maying Shen, Zuxuan Wu, Shiyi
+Lan, and Jose M Alvarez.
+Generalized trajectory scor-
+ing for end-to-end multimodal planning.
+arXiv preprint
+arXiv:2506.06664, 2025. 6
+[37] Bencheng Liao, Shaoyu Chen, Haoran Yin, Bo Jiang, Cheng
+Wang, Sixu Yan, Xinbang Zhang, Xiangyu Li, Ying Zhang,
+Qian Zhang, et al. Diffusiondrive: Truncated diffusion model
+for end-to-end autonomous driving.
+In 2025 IEEE/CVF
+Conference on Computer Vision and Pattern Recognition
+(CVPR), pages 12037–12047. IEEE, 2025. 1, 2, 6
+[38] Zhimin Liao, Ping Wei, Ruijie Zhang, Shuaijia Chen, Haox-
+uan Wang, and Ziyang Ren. I2-World: Intra-inter tokeniza-
+tion for efficient dynamic 4d scene forecasting. In Proceed-
+ings of the IEEE/CVF International Conference on Com-
+puter Vision (ICCV), pages 25810–25819, 2025. 2
+[39] Shuai Liu, Quanmin Liang, Zefeng Li, Boyang Li, and Kai
+Huang. Gaussianfusion: Gaussian-based multi-sensor fusion
+for end-to-end autonomous driving. Advances in Neural In-
+formation Processing Systems, 38:48062–48084, 2026. 2, 3,
+6, 7, 14
+[40] Shu-Wei Lu, Yi-Hsuan Tsai, and Yi-Ting Chen.
+Toward
+real-world bev perception: Depth uncertainty estimation via
+gaussian splatting. In 2025 IEEE/CVF Conference on Com-
+puter Vision and Pattern Recognition (CVPR), pages 17124–
+17133. IEEE, 2025. 3
+[41] Zihao Sheng, Xin Ye, Jingru Luo, Sikai Chen, and Liu Ren.
+Explorevla: Dense world modeling and exploration for end-
+to-end autonomous driving.
+In European Conference on
+Computer Vision, pages 266–284. Springer, 2026. 2
+[42] Chonghao Sima, Kashyap Chitta, Zhiding Yu, Shiyi Lan,
+Ping Luo, Andreas Geiger, Hongyang Li, and Jose M Al-
+varez. Centaur: Robust end-to-end autonomous driving with
+test-time training. arXiv preprint arXiv:2503.11650, 2025. 5
+[43] Wenchao Sun, Xuewu Lin, Yining Shi, Chuang Zhang, Hao-
+ran Wu, and Sifa Zheng.
+Sparsedrive:
+End-to-end au-
+tonomous driving via sparse scene representation. In 2025
+IEEE International Conference on Robotics and Automation
+(ICRA), pages 8795–8801. IEEE, 2025. 1, 2
+[44] Wenchao Sun, Xuewu Lin, Keyu Chen, Zixiang Pei, Xiang
+Li, Yining Shi, and Sifa Zheng. Sparsedrivev2: Scoring is all
+you need for end-to-end autonomous driving. In European
+Conference on Computer Vision, pages 446–463. Springer,
+2026. 6
+[45] Junzhe Wang, Jinqing Zhang, and Qingjie Liu. Trajectory
+evaluation via rollout-free world model for end-to-end au-
+10
+
+
+tonomous driving. arXiv preprint arXiv:2611.05072, 2026.
+6
+[46] Xiyang Wang, Xinlin Wang, Tingguang Zhou, Gong Chen,
+Xingtai Gui, Zhi Xu, Xiaolei Wu, Feiyang Tan, Hangn-
+ing Zhou, and Mu Yang.
+Chainflow-vla:
+Causal flow
+planning with vision-language models.
+arXiv preprint
+arXiv:2605.23270, 2026. 6
+[47] Yuqi Wang, Jiawei He, Lue Fan, Hongxin Li, Yuntao Chen,
+and Zhaoxiang Zhang. Driving into the future: Multiview
+visual forecasting and planning with world model for au-
+tonomous driving. In 2024 IEEE/CVF Conference on Com-
+puter Vision and Pattern Recognition (CVPR), pages 14749–
+14759. IEEE, 2024. 2
+[48] Zebin Xing, Xingyu Zhang, Yang Hu, Bo Jiang, Tong He,
+Qian Zhang, Xiaoxiao Long, and Wei Yin. Goalflow: Goal-
+driven flow matching for multimodal trajectories genera-
+tion in end-to-end autonomous driving. In 2025 IEEE/CVF
+Conference on Computer Vision and Pattern Recognition
+(CVPR), pages 1602–1611. IEEE, 2025. 2, 6
+[49] Kaixin Xiong, Xiangyu Guo, Fang Li, Sixu Yan, Gangwei
+Xu, Lijun Zhou, Long Chen, Haiyang Sun, Bing Wang, Kun
+Ma, et al. Recogdrive: A reinforced cognitive framework for
+end-to-end autonomous driving. In International Conference
+on Learning Representations, pages 157518–157556, 2026.
+2, 6
+[50] Yunzhi Yan, Haotong Lin, Chenxu Zhou, Weijie Wang,
+Haiyang Sun, Kun Zhan, Xianpeng Lang, Xiaowei Zhou,
+and Sida Peng. Street gaussians: Modeling dynamic urban
+scenes with gaussian splatting. In European Conference on
+Computer Vision, pages 156–173. Springer, 2024. 3
+[51] Yu Yang, Jianbiao Mei, Yukai Ma, Siliang Du, Wenqing
+Chen, Yijie Qian, Yuxiang Feng, and Yong Liu. Driving in
+the occupancy world: Vision-centric 4d occupancy forecast-
+ing and planning via world models for autonomous driving.
+In Proceedings of the AAAI Conference on Artificial Intelli-
+gence, pages 9327–9335, 2025. 2
+[52] Wenhao Yao, Zhenxin Li, Shiyi Lan, Zi Wang, Xinglong
+Sun, Jose M Alvarez, and Zuxuan Wu. Drivesuprim: To-
+wards precise trajectory selection for end-to-end planning.
+In Proceedings of the AAAI Conference on Artificial Intelli-
+gence, pages 11910–11918, 2026. 2, 6
+[53] Shuang Zeng, Xinyuan Chang, Mengwei Xie, Xinran Liu,
+Yifan Bai, Zheng Pan, Mu Xu, and Xing Wei. Futuresight-
+drive: Thinking visually with spatio-temporal cot for au-
+tonomous driving. Advances in Neural Information Process-
+ing Systems, 38:67299–67318, 2026. 2
+[54] Bozhou Zhang, Nan Song, Xiatian Zhu, Jiankang Deng,
+Li Zhang, et al.
+Future-aware end-to-end driving: Bidi-
+rectional modeling of trajectory planning and scene evolu-
+tion. Advances in Neural Information Processing Systems,
+38:10204–10229, 2026. 6
+[55] Jinqing Zhang, Zehua Fu, Zelin Xu, Wenying Dai, Qingjie
+Liu, and Yunhong Wang.
+Resworld: Temporal residual
+world model for end-to-end autonomous driving.
+arXiv
+preprint arXiv:2602.10884, 2026. 1, 2
+[56] Kaiwen Zhang, Zhenyu Tang, Xiaotao Hu, Xingang Pan,
+Xiaoyang Guo, Yuan Liu, Jingwei Huang, Li Yuan, Qian
+Zhang, Xiao-Xiao Long, et al.
+Epona:
+Autoregressive
+diffusion world model for autonomous driving.
+In 2025
+IEEE/CVF International Conference on Computer Vision
+(ICCV), pages 27220–27230. IEEE, 2025. 2
+[57] Songyan Zhang, Jinyuan Tian, Hanbing Li, Daqi Liu, Hao
+Chen, Wenhui Huang, Fang Li, Guang Chen, Hangjun
+Ye, Long Chen, et al.
+Geoworldad:
+Geometry world
+action model for autonomous driving.
+arXiv preprint
+arXiv:2607.17521, 2026. 6
+[58] Lingjun Zhao, Sizhe Wei, James Hays, and Lu Gan. Gaus-
+sianformer3d: Multi-modal gaussian-based semantic occu-
+pancy prediction with 3d deformable attention.
+In 2026
+IEEE International Conference on Robotics and Automation
+(ICRA), pages 4770–4777. IEEE, 2026. 3
+[59] Zongchuang Zhao, Xin Zhou, Tianyang Xu, Zhengyang Sun,
+Kaixuan Zhou, Yu Wu, Honglin Li, Dingkang Liang, and Xi-
+ang Bai. Simwam: A simple world action model for end-to-
+end autonomous driving. arXiv preprint arXiv:2608.07468,
+2026. 6
+[60] Wenzhao Zheng, Weiliang Chen, Yuanhui Huang, Borui
+Zhang, Yueqi Duan, and Jiwen Lu. Occworld: Learning a 3d
+occupancy world model for autonomous driving. In Euro-
+pean conference on computer vision, pages 55–72. Springer,
+2024. 2
+[61] Wenzhao Zheng, Junjie Wu, Yao Zheng, Sicheng Zuo, Zixun
+Xie, Longchao Yang, Yong Pan, Zhihui Hao, Peng Jia, Xi-
+anpeng Lang, et al. Gaussianad: Gaussian-centric end-to-
+end autonomous driving. arXiv preprint arXiv:2412.10371,
+2024. 3
+[62] Yupeng Zheng, Pengxuan Yang, Zebin Xing, Qichao Zhang,
+Yuhang Zheng, Yinfeng Gao, Pengfei Li, Teng Zhang,
+Zhongpu Xia, Peng Jia, et al. World4drive: End-to-end au-
+tonomous driving via intention-aware physical latent world
+model.
+In 2025 IEEE/CVF International Conference on
+Computer Vision (ICCV), pages 28632–28642. IEEE, 2025.
+1, 2, 6
+[63] Hongyu Zhou, Longzhong Lin, Jiabao Wang, Yichong Lu,
+Dongfeng Bai, Bingbing Liu, Yue Wang, Andreas Geiger,
+and Yiyi Liao.
+Hugsim: A real-time, photo-realistic and
+closed-loop simulator for autonomous driving. IEEE Trans-
+actions on Pattern Analysis and Machine Intelligence, 2025.
+3
+[64] Xiaoyu Zhou, Zhiwei Lin, Xiaojun Shan, Yongtao Wang,
+Deqing Sun, and Ming-Hsuan Yang.
+Drivinggaussian:
+Composite gaussian splatting for surrounding dynamic au-
+tonomous driving scenes. In 2024 IEEE/CVF Conference
+on Computer Vision and Pattern Recognition (CVPR), pages
+21634–21643. IEEE, 2024. 3
+[65] Yang Zhou, Xiaofeng Wang, Hao Shao, Letian Wang, Gu-
+osheng Zhao, Jiangnan Shao, Jiagang Zhu, Tingdong Yu,
+Zheng Zhu, Guan Huang, et al.
+Drivedreamer-policy: A
+geometry-grounded world-action model for unified genera-
+tion and planning. arXiv preprint arXiv:2604.01765, 2026.
+1, 6
+[66] Zewei Zhou, Tianhui Cai, Seth Zhao, Yun Zhang, Zhiyu
+Huang, Bolei Zhou, and Jiaqi Ma.
+Autovla: A vision-
+language-action model for end-to-end autonomous driv-
+ing with adaptive reasoning and reinforcement fine-tuning.
+11
+
+
+Advances in Neural Information Processing Systems, 38:
+27920–27956, 2026. 1, 2, 6
+[67] Xizhou Zhu, Weijie Su, Lewei Lu, Bin Li, Xiaogang Wang,
+and Jifeng Dai. Deformable detr: Deformable transformers
+for end-to-end object detection. In International Conference
+on Learning Representations (ICLR), 2021. 3
+[68] Yiyao Zhu, Ying Xue, Haiming Zhang, Guangfeng Jiang,
+Wending Zhou, Xu Yan, Jiantao Gao, Yingjie Cai, Bingbing
+Liu, Zhen Li, et al. Dlwm: Dual latent world models enable
+holistic gaussian-centric pre-training in autonomous driving.
+arXiv preprint arXiv:2604.00969, 2026. 3
+[69] Jialv Zou, Shaoyu Chen, Bencheng Liao, Zhiyu Zheng, Yue-
+hao Song, Lefei Zhang, Qian Zhang, Wenyu Liu, and Xing-
+gang Wang.
+Diffusiondrivev2:
+Reinforcement learning-
+constrained truncated diffusion modeling in end-to-end au-
+tonomous driving. arXiv preprint arXiv:2512.07745, 2025.
+2, 6
+[70] Sicheng Zuo, Wenzhao Zheng, Yuanhui Huang, Jie Zhou,
+and Jiwen Lu. Gaussianworld: Gaussian world model for
+streaming 3d occupancy prediction.
+In 2025 IEEE/CVF
+Conference on Computer Vision and Pattern Recognition
+(CVPR), pages 6772–6781. IEEE, 2025. 3
+12
+
+
+GaussPilot: Querying Gaussian Futures for End-to-End Autonomous Driving
+Supplementary Material
+Contents
+A. List of symbols . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 13
+B. Implementation details . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 14
+C. Theoretical analysis: scoring with an imperfect forecast. . . .14
+D. What LSP reads from the scene memory . . . . . . . . . . . . . . . . . 16
+E. Accuracy of the GSF forecast . . . . . . . . . . . . . . . . . . . . . . . . . . . 19
+F. Controlled forecast errors . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 24
+G. Additional qualitative results . . . . . . . . . . . . . . . . . . . . . . . . . . . . 25
+H. Failure case analysis . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 25
+A. List of symbols
+Symbol
+Definition
+Section in the main pa-
+per
+Observations and Gaussian forecasting
+t, i, j, ∆t
+Current frame, frame index, future step, and frame interval (0.5 s).
+§ 3, § 3.1
+Np, Nf, T
+Preceding frames (3), forecast frames (8), and trajectory steps (8).
+§ 3, § 4.1
+ot−Np:t, st, v0, Ht
+Sensor history, current ego status, current speed, and GSF input.
+§ 3, Eq. (1)
+ϕ, η, θ, ξ
+Parameters of GSF, the memory embedding Eη, PTG, and LSP.
+§ 3, Eq. (1)
+Gi, ˆGt+1:t+Nf
+Gaussian tokens at frame i and tokens predicted for the future frames.
+§ 3, Eq. (1), § 3.1
+n, N, Nq, L
+Slot index, slots per frame (1,024), track queries (128), and GSF blocks (12).
+§ 3.1
+fi,n, ai,n = (µi,n, gi,n)
+Slot feature and geometry (center µ, log-scales and unit heading g).
+§ 3.1, Eq. (2)
+ˆf, ˆa, ∆f, ∆a, ⊕
+Predicted feature and geometry, followed by their residual updates. ⊕updates the
+center and log-scales and normalizes the heading.
+§ 3.1, Eq. (2)
+LGSF, ℓf, ℓa, λtrk, Ltrk
+GSF objective, feature loss, geometry loss, track loss weight, and track loss.
+§ 3.1, Eq. (3)
+Scene memory and candidate trajectories
+Ih, If, I, δi
+Indices of observed and future frames, their union, and relative time (i −t)∆t.
+§ 3.1, Eq. (4)
+¯fi,n, ¯ai,n, zi,n, zego
+Input feature and geometry, embedded slot token, and ego-status token.
+§ 3.1, Eq. (4)
+Projη, χn, hi,n
+Feature projection, slot-type embedding, and geometry embedding.
+§ 3.1, Eq. (4)
+ρ, γ, γtime
+Geometry MLP and sinusoidal encodings for geometry and time.
+§ 3.1, Eq. (4)
+Z, NZ, D
+Shared scene memory, number of tokens (12,289), and token width (256).
+§ 3.1, Eq. (4)
+τ, pj = (xj, yj, ψj)
+Ego trajectory and waypoint position and heading in the current ego frame.
+§ 3, before Eq. (1)
+k, K, τk, ˆτ
+Candidate index, count (64 at inference), candidate plan, and selected plan.
+§ 3, Eq. (1)
+πθ, cθ, c(k), ϵk, σk
+Control predictor, nominal and perturbed controls, perturbation, and scale.
+§ 3.2, Eq. (5)
+U, uj = (αj, κj), Roll
+Control map, acceleration and curvature at each step, and kinematic rollout.
+§ 3.2, Eq. (5)
+Trajectory scoring and training
+qj, q0, ω
+Waypoint query, trajectory summary query, and MLP for the waypoint pose.
+§ 3.3, Eq. (6)
+e
+Z, ˜zi,n
+Contextualized scene memory and its token for slot n at frame i.
+§ 3.3, Eq. (7)
+ej,(i,n), WQ, WK, d
+Waypoint-to-slot attention logit, query and key projections, and per-head width.
+§ 3.3, Eq. (7)
+pxy
+j , R(ψj), b
+Planar waypoint position, heading rotation, and per-head spatial bias.
+§ 3.3, Eq. (7)
+m, M, ˆs, ˆsm
+Metric index, metric set, predicted sub-scores, and the sub-score for m.
+§ 3.3, Eq. (8)
+Φ, ˆSξ(τ, Z)
+Benchmark aggregation rule and the resulting LSP score for τ.
+§ 3.3, Eq. (8)
+ν, B, Bν, Zν
+Scene index, candidate buffer, candidates for scene ν, and its scene memory.
+§ 3.4, Eqs. (9), (10)
+s, sm, Sν(τ)
+Simulator sub-scores, the sub-score for metric m, and aggregate score of τ in scene
+ν.
+§ 3.4, Eqs. (9), (10)
+Lproxy
+LSP binary cross-entropy loss on simulator sub-scores.
+§ 3.4, Eq. (9)
+τθ, τ +
+ν
+Nominal PTG trajectory and highest-scoring buffered trajectory for scene ν.
+§ 3.4, Eq. (10)
+Lgen, λS, λbc
+PTG objective and its weights on predicted utility and behavior cloning.
+§ 3.4, Eq. (10)
+Benchmark metrics and inputs
+PDMS, EPDMS
+NAVSIM v1 planning score and its extended version in NAVSIM v2.
+§ 4.1, Table 1
+NC, DAC, TTC, Comf., EP
+No at-fault collisions, drivable-area compliance, time to collision, comfort, and ego
+progress.
+§ 4.2, Table 1
+EC
+Extended comfort in NAVSIM v2.
+§ 4.2, Table 1
+C, L (inputs)
+Camera and LiDAR inputs in the benchmark tables.
+§ 4.2, Tables 1, 2
+DS, SR
+NavSafe-∞driving score and success rate.
+§ 4.1, Table 2
+13
+
+
+B. Implementation details
+Training data and forecast targets. We hold out 5% of the
+navtrain drives and train GSF and the planner on the re-
+maining 99,513 scenes. All scenes from a drive stay in the
+same split. At each of four observations spaced 0.5 s apart,
+the frozen Gaussian encoder [39] takes images from three
+front cameras and LiDAR point clouds. GSF predicts the
+next eight frames in the current ego frame. During train-
+ing, the same encoder extracts target tokens from logged
+future frames. We use logged future ego poses to express
+the target geometry in the current ego frame. At inference,
+all candidates share one GSF forecast computed from the
+observations.
+Architecture (main paper, Secs. 3.1 to 3.3). Each frame
+contains 1024 tokens. GSF uses 12 spatiotemporal Trans-
+former blocks with width 1,152 and eight heads. It also
+uses 128 auxiliary track queries.
+The loss in Eq. (3) of
+the main paper supervises all slot features, the geometry of
+Gaussians, and tracks (λtrk = 0.01). The center and shape
+terms in ℓa have weights of 0.05 and 0.1, respectively. The
+planner projects the tokens from all 12 frames to 256 dimen-
+sions and adds one ego-status token. PTG uses a three-layer
+decoder with one planning query and 30 auxiliary agent
+queries. LSP first updates the scene memory, then scores
+all candidates with the same memory using three decoder
+layers. The spatial bias in Eq. (7) uses the centers of all
+Gaussians with geometry. It also uses the centers that the
+encoder provides for the 512 feature-only Gaussians in the
+current frame.
+Optimization and inference (main paper, Sec. 3.4). We
+train GSF for eight epochs with Adam, a learning rate of
+6.4 × 10−4, and a batch size of 64. We freeze GSF and
+train PTG for three epochs with imitation learning. In each
+NAVSIM v1 training round, we collect simulator scores for
+the nominal plan and 15 perturbations per scene. We then
+train for two epochs. LSP learns from the candidates col-
+lected across rounds. It trains for one epoch before it starts
+guiding PTG. We use AdamW with a learning rate of 10−4
+for LSP and the scene embedding, and 2 × 10−5 for PTG.
+For round r, starting at zero, we set λS = 5 and λbc = 0.8r.
+At test time, LSP selects from 64 candidates. These include
+the nominal trajectory and 63 perturbations. The perturba-
+tion scales cycle through 0.03, 0.06, 0.10, 0.15, 0.25. Each
+trajectory contains eight rear-axle poses spaced 0.5 s apart.
+Component ablation (main paper, Table 3).
+The w/o
+prediction-guided training row (87.0 PDMS) removes LSP
+from both PTG training and candidate selection. The Imi-
+tation Planner row (91.1) uses an imitation-trained PTG to
+generate the nominal trajectory and 63 perturbations. LSP
+ranks these candidates. The GaussianFusion Proposal and
+LSP-Optimized Planner rows also use LSP for selection.
+NAVSIM evaluation and compute (main paper, Table 1).
+We train separate planners for NAVSIM v1 [10] and v2 [3]
+using the same frozen encoder and GSF, with 20 training
+rounds for v1 and 10 for v2. Evaluation is conducted on
+12,146 navtest scenes. We report v1 PDMS with de-
+vkit 1.1.0 and one-stage v2 EPDMS with the corrected of-
+ficial scorer. For v2 extended comfort (EC), we compute
+the training target using the nominal plan from the previous
+frame within the same training round, masking undefined
+targets. The full model has 551.7 million parameters. At a
+batch size of one, evaluating the full model with 64 candi-
+dates costs at least 11.06 TFLOPs per scene. This estimate
+excludes the custom CUDA operations for deformable at-
+tention.
+NavSafe-∞closed-loop evaluation (main paper, Ta-
+ble 2). We follow the published NavSafe-∞protocol [1]
+(Appendix D). Each episode starts with a short log replay,
+after which the benchmark requests a new plan every 0.5 s.
+At each planning step, GSF forecasts from the latest obser-
+vation history, PTG proposes trajectories for the next 4 s,
+and LSP selects one. The benchmark controller tracks the
+selected plan in a 10 Hz simulation until the next planning
+step. Eligible following vehicles react to the ego vehicle,
+and the simulator renders the next camera views from the
+updated ego and actor states, so each selected plan affects
+the next observation.
+Table 2 of the main paper reports
+the mean and the sample standard deviation of the per-seed
+scores. Episodes that fail for infrastructure reasons are ex-
+cluded from the metrics.
+C. Theoretical analysis: scoring with an imper-
+fect forecast
+The Gaussian Scene Forecaster (GSF) predicts future Gaus-
+sian tokens from the observed history frames. The Predic-
+tive Trajectory Generator (PTG) proposes trajectory candi-
+dates. The Latent Simulator Proxy (LSP) scores each tra-
+jectory candidate using both observed and predicted tokens.
+We describe how LSP learns from simulator scores and how
+forecast errors can influence waypoint queries. Sec. D veri-
+fies the effects on navtest.
+What LSP estimates. During training, we use a simula-
+tor, such as the NAVSIM simulator, to evaluate each can-
+didate trajectory with its logged future. The simulator pro-
+vides the target sub-scores for the supervision. LSP pre-
+dicts the sub-scores for the same trajectory using the scene
+memory Zν, which includes the actual GSF forecast. The
+proxy loss Lproxy in Eq. (9) of the main paper uses bi-
+nary cross-entropy to fit each predicted sub-score ˆsm to the
+corresponding simulator target sm. For a target in [0, 1],
+the conditional mean minimizes the expected cross-entropy.
+14
+
+
+Table S1. Additional symbols used in this supplement. Sec. A lists the symbols from the main paper.
+Symbol
+Definition
+Defined in
+S⋆(τ)
+Reference score used to evaluate candidate trajectory τ.
+Eq. (S2)
+wj,(i,n), WV
+Attention weight that waypoint query j assigns to slot n in frame i, and the value
+projection.
+Eq. (S3)
+¯zj, ¯zh
+j , ¯zf
+j , βj
+Attention output for waypoint j, its observed and forecast components, and the total
+attention weight on the forecast frames.
+Eqs.
+(S3)
+and
+(S4)
+ζe, ζz, Γj
+Maximum changes in a logit and a value under a forecast perturbation, and the largest
+distance from a value to ¯zj.
+Eq. (S5)
+x, Ni,n(x), Σi,n, Fi
+Bird’s-eye-view location, Gaussian footprint at x, covariance from gi,n, and feature
+map obtained by splatting the Gaussians in frame i.
+Eq. (S6)
+ˆP(x), Pveh(x), λ+
+Decoder score for a vehicle cell, the probability implied by that score, and the positive-
+class weight in the decoder loss (λ+ = 3).
+Eqs.
+(S6)
+and
+(S7)
+The optimal prediction is:
+ˆs ⋆
+m(τ, Z) = E
+
+sm
+ τ, Z
+
+,
+(S1)
+where the expectation is taken over logged futures condi-
+tioned on the trajectory and the scene memory. Forecast
+errors in training are part of this distribution. Eq. (S1) es-
+tablishes the conditional mean that the LSP learns to ap-
+proximate during training.
+Candidate selection. We can assume that the LSP score
+differs from the reference score by at most ϵ for every can-
+didate. Let S⋆(τ) be a reference score. For example, we
+can apply the benchmark rule Φ to the conditional mean
+sub-scores in Eq. (S1). Let ˆτ be the candidate in {τk} with
+the highest LSP score ˆSξ(τk, Z). Then
+max
+k
+S⋆(τk) −S⋆(ˆτ) ≤2 max
+k
+ ˆSξ(τk, Z) −S⋆(τk)
+.
+(S2)
+Proof. Let ϵ = maxk | ˆSξ(τk, Z) −S⋆(τk)|. For the can-
+didate with the highest reference score, the LSP score is at
+most ϵ below that reference. LSP assigns at least this score
+to its selected candidate ˆτ. The reference score of ˆτ is at
+most ϵ below its LSP score. Therefore, the difference be-
+tween the two reference scores is at most 2ϵ.
+□
+For a fixed candidate set, the gap in reference score is at
+most twice the largest LSP score error. The forecast affects
+this bound through the candidate scores.
+How a waypoint query uses the scene memory. In each
+head of each LSP decoder layer, waypoint query qj attends
+to all NZ tokens in the contextualized memory. The logits
+ej,(i,n) from Eq. (7) of the main paper give the following
+attention weights and output.
+wj,(i,n) =
+exp
+ ej,(i,n)
+
+P
+(i′,n′) exp
+ ej,(i′,n′)
+,
+¯zj =
+X
+(i,n)
+wj,(i,n) WV ˜zi,n.
+(S3)
+Let βj = P
+i∈If
+P
+n wj,(i,n) be the total attention weight
+on the forecast frames. We can write the output as
+¯zj = (1 −βj) ¯zh
+j + βj ¯zf
+j ,
+(S4)
+where ¯zh
+j is the mean of the values WV ˜zi,n from the ob-
+servations (i ∈Ih) and ego-status token.
+The corre-
+sponding mean in the forecast frames (i ∈If) is ¯zf
+j .
+Additionally, each token position induces the spatial bias
+b
+ R(ψj)⊤(µi,n −pxy
+j )
+
+and the geometry embedding hi,n
+in the key. Waypoint j can use any frame, including frames
+other than t + j. E.g. it can attend to a road user near the
+waypoint in a forecast frame. It can also use an observed
+frame where the road user was near the same location in
+history.
+Effect of a forecast perturbation. How much can an error
+in the GSF forecast change what a waypoint reads? When
+we consider one waypoint j and one attention head, the
+head reads a weighted average of token values. A forecast
+error can change the values themselves. It can also shift
+attention from one token to another.
+Let wa be the attention weight of token a and va the
+value vector the head reads from it. For slot n in frame
+i, this vector is WV ˜zi,n.
+The original output is ¯zj =
+P
+a wava. Let F denote the forecast tokens. Their weights
+sum to βj. We keep the query and the token set fixed. The
+logits and values of the observed tokens and the ego-status
+token stay fixed. For each forecast token, assume that its
+logit ea (its score before softmax) changes by at most ζe
+and its value vector changes by at most ζz in norm. Let
+Γj = maxa∥va −¯zj∥be the largest distance from an orig-
+inal value to the original output. A prime marks a quantity
+after the change. Then
+∥¯z′
+j −¯zj∥≤βj exp(2ζe)
+ ζz + 2 ζe Γj
+
+.
+(S5)
+The simplest case is when only the values change. The at-
+tention weights then stay the same. If the forecast tokens
+receive 10% of the attention, a change of at most ζz in each
+15
+
+
+of their values changes the head output by at most 0.1ζz.
+When the weights also change, the second term accounts
+for the shift in attention.
+Proof. First consider how the weights change. Softmax
+multiplies each original weight by ra = exp(e′
+a −ea) and
+divides by the same number C = P
+a wara so the new
+weights sum to one. Thus w′
+a = wara/C. For the ob-
+served tokens and the ego-status token, ra = 1.
+Since
+ra ≤exp(ζe) and C ≥exp(−ζe), the new weights on the
+forecast sum to at most βj exp(2ζe). With these weights,
+changing the forecast values moves the output by at most
+βj exp(2ζe)ζz.
+It remains to bound the effect of shifting attention among
+the original values. Since |C−1| ≤P
+a wa|ra−1|, the total
+change in the weights satisfies
+X
+a
+|w′
+a −wa| =
+P
+a wa|ra −C|
+C
+≤2 P
+a∈F wa|ra −1|
+C
+.
+For each forecast token, |ra −1| ≤ζe exp(ζe). The to-
+tal weight change is therefore at most 2βj exp(2ζe)ζe. Be-
+cause both sets of weights sum to one, the shift in output is
+P
+a(w′
+a −wa)(va −¯zj). Since ∥va −¯zj∥≤Γj, this con-
+tribution is at most Γj
+P
+a |w′
+a −wa| in norm. Adding the
+two contributions gives Eq. (S5).
+□
+What the bound tells us. For fixed ζe, ζz, and Γj, a head
+that gives less weight to the forecast has a smaller upper
+bound on its output change. The average over observed
+values stays fixed. Its share of the total attention can still
+change.
+Small changes in position. When a Gaussian center moves
+slightly, the spatial bias b changes continuously because it
+uses bilinear interpolation. The feature and geometry em-
+beddings are also continuous. With the same tokens, as a
+change in a Gaussian’s center or feature tends to zero, the
+changes in its logit, value, and the head output also tend to
+zero. A thresholded raster cell can switch on or off as its
+value crosses the threshold.
+Scope. This result describes one head in one layer. In the
+full LSP, the memory encoder mixes observed and forecast
+tokens, and later layers use the outputs of earlier layers.
+Sec. D.2 measures how the final LSP score changes when
+we perturb the forecast.
+D. What LSP reads from the scene memory
+We randomly sample 300 scenes from the navtest. We
+measure how much attention LSP gives the forecast frames,
+how the scores change under perturbations, and what vehi-
+cle information still remains in an imperfect forecast. For
+each scene, we let PTG generate the same 64 candidates
+used in Table 1 of the main paper. Then LSP selects one tra-
+jectory. The PDM simulator scores all 64 candidates. The
+selected trajectories achieve 94.7 PDMS on this sample and
+93.9 on the full navtest set. On average, 28% of the can-
+didates in a scene score within 0.02 of the best candidate.
+D.1. Attention over the scene memory
+We measure attention for the trajectory selected by LSP. Un-
+less stated otherwise, we average over the three decoder lay-
+ers, eight attention heads, and eight waypoint queries.
+Attention across frames. On average, the eight forecast
+frames receive 59% of the attention (βj = 0.59). This share
+ranges from 0.45 to 0.71 in 90% of scenes. The current
+frame receives 0.23, or 2.7 times the share it would receive
+if all twelve frames had equal weight. The three preced-
+ing frames together receive 0.18 (Fig. S1a). Each forecast
+frame receives 7% to 9% of the attention. A waypoint query
+assigns 7.7% to the frame at its own time, close to the 7.4%
+average across forecast frames.
+Attention near the trajectory. Fig. 5 of the main paper
+shows that half of the slots in each frame are Gaussians
+with a planar footprint. Those slots receive half of the atten-
+tion. In the forecast frame at the waypoint time, a Gaussian
+within 2 m of the waypoint receives 8.5 times the uniform
+weight. This factor falls to 2.9 at distances of 8 to 16 m
+and to 0.6 beyond 16 m, as shown in Fig. S1b. In the cur-
+rent frame, attention follows the full trajectory. The factor
+is around 5.2 within 2 m of the trajectory and around 0.12
+beyond 16 m. The learned spatial bias b varies from −1.9 to
+2.4, as shown in Fig. S1 (d). Head 2 increases the attention
+logit inside the ego footprint at the waypoint. Heads 5 and 7
+increase it beside the footprint. With bilinear interpolation,
+the median slope of b is 0.15 per meter and the maximum is
+2.9. A one-meter shift can therefore change the bias term of
+a logit by at most 2.9. This bounds the contribution of b to
+the logit change ζe in Eq. (S5).
+Attention near vehicles.
+For annotated vehicles within
+16 m of a waypoint, we compare attention on Gaussians in-
+side the vehicle box with attention on Gaussians in a ring
+from 1 to 4 m around it in Fig. S1 (c). The median ratio of
+attention inside the box to attention in the ring is 0.91 in the
+current frame. In forecast frames, it is 0.76 when the de-
+coded forecast contains the vehicle and 0.73 when it misses
+the vehicle. Waypoint queries attend to the region along the
+trajectory even when the decoded forecast misses a vehicle
+there.
+Attention and forecast quality. We test whether LSP gives
+less attention to forecast frames when GSF misses more ve-
+hicles. We use the 255 scenes with at least three annotated
+vehicle boxes across the four forecast frames at +1 to +4 s.
+As the fraction of missed vehicles increases, the observed
+frames receive slightly less attention (Spearman rank corre-
+lation −0.17, p = 0.007). The forecast attention share βj
+therefore gives little indication of forecast quality in a scene.
+The perturbation results below are consistent with LSP av-
+16
+
+
+-1.5 -1
+-.5
+t0
+.5
+1
+1.5
+2
+2.5
+3
+3.5
+4
+frame of the scene memory (s)
+0.5
+1
+1.5
+2
+2.5
+3
+3.5
+4
+waypoint query (s)
+(a) attention mass per frame (%)
+0
+5
+10
+15
+20
+0
+10
+20
+distance of the Gaussian (m)
+0.1
+0.3
+1
+3
+10
+attention (× uniform)
+uniform
+(b) attention against distance
+forecast frame, to its waypoint
+t0 frame, to the plan
+t0
+(observed)
+forecast,
+decoded
+forecast,
+lost
+0
+1
+2
+3
+4
+5
+attention (× uniform)
+(c) vehicles near the waypoint
+on the vehicle
+ring around it
+10
+0
+-10
+-10
+0
+10
+20
+30
+forward offset (m)
+head 1
+10
+0
+-10
+head 2
+10
+0
+-10
+head 3
+10
+0
+-10
+head 4
+10
+0
+-10
+head 5
+10
+0
+-10
+head 6
+10
+0
+-10
+head 7
+10
+0
+-10
+head 8
+-2
+-1
+0
+1
+2
+lateral offset of the Gaussian from the waypoint (m)
+(d) learned spatial bias of the eight attention heads
+Figure S1. Attention of LSP waypoint queries on 300 random navtest scenes. (a) Each row is a waypoint query (+0.5 to +4 s), and
+each column is a frame of the scene memory (t0 −1.5 s to +4 s). Each cell gives the share of the query’s attention on that frame (%).
+Dotted cells mark the forecast frame at the waypoint time. The current frame t0 receives the largest share of any single frame (23%), but
+the eight forecast frames together receive 59%. Setting their features to the dataset mean costs 8.8 PDMS points, compared with 2.0 for the
+current frame (Table S2). (b) For that forecast frame, we measure distance to the waypoint. For the current frame (t0), we measure distance
+to the selected trajectory. We plot the attention weight of a Gaussian relative to the uniform weight 1/NZ. (c) We compare attention inside
+an annotated vehicle box with attention in a ring from 1 to 4 m around it. Bars span the interquartile range, and the black lines mark the
+median. (d) Each map shows the learned spatial bias b of one of the eight heads (Eq. (7) of the main paper) as a function of the offset of
+a Gaussian from the waypoint in the ego frame at that waypoint. Green increases the attention logit and blue decreases it. The rectangle
+marks the ego vehicle.
+eraging information across many Gaussians and responding
+smoothly to forecast errors.
+D.2. Sensitivity to scene memory perturbations
+Setup. We independently perturb each temporal group: the
+eight forecast frames, the current frame, and the three pre-
+ceding frames. The scene memory is then rebuilt, and the
+same 64 candidates are rescored using the trained LSP with-
+out retraining. Shift moves the center of each Gaussian by
+0.5, 1, 2, or 4 m in an independent random direction. Noise
+adds Gaussian noise to each slot feature. Its standard de-
+viation is 0.25, 0.5, 1, or 2 times the standard deviation of
+each feature channel. Features set to mean replaces every
+slot feature in the group with the dataset mean and keeps
+the Gaussian centers and shapes. We use two seeds for the
+shifts and feature noise. Fixing the candidates isolates the
+effect on LSP. In each scene, we compare the trajectories
+LSP selects with clean and perturbed memory, then com-
+pare their simulator scores.
+Effect on LSP scores. The mean absolute change in LSP
+score grows approximately linearly with the displacement
+of the forecast Gaussians (Fig. S2a). The slope is 0.016 per
+meter. The smooth response over the tested range agrees
+with the analysis in Sec. C. Across the three types of per-
+turbation, the forecast frames account for 61% to 69% of
+the total score change across groups and receive 59% of the
+attention. The preceding frames account for 19% to 23% of
+the change and receive 18% of the attention. The current
+frame accounts for 10% to 16% of the change and receives
+23% of the attention.
+Effect on trajectory selection. A 2 m shift of the forecast
+Gaussians changes the selected trajectory in 34% of scenes
+(Table S2, Fig. S2d). The rank correlation between the clean
+and perturbed scores is 0.975. The mean paired change in
+simulator PDMS is −0.3 ± 0.8 points. For shifts up to 2 m
+or feature noise up to one standard deviation in the forecast
+frames, the mean change ranges from −0.5 to +0.7 points.
+Mean PDMS falls by 1.9±0.9 points at 4 m and by 1.4±0.8
+17
+
+
+0
+2
+4
+shift of every Gaussian (m)
+0.00
+0.02
+0.04
+0.06
+mean |change of LSP score|
+(a) LSP score, centres shifted
+0
+1
+2
+feature noise (× std)
+0.00
+0.02
+0.04
+0.06
+(b) LSP score, feature noise
+0
+2
+4
+shift of every Gaussian (m)
+0.80
+0.85
+0.90
+0.95
+1.00
+rank correlation of the 64 scores
+(c) ranking of the candidates
+forecast (8 frames)
+current (t0)
+history (3 frames)
+clean
+1
+2
+3
+4
+forecast perturbation level
+-6
+-4
+-2
+0
+2
+change of PDMS (points)
+(d) simulator outcome
+shift 0.5 / 1 / 2 / 4 m
+noise 0.25 / 0.5 / 1 / 2
+Figure S2. Effect of scene memory perturbations on LSP. Each of the 300 random navtest scenes has 64 fixed candidates. (a, b)
+Mean absolute change in LSP score when we shift the centers of Gaussians or add noise to slot features in one group of frames. (c) Rank
+correlation between the 64 candidate scores before and after shifting the centers. (d) Mean change in the simulator PDMS of the selected
+trajectory when we perturb the forecast frames. We compare selections on clean and perturbed memory in each scene. Error bars show the
+standard error of the paired difference.
+Table S2.
+LSP scores and trajectory selection under scene
+memory perturbations.
+We evaluate 300 randomly sampled
+navtest scenes using the same 64 candidates per scene, with
+two random seeds for the perturbations. |∆ˆS| is the mean abso-
+lute change in LSP score. Rank is the rank correlation between
+clean and perturbed scores. Noise is in units of the per-channel
+standard deviation. For rows labeled features set to mean, we re-
+place each slot feature in the group with the dataset mean. Sel. is
+the percentage of scenes where LSP selects a different trajectory.
+∆PDMS gives the mean paired change in simulator PDMS of the
+selected trajectory, in points, with its standard error.
+Frames
+Perturbation
+|∆ˆS| Rank
+Sel.
+∆PDMS
+Forecast
+shift 1 m
+0.012 0.992 16% +0.7 ± 0.6
+shift 2 m
+0.028 0.975 34% −0.3 ± 0.8
+shift 4 m
+0.069 0.924 54% −1.9 ± 0.9
+noise ×1
+0.035 0.947 35% −0.5 ± 0.6
+noise ×2
+0.064 0.888 57% −1.4 ± 0.8
+features set to mean 0.123 0.765 78% −8.8 ± 1.7
+Current
+shift 2 m
+0.005 0.997
+7%
+−0.1 ± 0.1
+features set to mean 0.025 0.956 47% −2.0 ± 0.8
+Preceding shift 2 m
+0.010 0.992 11% −0.1 ± 0.2
+features set to mean 0.035 0.946 39% −1.2 ± 0.7
+points at two standard deviations of noise.
+Contribution of forecast features. Setting forecast slot
+features to the dataset mean lowers PDMS by 8.8 ± 1.7
+points. LSP then selects a different trajectory in 78% of
+scenes. The same change lowers PDMS by 2.0 ± 0.8 points
+for the current frame and 1.2 ± 0.7 points for the preceding
+frames. These results measure how much the trained LSP
+relies on the features in each group at inference. Table 3 of
+the main paper evaluates a planner trained without Gaussian
+futures. Its PDMS falls by 1.6 points on the full navtest
+set.
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+decoder score ̂P
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+share of cells on an annotated vehicle
+threshold
+score = probability
+optimum of the weighted loss
+observed Gaussians (t0)
+forecast Gaussians (+1 to +4 s)
+Figure S3. Vehicle decoder scores on 300 random navtest
+scenes. For each score, we plot the fraction of cells that fall inside
+an annotated vehicle box. On observed Gaussians, this fraction
+follows the dashed curve given by Eq. (S7). On forecast Gaus-
+sians, fewer cells at the same score fall inside a vehicle box.
+Effect on PTG. The random shifts and noise above affect
+each Gaussian independently. We also measure how they
+affect PTG, which reads the same scene memory. A 2 m
+shift of the forecast Gaussians moves the nominal PTG tra-
+jectory by 0.02 m on average. Feature noise at one standard
+deviation moves it by 0.57 m. Sec. F evaluates structured
+errors that add vehicles to the forecast or remove them.
+D.3. Vehicle evidence below the decoding threshold
+In Fig. 5 of the main paper, we highlight a forecast Gaussian
+when the BEV decoder classifies its location as a vehicle.
+PTG and LSP use the Gaussian tokens directly. Here we
+use the decoder to examine the tokens at vehicle locations
+where the score falls below the decoding threshold.
+Vehicle decoder scores. At frame i, the decoder projects
+a learned embedding of each Gaussian onto the BEV grid
+18
+
+
+using its footprint Ni,n. This gives the feature map Fi. A
+convolutional network uses Fi and the sum of the footprints
+to predict a score ˆP for each cell,
+Ni,n(x) = exp
+ −1
+2(x −µi,n)⊤Σ−1
+i,n(x −µi,n)
+
+,
+Fi(x) =
+P
+n Ni,n(x) MLP(fi,n, gi,n)
+P
+n Ni,n(x)
+,
+ˆP(x) = sigm
+ CNN
+
+Fi, P
+n Ni,n
+
+(x)
+
+,
+(S6)
+where the scales and heading in gi,n define Σi,n. We train
+the decoder on observed navtrain Gaussians with binary
+cross-entropy. We weight the positive term by λ+ = 3.
+For a cell with vehicle probability Pveh, the score that min-
+imizes the expected loss is λ+Pveh/(λ+Pveh + 1 −Pveh).
+Inverting this relation gives the vehicle probability implied
+by the decoder score,
+Pveh(x) =
+ˆP(x)
+ˆP(x) + λ+
+ 1 −ˆP(x)
+.
+(S7)
+We chose the decoder threshold of 0.65 on held-out
+navtrain drives. It corresponds to Pveh = 0.38. On ob-
+served navtest frames, the fraction of cells inside anno-
+tated vehicle boxes is within 0.06 of Eq. (S7) (Fig. S3). On
+forecast frames, this fraction still increases with the score,
+but the decoder is overconfident. At ˆP = 0.85, 43% of cells
+fall inside a vehicle box, compared with the 65% given by
+Eq. (S7). A forecast can give a high score to a cell even
+when it places the vehicle at the wrong location.
+Vehicle boxes with no cell above threshold. We use the
+decoded maps shown in the scene figures and count all
+6,520 annotated vehicle boxes at least 3 m long in the de-
+coded area. At +1, +2, +3 and +4 s, the fraction of boxes
+with no cell above threshold is 22%, 34%, 43% and 47%,
+respectively. Of these 2,350 missed boxes, 56% still contain
+a cell with ˆP ≥0.1. The fraction is 12% when we place the
+same boxes at random unoccupied locations in each scene.
+For parked or slow vehicles, 75% of the missed boxes reach
+ˆP ≥0.1, and the median of the highest score in each box is
+0.32. For vehicles moving faster than 1 m/s, the correspond-
+ing values are 47% and 0.08. Among those with no decoded
+vehicle within 3 m, only 29% reach ˆP ≥0.1, compared
+with 11% at random locations. The median peak score in
+these boxes is 0.02. The threshold therefore hides some ev-
+idence of stationary vehicles. The low scores for missed
+moving vehicles suggest that the forecast itself contains lit-
+tle evidence at their true locations. In the analysis in Sec. E,
+about three quarters of the missed boxes lie behind the ego
+vehicle at the time of the forecast frame.
+D.4. Example scenes
+Figs. S4 to S6 show the GSF forecast, LSP attention and
+vehicle decoder scores for six scenes. Each pair illustrates
+one of the three cases below. Fig. S5a shows scene (c) of
+Fig. 5 in the main paper. We chose Fig. S5b by hand. The
+other four scenes come from the random sample of 300.
+Accurate forecast (Fig. S4). The decoded forecast follows
+the marked vehicle. The peak Pveh in its box stays at or
+above 97%. Each waypoint query attends to a region within
+several meters of its waypoint.
+Moving vehicles with a position error or missed detec-
+tion (Fig. S5). In (a), the decoder gives a high score at the
+wrong location. In (b), the marked vehicle disappears from
+the decoded forecast at +2 s, as in the missed moving vehi-
+cles in Sec. D.3. In both examples, LSP attention stays near
+the selected trajectory.
+A stationary vehicle falls below the threshold (Fig. S6).
+In frames where the marked vehicle falls below threshold,
+the peak Pveh in its box ranges from 11% to 33%. In (a),
+the forecast loses the vehicle after the ego vehicle passes it.
+This is the more common case (Sec. E). In (b), the vehicle
+falls below threshold before the ego vehicle passes it.
+Pedestrians (Fig. S7).
+In (a), LSP predicts a mean no-
+collision score of 0.14 for the eight candidates that pass
+within 0.5 m of a pedestrian, which is lower than 0.96 for
+the other 56. This implies that LSP can respond effectively
+to pedestrians near the path. In (b), the decoded forecast
+keeps the pedestrians along the sidewalk, and the candidates
+that reach them also leave the drivable area.
+E. Accuracy of the GSF forecast
+We evaluate GSF on the 300 random scenes in Sec. D. GSF
+predicts features in the space of a frozen encoder, following
+DINO-Foresight [27]. The encoder extracts teacher tokens
+from logged future frames. These tokens provide the train-
+ing targets for GSF (Eq. (3) of the main paper). We also
+compare GSF with a copy of the current Gaussians. This
+is the forecast at initialization because the prediction heads
+start at zero (Eq. (2)). We express all three sets of tokens in
+the current ego frame. The teacher tokens serve as the ref-
+erence for feature accuracy. For decoded vehicle coverage,
+the copy can score higher, as it does for stationary vehicles
+behind the ego vehicle in Table S3.
+Feature and position errors. For Gaussians with geome-
+try, the smooth-ℓ1 distance between predicted and teacher
+features increases from 0.12 at +0.5 s to 0.24 at +4 s,
+compared to an increase from 0.20 to 0.48 for the copy
+(Fig. S8a). Over the same interval, cosine similarity to the
+teacher features decreases from 0.86 to 0.69 for GSF and
+from 0.78 to 0.40 for the copy. The mean distance to the
+teacher slot centers grows from 1.0 to 2.4 m for GSF and
+from 3.2 to 23.0 m for the copy. Ego motion accounts for
+most of the error in the copy because each frame’s slots are
+anchored to the ego pose at that time. GSF predicts this
+19
+
+
+camera
+GaussPilot plan at t0
+real
++1 s
++2 s
++3 s
++4 s
+BEV
+GSF forecast
+Δ +0.6 m
+Δ +0.8 m
+Δ +0.3 m
+Δ −0.7 m
+LSP attention
+27%
+GSF forecast
+5%
+6%
+5%
+7%
+vehicle probability
+100%
+GSF forecast
+100%
+99%
+99%
+97%
+12
+25
+40
+55
+70
+85 100%
+attention, % of panel peak (tag: share on frame)
+2
+5
+10
+20
+38
+100%
+vehicle probability (tag: in marked box)
+(a) Car following
+small error
+camera
+GaussPilot plan at t0
+real
++1 s
++2 s
++3 s
++4 s
+BEV
+GSF forecast
+Δ +0.2 m
+Δ +0.0 m
+Δ −0.3 m
+Δ −1.7 m
+LSP attention
+28%
+GSF forecast
+6%
+5%
+5%
+8%
+vehicle probability
+100%
+GSF forecast
+100%
+100%
+100%
+100%
+12
+25
+40
+55
+70
+85 100%
+attention, % of panel peak (tag: share on frame)
+2
+5
+10
+20
+38
+100%
+vehicle probability (tag: in marked box)
+(b) Stopped lead vehicle
+small error
+Figure S4. GSF forecasts, LSP attention and vehicle decoder scores in two scenes with accurate forecasts. The first two rows follow
+Fig. 5 of the main paper. At t0, we show the selected trajectory in green, the other candidates and the recorded human trajectory in dotted
+blue. The next four columns show the logged front camera views and GSF forecasts from +1 to +4 s. Orange Gaussians decode as
+vehicles. Black boxes mark annotated agents, and the thick box marks the vehicle we follow. ∆is the offset, along the marked vehicle’s
+direction of motion, from its annotated box to the nearest vehicle in the decoded forecast. The label reads ”missed” when no decoded
+vehicle lies near the marked vehicle. When the forecast has lost the marked vehicle but another road user’s forecast lies nearby, ∆refers
+to that vehicle. The third row shows each waypoint query’s attention to Gaussians at that time in blue, scaled by its peak value. The first
+column shows attention from all waypoint queries to the t0 frame. Each label gives the fraction of attention on that frame. The fourth row
+shows Pveh from Eq. (S7) in purple, starting with the observed frame. Each label gives the highest value inside the marked box. (a) The
+ego vehicle follows the marked vehicle through a curve. (b) The selected trajectory stops behind the stationary lead vehicle. In both scenes,
+the longitudinal prediction error stays within 1.7 m, and the peak Pveh in the box is at least 97% at every horizon. Both selected trajectories
+receive a PDMS of 1.
+20
+
+
+camera
+GaussPilot plan at t0
+real
++1 s
++2 s
++3 s
++4 s
+BEV
+GSF forecast
+Δ +0.5 m
+Δ +4.7 m
+Δ +8.9 m
+Δ +4.9 m
+LSP attention
+22%
+GSF forecast
+7%
+7%
+7%
+11%
+vehicle probability
+100%
+GSF forecast
+96%
+95%
+2.1%
+6.2%
+12
+25
+40
+55
+70
+85 100%
+attention, % of panel peak (tag: share on frame)
+2
+5
+10
+20
+38
+100%
+vehicle probability (tag: in marked box)
+(a) Left turn
+large error
+camera
+GaussPilot plan at t0
+real
++1 s
++2 s
++3 s
++4 s
+BEV
+GSF forecast
+Δ −1.7 m
+missed
+missed
+missed
+LSP attention
+30%
+GSF forecast
+7%
+6%
+5%
+5%
+vehicle probability
+100%
+GSF forecast
+97%
+0.0%
+0.1%
+0.2%
+12
+25
+40
+55
+70
+85 100%
+attention, % of panel peak (tag: share on frame)
+2
+5
+10
+20
+38
+100%
+vehicle probability (tag: in marked box)
+(b) Right turn
+forecast lost
+Figure S5. GSF displaces or misses a moving vehicle. The layout follows Fig. S4. (a) In scene (c) of Fig. 5 of the main paper, GSF
+follows the marked vehicle for two seconds and then loses it. The peak Pveh in its box falls from 95% at +2 s to 2% at +3 s, and from then
+on ∆refers to another closest vehicle. (b) From +2 s onward, GSF misses the marked vehicle (labeled missed). The peak Pveh in its box
+stays below 1%. In both scenes, attention stays near the selected trajectory, which receives a PDMS of 1.
+21
+
+
+camera
+GaussPilot plan at t0
+real
++1 s
++2 s
++3 s
++4 s
+BEV
+GSF forecast
+LSP attention
+22%
+GSF forecast
+6%
+8%
+10%
+16%
+vehicle probability
+100%
+GSF forecast
+100%
+84%
+11%
+24%
+12
+25
+40
+55
+70
+85 100%
+attention, % of panel peak (tag: share on frame)
+2
+5
+10
+20
+38
+100%
+vehicle probability (tag: in marked box)
+(a) Parked vehicle, passed
+below threshold
+camera
+GaussPilot plan at t0
+real
++1 s
++2 s
++3 s
++4 s
+BEV
+GSF forecast
+LSP attention
+15%
+GSF forecast
+7%
+8%
+9%
+13%
+vehicle probability
+88%
+GSF forecast
+50%
+33%
+39%
+25%
+12
+25
+40
+55
+70
+85 100%
+attention, % of panel peak (tag: share on frame)
+2
+5
+10
+20
+38
+100%
+vehicle probability (tag: in marked box)
+(b) Stopped vehicle ahead
+below threshold
+Figure S6. A stationary vehicle falls below the decoding threshold. The layout follows Fig. S4, with the displacement label omitted.
+The threshold corresponds to Pveh = 38%. (a) The ego vehicle passes the marked parked vehicle between +1 and +2 s. The decoder still
+detects it at +2 s. The peak Pveh in its box then falls below threshold, reaching 11% at +3 s and 24% at +4 s. (b) The marked vehicle is
+stationary beside the ego lane. The ego vehicle approaches it and has yet to pass it at +4 s. From +1 to +4 s, the peak Pveh in its box
+is 50%, 33%, 39% and 25%, respectively. The vehicle is above threshold in two of the four frames. Both selected trajectories receive a
+PDMS of 1.
+22
+
+
+camera
+GaussPilot plan at t0
+real
++1 s
++2 s
++3 s
++4 s
+BEV
+GSF forecast
+LSP attention
+28%
+GSF forecast
+8%
+7%
+4%
+5%
+pedestrian probability
+42%
+GSF forecast
+41%
+27%
+28%
+30%
+12
+25
+40
+55
+70
+85 100%
+attention, % of panel peak (tag: share on frame)
+1
+2
+5
+10
+14
+100%
+pedestrian probability (tag: in marked box)
+(a) Pedestrians behind a stopped car
+above threshold
+camera
+GaussPilot plan at t0
+real
++1 s
++2 s
++3 s
++4 s
+BEV
+GSF forecast
+LSP attention
+19%
+GSF forecast
+7%
+6%
+6%
+13%
+pedestrian probability
+49%
+GSF forecast
+38%
+24%
+25%
+27%
+12
+25
+40
+55
+70
+85 100%
+attention, % of panel peak (tag: share on frame)
+1
+2
+5
+10
+14
+100%
+pedestrian probability (tag: in marked box)
+(b) Crowded sidewalk
+above threshold
+Figure S7. Scenes with pedestrians. The layout follows Fig. S6. Pink Gaussians decode as vulnerable road users, and orange Gaussians
+decode as vehicles. The box in the camera views and the thin circle in BEV mark the same pedestrian. The fourth row shows Pped. In both
+scenes, its peak at the marked pedestrian stays above the 14% decoding threshold at every time shown. (a) The selected trajectory stops
+before two pedestrians standing behind a stopped car. (b) The selected trajectory stays in its lane as pedestrians walk along the adjacent
+sidewalk. Both selected trajectories receive a PDMS of 1.
+23
+
+
+1
+2
+3
+4
+horizon (s)
+0.0
+0.1
+0.2
+0.3
+0.4
+0.5
+smooth-L1 to teacher tokens
+(a) slot features
+1
+2
+3
+4
+horizon (s)
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+average precision
+(b) decoded vehicles
+1
+2
+3
+4
+horizon (s)
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+share of boxes decoded
+(c) moving, ahead
+1
+2
+3
+4
+horizon (s)
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+share of boxes decoded
+(d) stationary, ahead
+teacher tokens
+copy of t0
+GSF forecast
+Figure S8. GSF forecast accuracy on 300 random navtest scenes. We compare GSF with a copy of the current frame and with
+teacher tokens from the logged future frame. (a) Smooth-ℓ1 distance to the teacher features for Gaussians. (b) Average precision of vehicle
+scores on the BEV grid. (c, d) Percentage of boxes ahead of the ego vehicle that contain a decoded vehicle cell, for moving and stationary
+vehicles, respectively.
+Table S3. Percentage of annotated vehicle boxes that contain a
+decoded vehicle cell. We report coverage at +2 and +4 s on 300
+random navtest scenes. We include vehicles also annotated at
+t0. We classify a vehicle as moving if its speed since t0 exceeds
+1 m/s. Ahead and behind refer to the ego position at each forecast
+time.
+Moving
+Stationary
+ahead
+behind
+ahead
+behind
+Horizon (s)
+2
+4
+2
+4
+2
+4
+2
+4
+Teacher tokens
+97
+100
+75
+74
+96
+97
+75
+66
+Copy of t0
+44
+31
+31
+31
+94
+94
+88
+91
+GSF forecast
+68
+36
+41
+37
+89
+83
+65
+50
+Boxes
+231 118 328 297 543 376 487 524
+motion without access to future ego poses.
+Vehicle decoding.
+We apply the vehicle decoder from
+Sec. D.3 to all three token sets. We compare its scores with
+annotated vehicle boxes on grid cells within range of both
+the current and future frames. The decoder was trained only
+on observed frames, so it has not seen GSF predictions dur-
+ing training. With teacher tokens, its average precision is
+0.81 at +1 s and 0.71 at +4 s (Fig. S8b). At +1, +2, +3
+and +4 s, GSF reaches 0.60, 0.45, 0.36 and 0.31. The copy
+reaches 0.42, 0.38, 0.35 and 0.33. GSF scores higher in the
+first two seconds. The two methods have similar scores at
+longer horizons, and both score below the teacher tokens.
+Moving and stationary vehicles. Table S3 includes vehi-
+cle boxes at least 3 m long and within range of both frames.
+To measure vehicle motion, we require an annotation at t0,
+yielding 1,668, 1,589, 1,455, and 1,315 boxes at +1, +2,
++3, and +4 s, respectively. At each forecast time, the boxes
+are grouped by motion and position relative to the ego vehi-
+cle.
+For moving vehicles ahead, GSF covers 80%, 68%, 49%
+and 36% of boxes across the four horizons. The copy cov-
+ers 51%, 44%, 43% and 31%. Teacher tokens cover at least
+96% at each horizon (Fig. S8c). For stationary vehicles
+ahead, GSF coverage falls from 92% at +1 s to 83% at +4 s.
+The copy covers 93% to 94% (Fig. S8d). Behind the ego
+vehicle, coverage falls from 79% to 69% for teacher tokens
+and from 68% to 45% for GSF. This region contains 53% of
+all boxes but 73% of the boxes GSF misses. Across moving
+and stationary vehicles ahead, GSF covers 87%, 83%, 77%
+and 72% of boxes. Across all four groups, it covers 79%,
+69%, 60% and 55%.
+Vehicles first annotated after t0 account for another 36 to
+175 boxes per horizon. GSF covers 10% to 17% of these
+boxes, and teacher tokens cover 56% to 77%. Sec. D.3 in-
+cludes these vehicles and boxes outside the range of one of
+the two frames. It uses the same decoding as the scene fig-
+ures, which use the current-frame decoding beyond the sen-
+sor range of the future frame. With this protocol, coverage
+at +4 s is 53%.
+Implications for planning. GSF is least accurate for mov-
+ing vehicles at longer horizons. We train LSP on GSF pre-
+dictions so that it sees these errors during training (Sec. 3.4
+of the main paper). GSF captures moving vehicles that the
+copy misplaces. Observed frames retain evidence of sta-
+tionary vehicles that GSF can miss. LSP reads both from
+the shared scene memory. Replacing the features of either
+group with their mean lowers PDMS (Table S2). The stan-
+dard decoding threshold also hides some evidence of vehi-
+cles. Lowering the threshold from 0.65 to 0.1 raises cov-
+erage in Table S3 from 79%, 69%, 60% and 55% to 92%,
+88%, 84% and 82% at +1 to +4 s, consistent with Sec. D.3.
+F. Controlled forecast errors
+In Fig. 3 of the main paper, all scorers rank the same 64
+PTG candidates. The PDM simulator scores each candidate
+in the original logged scene. A change to the scorer input,
+24
+
+
+such as adding a phantom vehicle, can change which can-
+didate the scorer selects. Each candidate keeps its original
+simulator score. Fig. S9 shows two examples.
+Scorer inputs. The four scorers use either Gaussian future
+tokens or BEV features decoded from them. Each repre-
+sentation is tested with and without historical Gaussian to-
+kens. To build the clean reference for this experiment, the
+frozen encoder extracts Gaussian slots from logged future
+frames. The BEV decoder reads the Gaussian memories
+and is trained on observed navtrain frames. The Gaus-
+sian scorer queries the tokens directly. A future-only scorer
+uses only future tokens or the corresponding decoded BEV
+features to rank the shared candidates.
+Perturbations. We perturb road users whose decoded BEV
+components overlap the area swept by the candidate trajec-
+tories. For localization errors, we shift their centers by 0.5,
+1, or 2 m. For representation errors, we add feature noise
+with a standard deviation of 0.25, 0.5, or 1 times the chan-
+nel standard deviation. To simulate missed detections, we
+replace the features and shape of 25%, 50%, or 75% of the
+objects with those of a nearby background slot. For false
+positives, we add one, two, or three stationary phantom ve-
+hicles. We average navtest PDMS over three seeds with
+nested perturbations.
+Effect of history and future representation. With three
+phantom vehicles, adding observed history to the Gaussian
+scorer raises PDMS from 89.60 to 94.82. Under feature
+noise of one standard deviation, both scorers use history.
+GaussPilot reaches 95.73 PDMS and the BEV-future scorer
+reaches 92.98. PDMS can be higher in Fig. 3 than in Table 1
+because the Gaussian tokens in Fig. 3 come from logged
+future frames. In Table 1, GSF predicts those slots from
+past and current observations.
+Groups by forecast accuracy (Fig. 4 of the main paper).
+As in Table 1, GSF predicts all future tokens in Fig. 4 from
+four observed frames. Each panel groups scenes by a dif-
+ferent measure of forecast accuracy. The left panel ranks all
+12,146 navtest scenes by the feature and geometry losses
+in Eq. (3), averaged over eight forecast frames. Lower loss
+indicates a better forecast. The right panel measures dy-
+namic IoU between decoded forecasts and annotated boxes
+for vehicles and vulnerable road users on a 0.5 m grid. We
+use the area swept by the candidate ego footprints, ex-
+panded by a 2 m margin, within the forward sensor range.
+This is the critic region in Fig. 4. The region is formed sepa-
+rately for each forecast frame from the candidate footprints
+at that frame, and is restricted to the area ahead of the ego
+vehicle of that frame. IoU is averaged over frames with a
+nonempty union. We rank the 8,389 scenes with at least 36
+annotated dynamic cells across the horizon. Higher IoU in-
+dicates a better forecast. The four quartiles contain different
+scenes. Within each scene, every scorer ranks the same 64
+candidates.
+GaussPilot has the highest PDMS in each group. In the
+right panel, one comparison scorer shows a smaller drop
+from the highest-IoU group (best) to the lowest IoU group
+(poor). In the lowest IoU group, GaussPilot scores 90.85
+PDMS and the next best scorer reaches 90.06.
+G. Additional qualitative results
+Figures S10 to S12 show fifteen additional navtest
+scenes in the same layout as Fig. 5 of the main paper. We
+selected these scenes by hand to show different maps, ma-
+neuvers, traffic conditions, and weather. We group them by
+the forecast error for the marked vehicle. The selected tra-
+jectory has a PDMS of 1 in thirteen scenes. It scores 0.97
+in Fig. S11e and 0.99 in Fig. S12b.
+G.1. Examples from the random sample
+Figures S13 to S15 show the forecast errors described in
+Sec. D.4 for the random sample of 300 scenes from Sec. D.
+We consider annotated vehicles at least 3 m long that the
+decoder detects at t0. In 42 scenes, the position error for a
+moving vehicle reaches at least 2.5 m in at least two of the
+four forecast frames (Fig. S13). In 17 scenes, the forecast
+misses a moving vehicle in at least two frames and Pveh in
+its box is at most 10% (Fig. S14). In 17 scenes, a stationary
+vehicle falls below the decoding threshold in at least two
+frames, but Pveh in its box stays at or above 10% (Fig. S15).
+In 12 of these 17 scenes, the forecast loses the stationary
+vehicle only after the ego vehicle has passed it.
+The selected trajectory collides with another road user
+in six of the 300 scenes. Figure S16 shows two examples.
+In (a), GSF correctly forecasts that the lead vehicle stays in
+place. In (b), the lead vehicle stops, but GSF predicts that
+it keeps moving. These correspond to cases (a) and (b) in
+Sec. H.
+H. Failure cases and future directions
+On navtest, the selected plan results in an at-fault colli-
+sion with a road user in 255 of 12,146 scenes. These scenes
+receive a score of zero for no at-fault collisions (NC). The
+road user is a vehicle in 236 scenes, a pedestrian in 13, and
+a cyclist in 6. In 11 other scenes, the plan hits only a static
+object and receives an NC of 0.5. The plan leaves the driv-
+able area in 147 scenes. These counts yield an NC of 97.9
+and a drivable-area compliance (DAC) of 98.8 in Table 1 of
+the main paper.
+The 64 candidates contain a trajectory that neither col-
+lides nor leaves the drivable area in 98% of the collision
+scenes and in 96% of the departures, and selecting among
+them by simulator scores gives 99.3 PDMS. LSP also at-
+tends to the failure location, which is among the top 3% of
+locations by attention in ten of twelve failure scenes that we
+25
+
+
+camera
+selections at t0
+real
++1 s
++2 s
++3 s
++4 s
+clean future
+Full method 1.00
+Only Future Gaussian 1.00
+logged future
+3 vehicles inserted
+Full method 1.00
+Only Future Gaussian 0.00
+with error
+collision at +2.4 s
+camera
+real
+clean future
+Full method 0.98
+Future BEV + History 0.98
+logged future
+noise on road users
+Full method 0.98
+Future BEV + History 0.00
+with error
+collision at +3.7 s
+(a) Inserted vehicles
+(b) Feature noise
+Figure S9. Candidate selection under controlled forecast errors. Each example follows the layout of Fig. 5 of the main paper. The three
+rows show front-camera images, future tokens from logged frames, and the same tokens after perturbation. Green shows the trajectory that
+GaussPilot selects. The dashed purple line shows the trajectory selected by a comparison scorer from Fig. 3 of the main paper. Labels in the
+first panel give both simulator scores (PDMS). Gray lines show the other candidates. The green box shows the ego vehicle on the trajectory
+that GaussPilot selects, and the dashed purple box shows it on the trajectory from the comparison scorer. Black boxes mark annotated
+agents, and the thick box marks the vehicle hit. Orange marks Gaussians on decoded vehicles, and gray marks the other Gaussians. Thin
+outlines mark the perturbed Gaussians. The red star marks the simulated collision. (a) With three phantom vehicles, the future-only
+Gaussian scorer selects a detour that hits a stationary vehicle at +2.4 s. (b) We add feature noise of one standard deviation to road users.
+Both scorers use history. The BEV-future scorer selects a different trajectory that hits the vehicle ahead at +3.7 s. GaussPilot keeps its
+original selection in both examples.
+inspected. The failures therefore concern the evidence that
+LSP finds there.
+We group the failures by this evidence. As in Table S3,
+a frame covers a road user if its box contains a decoded cell
+of a vehicle or a vulnerable road user. We assign a failure
+to the evaluator if the forecast frame nearest to the failure
+covers the road user, to the forecast if only the current frame
+t0 covers it, and to the scene representation if neither does.
+Static objects and road boundaries do not move, so either
+frame counts for them. The first two groups are the com-
+ponents named in the conclusion of the main paper. Of the
+collisions with road users, 38% fall in the evaluator group,
+42% in the forecast group, and 20% in the representation
+group. Fig. S17 shows examples.
+The forecast is correct, but the plan leaves too little mar-
+gin (a, d). The scene memory holds the road user, and a safe
+candidate exists in every collision scene. This group con-
+tains 81% of the collisions with stopped road users, whose
+speed, rounded to the nearest 0.1 m/s, is below 0.5 m/s. In
+(a), GSF keeps the van in place. The selected plan travels
+6.7 m and clips the corner of the van at +2.6 s, where the
+human driver travels 2.5 m. LSP gives this plan an NC of
+0.99 and a progress score of 0.97. A candidate that stops
+after 5.3 m receives 1.00 and 0.91. In 90% of the collisions
+in this group, the selected plan is longer than the safe can-
+didate that LSP rates highest. In (d), the plan takes a right
+turn faster than the human driver and leaves the drivable
+area by up to 0.7 m. The current frame marks this location
+as outside the drivable area, as in 19% of the departures, and
+LSP predicts a DAC of 0.98. This is the balance between
+26
+
+
+camera
+GaussPilot plan at t0
+real
++1 s
++2 s
++3 s
++4 s
+BEV
+GSF forecast
+Δ +0.1 m
+Δ +1.0 m
+Δ +0.9 m
+camera
+real
+BEV
+GSF forecast
+Δ −0.6 m
+Δ −0.6 m
+Δ −0.6 m
+camera
+real
+BEV
+GSF forecast
+Δ +0.2 m
+Δ −0.4 m
+Δ −0.0 m
+camera
+real
+BEV
+GSF forecast
+Δ +0.2 m
+Δ −0.1 m
+camera
+real
+BEV
+GSF forecast
+Δ +0.0 m
+Δ −0.3 m
+Δ −1.0 m
+Δ +0.0 m
+(a) Car following
+small error
+(b) Following a bus
+small error
+(c) Oncoming vehicle
+small error
+(d) Left curve
+small error
+(e) Left turn, rain
+small error
+Figure S10. Scenes with a small forecast error. As in Fig. 5 of the main paper, the left column shows the selected trajectory (green), the
+other candidates, and the logged human trajectory (dotted blue) at t0. The other columns show the front-camera images and GSF forecasts
+from +1 to +4 s. Orange marks forecast Gaussians on decoded vehicles. Black boxes show annotated road users. The thick box marks the
+vehicle we analyze. A negative value means the forecast falls behind the vehicle.
+27
+
+
+camera
+GaussPilot plan at t0
+real
++1 s
++2 s
++3 s
++4 s
+BEV
+GSF forecast
+Δ −0.6 m
+Δ −0.2 m
+Δ +1.4 m
+Δ +2.9 m
+camera
+real
+BEV
+GSF forecast
+Δ +0.1 m
+Δ −0.1 m
+Δ +2.1 m
+Δ −4.8 m
+camera
+real
+BEV
+GSF forecast
+Δ +3.7 m
+Δ +1.5 m
+Δ −3.5 m
+Δ −3.8 m
+camera
+real
+BEV
+GSF forecast
+Δ −0.2 m
+Δ −1.3 m
+Δ −3.2 m
+Δ −1.5 m
+camera
+real
+BEV
+GSF forecast
+Δ +4.7 m
+Δ +4.5 m
+Δ +4.4 m
+Δ +4.9 m
+(a) Car following
+moderate error
+(b) Dense traffic
+moderate error
+(c) Left curve
+moderate error
+(d) Left turn
+moderate error
+(e) Left turn, night
+moderate error
+Figure S11. Scenes with a moderate forecast error. The layout follows Fig. S10. The marked vehicle remains visible in the decoded
+forecast, but its position is off by several meters at later times.
+28
+
+
+camera
+GaussPilot plan at t0
+real
++1 s
++2 s
++3 s
++4 s
+BEV
+GSF forecast
+Δ −6.5 m
+Δ −8.7 m
+missed
+camera
+real
+BEV
+GSF forecast
+Δ −4.2 m
+Δ −9.8 m
+missed
+missed
+camera
+real
+BEV
+GSF forecast
+Δ −2.4 m
+missed
+missed
+missed
+camera
+real
+BEV
+GSF forecast
+Δ −1.9 m
+missed
+missed
+camera
+real
+BEV
+GSF forecast
+Δ −1.7 m
+missed
+missed
+missed
+(a) Adjacent lane, rain
+large error
+(b) Dense traffic
+large error
+(c) Lead vehicle turns
+forecast lost
+(d) Left turn
+forecast lost
+(e) Right turn
+forecast lost
+Figure S12. Scenes with a large forecast error. The layout follows Fig. S10. In (a) and (b), ∆exceeds 4 m before the marked vehicle
+disappears from the decoded forecast at +3 s. In (c) through (e), it disappears at +2 s. The label then reads missed.
+29
+
+
+camera
+GaussPilot plan at t0
+real
++1 s
++2 s
++3 s
++4 s
+BEV
+GSF forecast
+Δ +5.0 m
+Δ +5.0 m
+Δ +4.6 m
+Δ +10.9 m
+LSP attention
+25%
+GSF forecast
+5%
+7%
+8%
+15%
+vehicle probability
+100%
+GSF forecast
+100%
+100%
+100%
+17%
+12
+25
+40
+55
+70
+85 100%
+attention, % of panel peak (tag: share on frame)
+2
+5
+10
+20
+38
+100%
+vehicle probability (tag: in marked box)
+(a) Adjacent lane
+forecast ahead
+camera
+GaussPilot plan at t0
+real
++1 s
++2 s
++3 s
++4 s
+BEV
+GSF forecast
+Δ +0.2 m
+Δ −0.2 m
+Δ −5.4 m
+Δ −6.2 m
+LSP attention
+28%
+GSF forecast
+5%
+7%
+6%
+22%
+vehicle probability
+100%
+GSF forecast
+100%
+100%
+99%
+75%
+12
+25
+40
+55
+70
+85 100%
+attention, % of panel peak (tag: share on frame)
+2
+5
+10
+20
+38
+100%
+vehicle probability (tag: in marked box)
+(b) Intersection
+forecast behind
+Figure S13. Position errors for moving vehicles. The layout follows Fig. S4. In (a), the marked vehicle in the adjacent lane accelerates
+from 1.8 to 5.2 m/s. The forecast places it 5 m too far ahead. At +4 s, the error reaches 10.9 m and Pveh in its annotated box is 17%. In
+(b), the marked vehicle starts moving at an intersection. The forecast falls 5.4 m behind at +3 s and 6.2 m behind at +4 s. At +4 s, Pveh in
+its box is 75%. The selected trajectory has a PDMS of 1 in both scenes.
+30
+
+
+camera
+GaussPilot plan at t0
+real
++1 s
++2 s
++3 s
++4 s
+BEV
+GSF forecast
+Δ −0.0 m
+Δ −0.0 m
+Δ −8.7 m
+Δ −10.2 m
+LSP attention
+23%
+GSF forecast
+6%
+8%
+8%
+18%
+vehicle probability
+100%
+GSF forecast
+100%
+95%
+3.9%
+0.2%
+12
+25
+40
+55
+70
+85 100%
+attention, % of panel peak (tag: share on frame)
+2
+5
+10
+20
+38
+100%
+vehicle probability (tag: in marked box)
+(a) Intersection
+forecast lost
+camera
+GaussPilot plan at t0
+real
++1 s
++2 s
++3 s
++4 s
+BEV
+GSF forecast
+Δ −5.0 m
+Δ −4.9 m
+Δ −7.4 m
+missed
+LSP attention
+32%
+GSF forecast
+6%
+5%
+8%
+12%
+vehicle probability
+100%
+GSF forecast
+99%
+64%
+8.3%
+7.4%
+12
+25
+40
+55
+70
+85 100%
+attention, % of panel peak (tag: share on frame)
+2
+5
+10
+20
+38
+100%
+vehicle probability (tag: in marked box)
+(b) Curve
+forecast lost
+Figure S14. Moving vehicles that GSF loses. The layout follows Fig. S4. In (a), the vehicle next to the ego vehicle starts moving and
+reaches 4.8 m/s. GSF predicts that it stays in place. At +3 s, Pveh in its annotated box is 4%. At +4 s, the score falls below 1%. In (b), the
+marked vehicle accelerates from 2.8 to 7.6 m/s on a curve. The forecast falls 5 to 7 m behind and loses the vehicle at +4 s. The peak Pveh
+in its box is 8% at +3 s and 7% at +4 s. The selected trajectory has a PDMS of 1 in both scenes.
+31
+
+
+camera
+GaussPilot plan at t0
+real
++1 s
++2 s
++3 s
++4 s
+BEV
+GSF forecast
+LSP attention
+17%
+GSF forecast
+5%
+9%
+10%
+12%
+vehicle probability
+100%
+GSF forecast
+100%
+92%
+36%
+35%
+12
+25
+40
+55
+70
+85 100%
+attention, % of panel peak (tag: share on frame)
+2
+5
+10
+20
+38
+100%
+vehicle probability (tag: in marked box)
+(a) Row of parked vehicles
+below threshold
+camera
+GaussPilot plan at t0
+real
++1 s
++2 s
++3 s
++4 s
+BEV
+GSF forecast
+LSP attention
+25%
+GSF forecast
+10%
+7%
+6%
+9%
+vehicle probability
+100%
+GSF forecast
+100%
+45%
+27%
+13%
+12
+25
+40
+55
+70
+85 100%
+attention, % of panel peak (tag: share on frame)
+2
+5
+10
+20
+38
+100%
+vehicle probability (tag: in marked box)
+(b) Parked vehicle, night
+below threshold
+Figure S15. Stationary vehicles below the decoding threshold. The layout follows Fig. S6. In both scenes, the ego vehicle passes the
+parked vehicle within the first two seconds. The decoder misses the vehicle at +3 and +4 s. At these two times, Pveh in its box is 36% and
+35% in (a), and 27% and 13% in (b). The selected trajectory has a PDMS of 1 in both scenes.
+32
+
+
+camera
+GaussPilot plan at t0
+real
++1 s
++2 s
++3 s
++4 s
+BEV
+GSF forecast
+LSP attention
+23%
+GSF forecast
+7%
+6%
+9%
+11%
+vehicle probability
+100%
+GSF forecast
+100%
+100%
+100%
+100%
+12
+25
+40
+55
+70
+85 100%
+attention, % of panel peak (tag: share on frame)
+2
+5
+10
+20
+38
+100%
+vehicle probability (tag: in marked box)
+(a) Slow lead vehicle
+collision
+camera
+GaussPilot plan at t0
+real
++1 s
++2 s
++3 s
++4 s
+BEV
+GSF forecast
+Δ +0.7 m
+Δ +2.7 m
+Δ +6.5 m
+Δ +10.2 m
+LSP attention
+25%
+GSF forecast
+5%
+7%
+7%
+18%
+vehicle probability
+100%
+GSF forecast
+100%
+100%
+0.0%
+0.0%
+12
+25
+40
+55
+70
+85 100%
+attention, % of panel peak (tag: share on frame)
+2
+5
+10
+20
+38
+100%
+vehicle probability (tag: in marked box)
+(b) Lead vehicle stops
+collision
+Figure S16. Two collisions in the random sample. The layout follows Fig. S4. In (a), the lead vehicle moves only 0.6 m in four seconds,
+so we omit the displacement label as in Fig. S6. GSF predicts that it stays in place. The peak Pveh in its box is 100% at every forecast
+time. The selected trajectory closes the gap, and the simulated ego vehicle hits the lead vehicle at +3.9 s. In (b), the lead vehicle slows
+from 1.8 m/s to a stop. GSF places it 10.2 m too far ahead at +4 s. The peak Pveh in its annotated box is 0% from +3 s onward. In both
+scenes, LSP predicts a no-collision score of 1.00 for the selected trajectory.
+33
+
+
+camera
+GaussPilot plan at t0
+real
++1 s
++2 s
++3 s
++4 s
+BEV
+LSP: NC 0.99
+GSF forecast
+Δ −0.2 m
+Δ −0.0 m
+Δ +0.4 m
+collision +2.6 s
+Δ +0.5 m
+camera
+real
+BEV
+LSP: NC 1.00
+GSF forecast
+missed
+missed
+missed
+collision +2.6 s
+missed
+camera
+real
+BEV
+LSP: NC 0.99
+GSF forecast
+collision +3.7 s
+camera
+real
+BEV
+LSP: DAC 0.98
+GSF forecast
+off-road +3.3 s
+2%
+5%
+10%
+20%
+38%
+100%
+forecast probability that a cell is a vehicle (line: detection threshold)
+(a) Stopped lead vehicle
+forecast correct
+(b) Oncoming car turns
+forecast lost
+(c) Traffic cone
+static object
+(d) Right turn
+runs wide
+Figure S17. Failure cases. As in Fig. 5 of the main paper, the first column shows the selected plan (green) and the recorded human
+trajectory (dotted blue) at t0. The remaining columns show the logged camera views and GSF forecasts from +1 to +4 s. Black boxes
+show annotated road users. Blue shading shows the cross-attention of the LSP waypoint query at each time. Purple shows the vehicle
+probability Pveh implied by the decoder score in each cell (Eq. (S7)). Orange marks Gaussians whose vehicle score exceeds the detection
+threshold. The red star marks the failure location, and the red box shows the simulated ego vehicle at that time. The red label at t0 gives
+the predicted sub-score for the selected plan. In (c), the orange triangle marks the traffic cone.
+collision-related metrics and ego progress described in the
+Limitations of the main paper.
+Future direction: the agentic, multi-model framework
+proposed in the main paper, with evaluators specialized for
+different driving modes. An LSP for dense or stopped traffic
+could weigh clearance above progress, using the obstacles
+that the scene memory already holds. A simple first step is a
+risk-sensitive aggregation of the LSP sub-scores that weighs
+the safety terms more strongly than Φ.
+Forecast with a single future loses a moving road user
+(b). GSF predicts one future per scene (Eqs. (1) and (2) of
+the main paper). When the next move of a road user is still
+open at t0, this single future can pick the wrong outcome,
+and then the decoder detects little vehicle evidence at the
+road user’s true location. In (b), an oncoming car may go
+straight or turn across the ego lane. It is clearly seen at t0
+(Pveh = 0.98). GSF forecasts that it does not turn. The car
+turns, and from +1 s onward Pveh at its true position is at
+most 0.01. LSP finds an empty path and predicts an NC of
+1.00. This group accounts for 58% of the collisions with
+moving road users. A stationary vehicle below the thresh-
+old still leaves graded evidence in the tokens (Sec. D.3),
+whereas the forecast of a moving road user in the wrong di-
+rection may leave little evidence for the decoder at its true
+location.
+34
+
+
+Future direction: a GSF that predicts several possible fu-
+tures, so that moving road users also keep graded evidence.
+For example, for the oncoming car in (b), one future would
+keep it on its lane and another would let it turn, each with its
+own likelihood. LSP already attends to all forecast frames,
+so a path that crosses any likely future would receive a lower
+score.
+Neither the current frame nor the forecast shows the
+failure location (c). For 73% of the road users in this group,
+the road user is still outside the area that the current frame
+covers at t0. All 11 static-object scenes fall in this group.
+The objects are cones and generic objects smaller than 1 m,
+and the decoder identifies none of them as static. In (c), the
+ego vehicle clips a traffic cone at +3.7 s, and LSP predicts
+an NC of 0.99. Across all candidates that hit a static ob-
+ject, the mean predicted NC is 0.57, close to the 0.5 that the
+simulator assigns. This suggests that LSP has learned the
+penalty and lacks the evidence in these scenes. In 81% of
+the departures, the decoded drivable area still contains the
+location where the plan leaves it, and half of the departures
+cross the boundary by at most 0.2 m.
+Future direction: a scene representation with a longer
+range ahead of the ego vehicle and finer geometry near the
+driving corridor, so that distant road users, objects below
+1 m, and road boundaries enter the scene memory.
+35

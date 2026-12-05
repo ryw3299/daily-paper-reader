@@ -1,0 +1,4678 @@
+PACR: Physics-Aware Constraint Regularization for Bridging the
+Planning-to-Execution Gap in End-to-End Autonomous Driving
+Zhuding Liang1
+Tianyi Yan1*
+Xingtai Gui1
+Jikai Wang2
+Jiahao Gong2
+Feiyang Tan2
+Cheng-zhong Xu1
+Jianbing Shen1 B
+1State Key Laboratory of Internet of Things for Smart City, University of Macau
+2Afari Intelligent Drive
+Abstract
+Imitation learning teaches end-to-end autonomous driving
+planners where to go, but does not force their predicted
+motions to stay within vehicle and road capabilities. Conse-
+quently, geometrically accurate trajectories can still demand
+accelerations or steering actions that the execution system
+cannot realize. Existing remedies are typically architec-
+turally intrusive and environment-rigid, altering inference
+pipelines while overlooking varying vehicle platforms and
+road friction. To bridge this planning-to-execution gap, we
+propose PACR (Physics-Aware Constraint Regularization),
+a plug-and-play framework that explicitly aligns trajectory
+demands with vehicle–road capability limits. By normalizing
+analytically reconstructed motion and actuation demands
+against target capability limits, PACR establishes a unified
+feasibility boundary at ρ = 1. Rather than suppressing mo-
+tion indiscriminately, PACR selectively penalizes only local
+violations, preserving full driving agility within the capabil-
+ity while guiding the planner toward physically executable
+plans. To verify its closed-loop benefits across diverse exe-
+cution environments, we further build Bench2Drive-PACR
+across multiple vehicle platforms and road-friction condi-
+tions. Experiments on Bench2Drive-PACR and NAVSIM
+show that PACR reduces physical violations and relieves
+controller saturation, translating improved planning feasi-
+bility into superior trajectory tracking and higher driving
+scores.
+1. Introduction
+Learning-based planning is advancing end-to-end au-
+tonomous driving toward direct trajectory prediction [14,
+15, 34], achieving strong performance in standard open-loop
+and closed-loop evaluations [5, 7, 22]. However, match-
+ing expert geometry does not guarantee physical executabil-
+*Project Lead.
+BCorresponding author: Jianbing Shen.
+Figure 1. Bridging the planning-to-execution gap with PACR.
+(a) Given the same planned turning trajectory, a maneuver faith-
+fully tracked by the Passenger car exceeds the physical limits of
+a longer-wheelbase Van, causing severe execution drift onto the
+road shoulder (red box). (b) When transferred from the default
+setting (Passenger & Clear) to capability constrained environments
+(Van and low-friction Heavy Rain), a representative SOTA plan-
+ner (DiffAD [50], gray) suffers near-total Physical Violation Rates
+(∼99% PVR) and a sharp Driving Score (DS) drop. Integrat-
+ing PACR (teal) substantially cuts physical violations and boosts
+closed-loop driving, achieving up to +8.1 DS and 2.3× Success
+Rate (SR). (c) Unlike prior methods that couple architecturally in-
+trusive control/dynamics modules with environment-rigid assump-
+tions, PACR acts as a training-only, plug-and-play regularizer over
+various vehicle–road settings, selectively penalizing boundary vio-
+lations (ρ > 1) while preserving motion agility (ρ ≤1) with zero
+inference overhead.
+ity [13, 43, 47]: a time-parameterized trajectory dictates
+underlying acceleration, jerk, and steering demands [28, 53],
+whereas the physical capabilities available to realize them
+vary substantially across vehicle platforms and road condi-
+tions [46, 54]. When trajectory-induced demands exceed
+vehicle–road capability limits, downstream controllers can-
+not faithfully track the planned motion, exposing a critical
+1
+arXiv:2612.03194v1  [cs.RO]  2 Dec 2026
+
+
+planning-to-execution gap [51, 58]. For example, a smooth
+turning maneuver tracked by a Passenger car can exceed
+the physical limits of a longer-wheelbase Van and cause
+severe drift onto the road shoulder (Fig. 1(a)), leading to
+sharp performance degradation on capability constrained
+vehicles or low-friction wet roads (Fig. 1(b)). Reliable cross-
+environment driving therefore requires planners to account
+for a fundamental relationship: what physical demands does
+a planned trajectory impose, and can the execution system
+supply them?
+Despite this necessity, existing planning models and eval-
+uation benchmarks struggle to flexibly account for the execu-
+tion environment [25]. On the modeling side, learned plan-
+ners are typically trained on pure geometric imitation [9, 16]
+or generic comfort penalties that suppress motion indiscrim-
+inately without accounting for target vehicle dynamics or
+surface friction [35, 52]. Recent efforts attempt to narrow
+the planning-to-execution gap, either by altering output inter-
+faces to predict low-level control actions [21, 26, 55] or by
+embedding differentiable motion models into the decoding
+pipeline [40, 47, 57]. However, as shown in Fig. 1(c), they
+remain limited in two key aspects. First, they are architec-
+turally intrusive and cannot be plugged directly into standard
+waypoint-based planners. Second, they remain environment
+rigid: vehicle parameters are typically fixed without explic-
+itly modeling how road friction reshapes execution limits.
+On the evaluation side, popular benchmarks fail to expose
+these physical mismatches [29]. Open-loop protocols evalu-
+ate trajectories purely through geometric displacement and
+collision metrics, entirely detached from physical realiza-
+tion [11, 32, 33]. Even closed-loop benchmarks generally
+assume a fixed vehicle platform on idealized high-friction
+roads [3], and rely on task-level outcomes (e.g., route suc-
+cess rate) [4, 59] where low-level controller compensation
+can mask physically infeasible plans [18, 56].
+To bridge this gap, we propose PACR (Physics-Aware
+Constraint Regularization), a plug-and-play regularization
+method built upon a unified physical demand–supply for-
+mulation that makes the relationship between trajectory de-
+mands and execution capabilities explicit for planner learn-
+ing. Specifically, we reconstruct continuous acceleration,
+jerk, steering-angle, and steering-rate demands from pre-
+dicted waypoints and normalize them against the target
+vehicle–road supply limits. This establishes dimensionless
+demand–supply ratios with a shared feasibility boundary at
+ρ = 1, directly pinpointing where and how a plan exceeds
+physical limits. Rather than indiscriminately suppressing
+motion, PACR converts only the local violations above the
+feasibility boundary (ρ > 1) into training penalties. Com-
+bined with imitation objectives in a training-only manner
+(Fig. 1(c)), PACR preserves full motion agility within valid
+physical limits (ρ ≤1) while guiding the planner to generate
+physically executable trajectories with zero inference over-
+head. Furthermore, aggregating these demand–supply ratios
+naturally yields trajectory-level demand–supply scales sc,
+directly quantifying how a plan’s executability shifts across
+diverse vehicle profiles and road conditions.
+To rigorously verify that PACR respects changing phys-
+ical limits and translates planning feasibility into closed-
+loop driving benefits, we construct Bench2Drive-PACR, a
+physics-aware closed-loop evaluation benchmark built upon
+Bench2Drive [22] across diverse vehicle configurations and
+road-friction conditions. Alongside standard driving metrics,
+we introduce three fine-grained metrics: Physical Violation
+Rate (PVR), Controller Saturation Rate (CSR), and Plan
+Tracking Residual (PTR), to trace the complete chain from
+model outputs and control processes to realized vehicle mo-
+tion.
+Extensive experiments on Bench2Drive-PACR and real-
+world NAVSIM [7] show that PACR consistently improves
+diverse end-to-end planning architectures across vehicle–
+friction settings. By selectively suppressing physical vi-
+olations without the overly conservative behavior of non-
+selective demand regularization, PACR systematically low-
+ers PVR, relieves CSR, and tightens PTR, translating into
+substantial closed-loop gains across capability constrained
+platforms and wet roads (up to +8.1 DS and 2.3× SR;
+Fig. 1(b)).
+Our main contributions are summarized as follows:
+• We propose PACR, a plug-and-play physics-aware con-
+straint regularization grounded in a unified demand–supply
+formulation, which selectively penalizes above feasibility
+boundary violations to train physically executable planners
+without restricting motion freedom within the capability
+limits.
+• We construct Bench2Drive-PACR alongside a suite of
+physics-aware metrics, bringing diverse vehicle platforms
+and road-friction conditions into closed-loop evaluation to
+systematically verify the planning-to-execution chain.
+• Experiments demonstrate that PACR significantly reduces
+physical violations and controller saturation, consistently
+improving plan–motion consistency and driving perfor-
+mance across various execution environments.
+2. Related Works
+2.1. Physics-Aware End-to-End Planning
+Mainstream end-to-end planners predict discrete time-
+indexed waypoints via geometric imitation alongside spatial
+safety losses [10, 15, 32, 45], often overlooking underlying
+actuation limits. While auxiliary comfort regularizers penal-
+ize large acceleration, jerk, or curvature [20, 38, 41, 48], they
+lack an explicit capability boundary and suppress motion
+indiscriminately across the feasible space.
+Recent studies have integrated control actions or vehi-
+cle dynamics into the end-to-end architecture to explicitly
+2
+
+
+Figure 2. Overview of physics-aware planning through our PACR. (a) Physics information construction: Discrete planned waypoints
+are interpolated into a continuous cubic-spline reference p(t). Analytic derivatives and vehicle mapping parameters construct the physics
+demand D, while vehicle limits and road friction define the supply boundary Bc, yielding the unified demand–supply representation ρ.
+(b) Demand vs. supply analysis: (1) The g–g boundary comparison plots lateral and longitudinal acceleration demands against effective
+supply boundaries [36], showing that the same trajectory remains fully feasible on a dry road (blue points) but incurs violations on a wet
+road (red points) as reduced friction shrinks the boundary. (2) Demand–supply ratios (ρa, ρj, ρδ, ρ ˙δ) normalize per channel onto a shared
+feasibility boundary at ρ = 1, with orange regions highlighting violations. (c) Training and evaluation: (1) PACR converts local boundary
+violations into training signals, penalizing only demand–supply ratios above ρ = 1 while preserving motion freedom within valid limits. (2)
+Cross-configuration heatmap aggregates ρ into trajectory-level demand–supply scales sc, revealing how the same trajectory is feasible under
+some vehicle–road configuration (green, sc ≤1) yet becomes infeasible under more constrained ones (orange, sc > 1).
+narrow the planning-to-execution gap. They add low-level
+actuation heads [2, 55] or embed differentiable motion mod-
+els and guided samplers into decoding: Rodr´ıguez-Vidal
+et al. [40] map predicted controls to waypoints via an ana-
+lytic motion model, DIVA [51] and CorDriver [57] adopt
+kinematic planning layers, and FeaXDrive [47] injects cur-
+vature and map guidance into trajectory diffusion. However,
+these designs alter the inference pipeline and typically as-
+sume fixed vehicle parameters without modeling shifting
+vehicle–road limits [30, 37]. In contrast, PACR acts purely
+as a training-only regularizer on standard waypoint outputs,
+selectively penalizing violations beyond target vehicle–road
+limits without modifying the inference architecture or re-
+stricting valid motion agility.
+2.2. Planning Evaluation and Benchmarks
+Open-loop and pseudo-closed-loop benchmarks [5–7, 44]
+rely on geometric displacement or kinematic scoring without
+low-level controllers or vehicle–road dynamics, failing to
+reflect real-time tracking degradation [31]. Full closed-loop
+benchmarks [8, 22] incorporate physics engines and feed-
+back control, yet remain largely static in physical execution
+conditions [60], typically evaluating a single passenger car
+while treating precipitation mainly as visual rendering with-
+out altering tire–road friction. Moreover, standard outcome
+metrics (e.g., DS and SR) [8, 22] allow saturated feedback
+controllers to partially mask infeasible plans until severe
+tracking drift or collisions occur [42, 58]. To address these
+blind spots, we construct Bench2Drive-PACR by introducing
+diverse vehicle platforms and weather-coupled road-friction
+conditions with fine-grained execution metrics (PVR, CSR,
+PTR) that systematically trace how planning feasibility trans-
+lates into relieved controller saturation and accurate motion
+tracking.
+3. PACR: Physics-Aware Constraint Regular-
+ization
+As illustrated in Fig. 2, PACR bridges the planning-to-
+execution gap via a unified physical demand–supply for-
+mulation. Specifically, we interpolate discrete planned way-
+points into a continuous reference (Sec. 3.2) to reconstruct
+multi-channel physical demands (Sec. 3.3), and normalize
+them against target vehicle–road supply limits into unified
+3
+
+
+demand–supply ratios with a shared feasibility boundary at
+ρ = 1 (Sec. 3.4; Fig. 2(a)–(b)). This representation supports
+both selective violation regularization (ρ > 1) during train-
+ing and cross-configuration executability assessment during
+evaluation (Sec. 3.5; Fig. 2(c)).
+3.1. Problem Formulation
+Given an input representation z, a learned planner fw pa-
+rameterized by w predicts P two-dimensional waypoints
+P = fw(z) ∈RP ×2, where pi = (xi, yi)⊤corresponds
+to uniform time nodes ti = t0 + i∆t (i = 0, . . . , P −1,
+∆t > 0). Let c = (V, R) denote a target vehicle–road
+configuration, where V specifies vehicle demand-mapping
+parameters and capability limits, and R defines road friction.
+Our framework serves two coupled goals: (i) for training,
+constructing a differentiable regularizer LPACR under an an-
+chor configuration c⋆so gradients propagate to w to suppress
+out-of-bound demands without restricting valid motion; and
+(ii) for evaluation across a configuration set C, yielding a
+dimensionless demand–supply scale sc for any c ∈C, where
+sc ≤1 indicates full physical feasibility and sc > 1 indicates
+a violation.
+3.2. Continuous Reference Construction
+Discrete waypoints fix positions only at isolated times, leav-
+ing velocity, acceleration, and jerk ambiguous across differ-
+ent connecting paths. For consistent demand reconstruc-
+tion, we interpolate waypoints with cubic splines using
+low-degree polynomials, avoiding the velocity jumps of
+piecewise-linear paths.
+In fixed time nodes, natural cu-
+bic splines minimize the integrated squared second deriva-
+tive [1, 17]. For a time-parameterized trajectory, this directly
+corresponds to grounding geometric smoothness in minimal
+acceleration effort.
+However, natural splines enforce zero endpoint accelera-
+tions, which rarely holds over receding planning windows.
+To allow nonzero endpoint accelerations, we adopt not-a-
+knot boundary conditions with continuous third derivatives
+at the first and last interior nodes:
+...p(t−
+1 ) = ...p(t+
+1 ),
+...p(t−
+P −2) = ...p(t+
+P −2)
+(1)
+where (−) and (+) denote left- and right-hand limits. Apply-
+ing the not-a-knot spline operator Snak over I = [t0, tP −1]
+gives:
+p(t) = Snak
+ {(ti, pi)}P −1
+i=0
+
+,
+p(ti) = pi
+(2)
+The resulting trajectory p(t) = (x(t), y(t))⊤maintains con-
+tinuous position, velocity, and acceleration across I, with
+piecewise analytic derivatives up to third order. On a fixed
+time grid, spline derivatives are differentiable with respect to
+the input waypoints, enabling analytic demand computation
+and gradient backpropagation without finite differencing.
+3.3. Physics Demand Construction
+Given p(t), we compute physical tracking demands ana-
+lytically without using road friction or vehicle capability
+limits. Acceleration and jerk depend solely on p(t), whereas
+steering-angle and steering-rate demands also incorporate
+vehicle mapping parameters θV = (L(V ), Kus(V )) (wheel-
+base and understeer gradient). Omitting t, we define each
+channel at nonzero speed v = ∥˙p∥2 as follows.
+Acceleration demand. With unit tangent and normal
+vectors e∥and e⊥, longitudinal, lateral, and combined accel-
+erations are:
+a∥= ¨p · e∥,
+a⊥= ¨p · e⊥,
+acomb =
+q
+a2
+∥+ a2
+⊥
+(3)
+Jerk demand. Longitudinal and lateral jerk are the time
+derivatives of acceleration components. Because the frame
+rotates over time, we need rotating-frame corrections besides
+projecting the third derivative of the reference:
+j∥= ˙a∥= ...p · e∥+ ra⊥,
+j⊥= ˙a⊥= ...p · e⊥−ra∥(4)
+where r = vκ is the trajectory heading rate and κ = a⊥/v2
+is the signed curvature.
+Steering actuation demand. We combine a geometric
+steering relationship and a linear understeer correction to
+convert reference motion into vehicle steering requirements
+[39]:
+δ = arctan(L(V ) · κ) + Kus(V ) · a⊥
+˙δ =
+L(V )
+1 + (L(V ) · κ)2 ˙κ + Kus(V ) · j⊥
+(5)
+Finally, the demand vector is
+D(t; θV ) =
+
+a∥, a⊥, j∥, j⊥, δ, ˙δ
+⊤
+(6)
+During computation, we clamp speed denominators by ε and
+set demands to zero when v ≤ε.
+3.4. Demand–Supply Formulation
+For a vehicle–road configuration c = (V, R), we combine
+vehicle limits: driving acceleration ¯A+
+∥(V ), braking mag-
+nitude ¯A−
+∥(V ), and lateral acceleration ¯A⊥(V ) with road
+friction µ(R) and gravity g:
+A±
+∥(c) = min
+
+¯A±
+∥(V ), µ(R) · g
+
+,
+A⊥(c) = min
+  ¯A⊥(V ), µ(R) · g
+
+(7)
+Together with vehicle’s jerk, steering-angle, and steering-rate
+limits (JV , ∆V , ΩV ), the supply boundary is:
+Bc =
+
+A+
+∥(c), A−
+∥(c), A⊥(c), JV , ∆V , ΩV
+
+(8)
+Decoupling motion demands from environment supply iso-
+lates what the trajectory requires from what the vehicle–road
+system can provide.
+4
+
+
+Figure 3. Bench2Drive-PACR integrates (a) diverse vehicle platforms and (b) weather-coupled road friction multipliers into (c) 880 closed-
+loop evaluation episodes, evaluated across (d) a three-stage physics-aware execution chain from planning and control to realized motion. In
+(b), Precip. denotes the CARLA [12] precipitation parameter and slashes (/) list the respective values for Light and Light-to-Moderate Rain.
+Normalizing demands against supply yields four dimen-
+sionless demand–supply ratios. Specifically, the accelera-
+tion channel uses an effective acceleration ellipse, selecting
+driving or braking limits based on the sign of longitudinal
+acceleration:
+ρa(t; c) =
+s a∥(t)
+A∥(t; c)
+2
++
+ a⊥(t)
+A⊥(c)
+2
+,
+A∥(t; c) =
+(
+A+
+∥(c),
+a∥(t) ≥0,
+A−
+∥(c),
+a∥(t) < 0
+(9)
+The other channels are defined as:
+ρj(t; c) = max
+ |j∥(t)|, |j⊥(t)|
+
+JV
+,
+ρδ(t; c) = |δ(t; θV )|
+∆V
+,
+ρ ˙δ(t; c) = | ˙δ(t; θV )|
+ΩV
+(10)
+The unified instantaneous demand–supply vector is then:
+ρ(t; c) =
+
+ρa(t; c), ρj(t; c), ρδ(t; c), ρ ˙δ(t; c)
+⊤
+(11)
+with demand–supply ratios ρ = 1 serving as a shared feasi-
+bility boundary: ρ ≤1 stays within supply limits, whereas
+ρ > 1 indicates physical violations.
+3.5. Physics-Aware Training and Evaluation
+PACR for planner training. During training, we evaluate
+the instantaneous demand–supply ratios ρ(t; c⋆) over a dis-
+crete set of sampling times Ts = {τm}S
+m=1 ⊂I to guide
+the planner toward physically executable predictions. Rather
+than suppressing motion globally, PACR selectively penal-
+izes local feasibility boundary violations across all sampling
+steps:
+LPACR = 1
+S
+S
+X
+m=1
+[max(0, max(ρ(τm; c⋆)) −1)]2
+(12)
+Because the operator max(0, ·) creates a zero-gradient zone
+inside the boundary (ρ ≤1), LPACR penalizes only demands
+that exceed the target boundary, preserving the planner’s
+learned driving agility within valid physical limits. The
+overall training objective is:
+L = Ltask + λPACRLPACR,
+(13)
+where Ltask is the base imitation planning objective and
+λPACR controls the regularization strength.
+Trajectory-level executability and cross-configuration
+assessment. Beyond training, the shared representation
+ρ(t; c) directly supports executability assessment across di-
+verse vehicle–road combinations c ∈C. To quantify the
+worst-case relative demand-to-supply level of an entire tra-
+jectory under combination c, we aggregate the maximum
+demand–supply ratio across all channels and sampling times:
+sc =
+max
+m=1,...,S max(ρ(τm; c))
+(14)
+Here, sc ≤1 means all evaluated demands remain within
+the target supply boundary, whereas sc > 1 indicates a
+boundary violation. Accordingly, we define trajectory-level
+executability under combination c as:
+Feasible(P; c) ⇐⇒sc ≤1
+(15)
+Evaluating sc across c ∈C reveals how a trajectory’s feasibil-
+ity shifts over different vehicle platforms and road conditions,
+while holding c⋆fixed provides a standardized physical ruler
+to compare different planners.
+4. Bench2Drive-PACR: Physics-Aware Closed-
+Loop Evaluation
+To rigorously verify whether PACR respects shifting phys-
+ical limits and translates planning feasibility into closed-
+loop driving benefits, we construct Bench2Drive-PACR
+(Fig. 3) upon the 220 multi-ability interactive routes of
+Bench2Drive [22]. Expanding evaluation across diverse
+5
+
+
+vehicle platforms and weather-coupled road friction, all set-
+tings share a single fixed downstream controller without
+configuration-specific retuning, ensuring that execution qual-
+ity directly reflects the physical suitability of planned trajec-
+tories across the planning-to-execution chain.
+4.1. Vehicle–Road Configurations
+Diverse vehicle platforms. Beyond the default Passenger
+sedan, we introduce three additional platforms spanning dis-
+tinct actuation and dynamic profiles (Fig. 3(a)): Micro (lower
+propulsion power, much shorter wheelbase), Performance
+(stronger acceleration/braking, neutral steering response),
+and Van (heavy body, extended wheelbase). All platforms
+retain the native physics of their CARLA [12] blueprints
+(detailed in the supplementary material), with unchanged
+camera intrinsics and orientations adapted only in mount-
+ing positions. Evaluating all 220 routes per platform yields
+4 × 220 = 880 closed-loop episodes per model (Fig. 3(c)).
+Weather-coupled road friction. Rather than treating
+rain solely as a visual perturbation as in Bench2Drive [22],
+we couple road friction directly to each route’s precipitation
+level (Fig. 3(b)). Specifically, the 220 routes are partitioned
+into five conditions: Clear, Light Rain, Light-to-Moderate
+Rain, Moderate Rain, and Heavy Rain, with road-friction
+multipliers scaling from 1.00 down to 0.35. Multipliers are
+applied to the tire-friction parameters of both the ego and
+surrounding NPC vehicles for scene-wide physical consis-
+tency.
+4.2. Physics-Aware Metrics
+Alongside standard task-level driving scores, we introduce
+a three-stage metric chain (Fig. 3(d)) to trace the complete
+planning-to-execution chain.
+Physical Violation Rate (PVR). Under the executability
+criterion in Eq. (15), PVR measures the fraction of valid
+planning steps Nc whose predicted trajectory Pn violates
+any physical channel across the horizon:
+PVR(c) =
+1
+|Nc|
+X
+n∈Nc
+1 [¬ Feasible(Pn; c)]
+=
+1
+|Nc|
+X
+n∈Nc
+1[sn,c > 1]
+(16)
+PVR directly quantifies how effectively a planner constrains
+its predictions within the target supply boundary.
+Controller Saturation Rate (CSR). Let Ictrl
+c
+be the set
+of valid control steps and bq(un,q) ∈{0, 1} indicate whether
+command un,q hits the saturation bound on control channel
+q ∈Q. CSR measures the frequency of actuator saturation:
+CSR(c) =
+1
+|Ictrl
+c
+|
+X
+n∈Ictrl
+c
+max
+q∈Q bq(un,q)
+(17)
+Table 1. Shared regularization hyperparameters for all PACR-
+regularized variants.
+Hyperparameter
+Symbol
+Value
+Regularization weight
+λPACR
+1.0
+Low-speed threshold
+ε
+2.0 m/s
+Under a fixed controller, lower CSR indicates that planned
+trajectories can be tracked comfortably without forcing ex-
+treme actuator compensation.
+Plan Tracking Residual (PTR). For a plan generated
+at tn with predicted position ˆpn at lookahead horizon h
+and realized vehicle position pn(tn + h), PTR evaluates
+closed-loop plan–motion consistency:
+PTR(c) =
+1
+|Nc|
+X
+n∈Nc
+∥ˆpn −pn(tn + h)∥2
+(18)
+Physically executable plans remain consistent across replan-
+ning cycles and yield low tracking residuals, whereas infea-
+sible demands induce severe execution drift and high PTR.
+Together, PVR, CSR, and PTR form a closed-loop analy-
+sis chain across planning outputs, control processes, and re-
+alized motion. Paired with task-level driving scores, they di-
+rectly verify whether PACR generates physically executable
+plans and converts them into superior closed-loop driving
+performance.
+5. Experiments
+5.1. Experimental Setup
+We evaluate PACR across representative end-to-end au-
+tonomous driving planners. For each baseline, we follow
+its official training settings, including training data splits,
+base task objectives (Ltask), and other settings. To con-
+struct the physics-aware variant (+ PACR), we augment the
+original objective with our constraint regularization LPACR
+(Sec. 3.5). All PACR-regularized models share the same
+regularization hyperparameters summarized in Tab. 1. Re-
+garding the training configuration c⋆, a practical end-to-end
+planner should reliably drive diverse vehicles across varying
+road conditions with a single model, rather than requiring
+costly per-vehicle or per-weather retraining. Meanwhile,
+Bench2Drive’s datasets are collected entirely under a single
+nominal setting: the default Passenger car on high-friction
+Clear roads [22]. Accordingly, c⋆naturally aligns with a
+fixed configuration (Passenger, Clear) during training. For
+evaluation, we directly test the trained checkpoint of each
+model across all vehicle–road configurations to examine its
+cross-environment generalization. All models are trained
+and evaluated on NVIDIA A800 GPUs.
+6
+
+
+Table 2. Bench2Drive-PACR results across vehicle platforms. DT†
+denotes DriveTransformer [23]. Shaded cells mark the relative
+improvement of + PACR over each baseline (
+light green: <
+10%;
+medium green: 10%–30%;
+dark green: > 30%, with
+the + PACR value in bold).
+Vehicle
+Model
+DS ↑
+SR ↑
+PVR ↓
+CSR ↓
+PTR ↓
+Micro
+VAD [24]
+38.95
+15.0
+26.0
+82
+0.71
++ PACR
+49.75
+20.9
+9.7
+83
+0.66
+UniAD [19]
+52.12
+17.7
+50.8
+75
+0.49
++ PACR
+51.36
+18.6
+29.3
+75
+0.49
+DT† [23]
+24.02
+3.2
+95.6
+85
+1.64
++ PACR
+25.83
+4.1
+94.6
+84
+1.64
+DiffAD [50]
+68.09
+38.6
+95.3
+89
+2.18
++ PACR
+70.36
+42.3
+75.6
+90
+2.04
+Passenger
+VAD [24]
+38.88
+15.9
+14.1
+73
+0.63
++ PACR
+44.58
+16.8
+7.0
+73
+0.58
+UniAD [19]
+43.72
+14.5
+28.2
+65
+0.51
++ PACR
+47.82
+15.5
+13.0
+64
+0.49
+DT† [23]
+59.71
+30.5
+82.3
+73
+1.42
++ PACR
+60.65
+33.2
+81.5
+70
+1.33
+DiffAD [50]
+64.08
+29.5
+90.0
+85
+2.45
++ PACR
+64.99
+31.4
+58.0
+84
+2.35
+Performance
+VAD [24]
+41.85
+18.2
+6.7
+70
+0.64
++ PACR
+44.53
+18.6
+3.3
+71
+0.55
+UniAD [19]
+44.92
+13.2
+10.9
+66
+0.50
++ PACR
+47.81
+15.0
+8.2
+66
+0.49
+DT† [23]
+61.16
+32.7
+51.8
+70
+1.41
++ PACR
+61.96
+33.6
+53.5
+66
+1.31
+DiffAD [50]
+61.72
+25.0
+75.5
+84
+2.45
++ PACR
+62.25
+29.5
+36.0
+84
+2.38
+Van
+VAD [24]
+27.50
+6.8
+32.5
+71
+0.55
++ PACR
+37.64
+10.0
+13.2
+71
+0.47
+UniAD [19]
+37.53
+9.5
+56.2
+64
+0.47
++ PACR
+40.00
+10.9
+26.4
+63
+0.48
+DT† [23]
+45.80
+18.2
+94.5
+62
+1.39
++ PACR
+46.55
+19.5
+93.3
+58
+1.31
+DiffAD [50]
+38.11
+8.2
+98.8
+94
+2.18
++ PACR
+43.33
+16.4
+81.6
+88
+2.09
+5.2. Results on Bench2Drive-PACR
+We evaluate all baseline planners and their PACR variants
+on Bench2Drive-PACR across all four vehicle platforms and
+five road-friction conditions. We report official closed-loop
+metrics: Driving Score (DS, a composite score in [0, 100])
+and Success Rate (SR, in %), alongside our physics-aware
+metrics: Physical Violation Rate (PVR, in %), Controller
+Saturation Rate (CSR, in %), and Plan Tracking Residual
+(PTR, in m).
+Cross-vehicle evaluation (Tab. 2). Across all four plan-
+ning paradigms and four vehicle platforms, PACR deliv-
+ers comprehensive improvements in both task-level driving
+scores and underlying execution quality: 1. Plug-and-play
+gains across architectures: Without any architectural mod-
+ification, PACR consistently boosts performance across dif-
+ferent SOTA planners. Even under the native training anchor
+(Passenger), PACR universally improves DS and SR across
+all baselines, demonstrating that enforcing physical feasibil-
+ity directly enhances standard closed-loop driving. 2. Zero-
+shot generalization to diverse vehicles:
+Trained solely
+under the data-native c⋆= (Passenger, Clear) configuration,
+PACR internalizes a generalizable physical motion prior en-
+abling seamless transfer across different vehicle dynamics.
+On capability constrained platforms where baselines suffer
+severe performance drops, PACR achieves remarkable gains:
+boosting DS by +10.80 on the low-power Micro (VAD),
+while doubling DiffAD’s SR on the long-wheelbase Van
+from 8.2% to 16.4%. Meanwhile, on the high-limit Perfor-
+mance coupe, PACR continues to improve DS and SR across
+all models, confirming that our selective penalty (ρ > 1,
+Eq. (12)) preserves full driving agility within valid physi-
+cal limits. 3. Closed-loop verification via physics-aware
+metrics:
+The performance gains are directly explained
+by our analysis chain. First, at the planning level, PACR
+substantially suppresses physical violations (PVR) across
+nearly all model–vehicle pairs. Second, at the control level,
+these more feasible plans relieve the controller burden by up
+to 6.4% CSR on the most demanding Van platform. Note
+that Bench2Drive’s default PID controller frequently hits
+saturation bounds even during nominal maneuvers, keeping
+CSR persistently high and masking reductions in controller
+burden; we provide further analysis in the supplementary ma-
+terial. Finally, at the motion execution level, physically exe-
+cutable plans and relieved control saturation directly trans-
+late into superior tracking consistency, reducing PTR across
+almost all settings.
+Robustness across road-friction conditions (Tab. 3).
+Breaking down performance across weather-coupled friction
+levels further highlights PACR’s generalization to unseen,
+shrinking capability boundaries. As precipitation intensifies
+and tire grip drops, the baseline planner suffers from surging
+physical violations (e.g., PVR rising from 70.7% to 84.2%
+on Performance) and severe execution drift. In contrast,
+PACR reduces PVR by up to 56% (e.g., Performance on
+Clear) across weather conditions, relieving controller satura-
+tion across all rainy conditions on the Van and maintaining
+tighter tracking residuals. Consequently, PACR improves
+closed-loop driving performance across the vast majority of
+settings (e.g., +8.1 DS and 2.3× SR on van under Clear).
+5.3. Generalization to NAVSIM
+Beyond full closed-loop simulation, we evaluate the real-
+world generalization of PACR on the NAVSIM bench-
+mark [7]. Because NAVSIM employs pseudo-simulation
+without a low-level controller, we report the official Ex-
+tended Predictive Driver Model Score (EPDMS, a composite
+score in [0, 100]) alongside PVR and PTR. As shown in
+Tab. 4, integrating PACR consistently strengthens planning
+performance, physical feasibility, and tracking consistency
+across representative baselines. More results are provided in
+the supplementary material.
+7
+
+
+Table 3. Bench2Drive-PACR results of DiffAD [50] across vehicle platforms and road-friction conditions. Light Rain and Light-to-Moderate
+Rain results are merged under Light / Light-Mod. Rain. Color coding follows Tab. 2.
+Vehicle
+Model
+Clear
+Light / Light-Mod. Rain
+Moderate Rain
+Heavy Rain
+DS ↑
+SR ↑
+PVR ↓
+CSR ↓
+PTR ↓
+DS ↑
+SR ↑
+PVR ↓
+CSR ↓
+PTR ↓
+DS ↑
+SR ↑
+PVR ↓
+CSR ↓
+PTR ↓
+DS ↑
+SR ↑
+PVR ↓
+CSR ↓
+PTR ↓
+Micro
+DiffAD [50]
+68.5
+39.8
+95.2
+90
+2.20
+76.8
+50.0
+93.9
+89
+2.21
+68.3
+28.6
+96.4
+88
+2.11
+64.2
+38.9
+95.4
+88
+2.17
++ PACR
+70.4
+42.5
+75.9
+91
+2.05
+84.1
+66.7
+69.8
+90
+2.12
+67.2
+31.4
+74.6
+90
+2.08
+67.7
+40.7
+77.2
+90
+1.97
+Passenger
+DiffAD [50]
+63.7
+31.0
+89.5
+84
+2.50
+63.2
+33.3
+89.4
+85
+2.43
+66.2
+28.6
+90.2
+85
+2.43
+63.9
+25.9
+91.6
+85
+2.36
++ PACR
+68.1
+34.5
+57.3
+85
+2.38
+72.6
+44.4
+55.3
+83
+2.35
+62.7
+20.0
+58.8
+85
+2.30
+57.3
+27.8
+59.8
+84
+2.32
+Performance
+DiffAD [50]
+61.0
+25.7
+70.7
+84
+2.49
+65.7
+27.8
+75.5
+89
+2.37
+64.9
+22.9
+78.7
+84
+2.42
+59.8
+24.1
+84.2
+83
+2.43
++ PACR
+64.9
+31.9
+31.1
+84
+2.40
+66.8
+33.3
+32.1
+84
+2.44
+61.5
+22.9
+37.9
+85
+2.33
+55.6
+27.8
+46.1
+84
+2.36
+Van
+DiffAD [50]
+37.6
+8.0
+98.8
+94
+2.22
+38.2
+11.1
+99.0
+95
+2.18
+44.0
+8.6
+98.8
+93
+2.20
+35.3
+7.4
+99.0
+94
+2.06
++ PACR
+45.7
+18.6
+81.7
+89
+2.13
+41.2
+16.7
+81.1
+89
+2.07
+40.0
+8.6
+79.9
+86
+2.09
+41.4
+16.7
+82.9
+86
+2.02
+Table 4. Generalization of PACR to NAVSIM-v2 navhard-two-
+stage. Shaded cells mark the relative improvement of + PACR
+over each baseline. Color coding follows Tab. 2.
+Model
+EPDMS ↑
+PVR ↓
+PTR ↓
+MeanFuser [49]
+39.79
+23.9
+0.18
++ PACR
+41.26
+18.1
+0.15
+DrivoR [27]
+46.91
+43.9
+0.23
++ PACR
+49.30
+35.3
+0.18
+Table 5. Effect of PACR on DiffAD [50] across Bench2Drive-
+PACR (Van platform). Changes are computed with respect to the
+Original objective:
+light green: < 10%;
+medium green: 10%–
+30%;
+dark green: > 30% with the value in bold;
+red: severe
+degradation.
+Training Objective
+DS ↑
+SR ↑
+PVR ↓
+CSR ↓
+PTR ↓
+Original
+38.11
+8.2
+98.8
+94
+2.18
++ Non-Selective Demand Reg.
+13.58
+0.9
+71.7
+88
+1.97
++ PACR
+43.33
+16.4
+81.6
+88
+2.09
+Table 6. Contributions of physical constraint channels on DiffAD
+[50] under Van platform. Changes are computed with respect to the
+Original objective and color coding follows Tab. 5.
+Training Variant
+DS ↑
+SR ↑
+PVR ↓
+CSR ↓
+PTR ↓
+VRa ↓
+VRj ↓
+VRδ ↓
+VR ˙δ ↓
+Original
+38.11
+8.2
+98.8
+94
+2.18
+76.5
+97.2
+9.9
+41.2
+w/o ρa
+42.36
+15.2
+84.8
+88
+2.17
+40.7
+81.3
+6.2
+26.1
+w/o ρj
+41.68
+13.4
+90.2
+89
+2.11
+47.1
+87.8
+7.8
+29.2
+w/o ρδ
+39.62
+12.5
+87.9
+90
+2.15
+42.8
+85.1
+6.9
+31.3
+w/o ρ ˙δ
+35.03
+10.8
+85.3
+90
+2.03
+41.0
+80.4
+7.3
+29.1
+Full PACR
+43.33
+16.4
+81.6
+88
+2.09
+40.7
+77.7
+6.7
+24.4
+5.4. Ablation Studies
+We conduct ablation studies using DiffAD [50] on the ca-
+pability constrained Van platform in Bench2Drive-PACR to
+validate the core design choices of PACR.
+Selective vs. non-selective regularization (Tab. 5).
+We compare the unregularized baseline (Original), a
+boundary-free variant that globally penalizes normalized de-
+mands without the ρ = 1 threshold (+ Non-Selective
+Demand Reg.), and our selective formulation (+ PACR).
+Although removing the ρ = 1 boundary yields lower PVR,
+CSR, and PTR, indiscriminately penalizing valid demands
+suppresses essential maneuverability and induces overly con-
+servative behavior, collapsing DS by 64.4% and SR to 0.9%.
+In contrast, by penalizing only above-boundary violations,
+PACR reduces PVR by 17.4% and relieves controller satu-
+ration while preserving agility within valid limits, boosting
+DS by +5.22 and doubling SR. This confirms that an ex-
+plicit feasibility boundary is essential for translating physical
+regularization into closed-loop driving gains.
+Contributions of physical constraint channels (Tab. 6).
+We perform a leave-one-out ablation by removing each
+demand–supply channel during training while evaluating
+across all four channels. Full PACR achieves the best
+driving performance and lowest overall PVR, confirming
+the effect of all four channels (VRa, VRj, VRδ, VR ˙δ). No-
+tably, omitting steering-rate regularization (w/o ρ ˙δ) causes
+the sharpest degradation, dropping DS to 35.03 and SR to
+10.8%, while w/o ρδ lowers DS to 39.62. Because an ex-
+tended wheelbase amplifies steering demands under sharp
+curvature changes, pure translational smoothing (ρa, ρj) can-
+not prevent actuator rate saturation and turn-in lag without
+explicit steering constraints. Furthermore, the channels ex-
+hibit asymmetric kinematic coupling: omitting ρa still cuts
+VRa from 76.5% to 40.7%, since bounding higher-order
+jerk and steering inherently limit acceleration growth over
+finite horizons.
+6. Conclusion
+We presented PACR, a training-only, plug-and-play con-
+straint regularizer that bridges the planning-to-execution gap
+in end-to-end autonomous driving with zero inference over-
+head. Grounded in a unified demand–supply formulation,
+PACR normalizes analytically reconstructed trajectory de-
+mands against vehicle–road capability limits into a shared
+feasibility boundary, selectively penalizing violations while
+preserving full driving agility within valid limits. Exten-
+sive evaluations on our physics-aware Bench2Drive-PACR
+benchmark and the real-world NAVSIM benchmark demon-
+strate that PACR reduces physical violations and relieves
+controller saturation, consistently improving tracking con-
+sistency and closed-loop driving performance across diverse
+vehicles and road-friction conditions.
+Beyond empirical gains, our study offers two broader
+8
+
+
+methodological insights. First, on the modeling side, physi-
+cal executability requires neither intrusive dynamics layers
+nor indiscriminate smoothing that sacrifices agility; instead,
+bounding predictions strictly at the capability frontier en-
+ables standard waypoint planners to internalize a general-
+izable motion prior that transfers zero-shot across embod-
+iments and surfaces. Second, on the evaluation side, task-
+level scores alone can mask infeasible plans behind saturated
+control, underscoring the need for full-chain diagnostics
+across planning, actuation, and tracking. Together, we hope
+these perspectives inspire future research to treat physical
+realizability as a foundational principle alongside geometric
+and semantic reasoning.
+LLM Usage Statement
+We disclose the use of AI tools (LLM) during the prepara-
+tion of this work. Specifically, these tools were utilized at
+the generation level: through interactive prompting followed
+by manual review and revision as well as implementing
+auxiliary code and evaluation scripts. Additionally, they
+were used at the assistance level to refine author-produced
+content across manuscript prose editing and restructuring,
+reviewer-style feedback on manuscript drafts, articulation of
+research claims and conclusions, experimental analysis, and
+visual/table presentation. All AI-generated or AI-assisted
+outputs: including text, citations, code, and experimental ar-
+tifacts, underwent rigorous secondary verification, empirical
+validation, and editing by the human authors prior to inclu-
+sion in the manuscript. The authors take full responsibility
+for the accuracy, integrity, and originality of all scientific
+claims and content presented in this paper.
+References
+[1] J Harold Ahlberg, Edwin Norman Nilson, and Joseph Leonard
+Walsh. The Theory of Splines and Their Applications: Mathe-
+matics in Science and Engineering: A Series of Monographs
+and Textbooks, Vol. 38. Elsevier, 2016.
+[2] Shoaib Azam and Ville Kyrki. Multi-task adaptive gating net-
+work for trajectory distilled control prediction. IEEE Robotics
+and Automation Letters, 9(5):4862–4869, 2024.
+[3] Maurice Brunner, Edoardo Ghignone, Nicolas Baumann, and
+Michele Magno. R-carla: High-fidelity sensor simulations
+with interchangeable dynamics for autonomous racing. In
+2025 IEEE Intelligent Vehicles Symposium (IV), pages 2558–
+2564. IEEE, 2025.
+[4] Milan Bulat, Gino Ardelean, and Ellington Kirby. Beyond
+infraction scores: Failure-boundary profiles for closed-loop
+evaluation of driving and robot navigation agents. arXiv
+preprint arXiv:2611.06453, 2026.
+[5] Holger Caesar, Varun Bankiti, Alex H Lang, Sourabh Vora,
+Venice Erin Liong, Qiang Xu, Anush Krishnan, Yu Pan, Gi-
+ancarlo Baldan, and Oscar Beijbom. nuscenes: A multimodal
+dataset for autonomous driving. In 2020 IEEE/CVF confer-
+ence on computer vision and pattern recognition (CVPR),
+pages 11618–11628. IEEE, 2020.
+[6] Holger Caesar, Juraj Kabzan, Kok Seang Tan, Whye Kit
+Fong, Eric Wolff, Alex Lang, Luke Fletcher, Oscar Beijbom,
+and Sammy Omari. nuplan: A closed-loop ml-based plan-
+ning benchmark for autonomous vehicles. arXiv preprint
+arXiv:2106.11810, 2021.
+[7] Wei Cao, Marcel Hallgarten, Tianyu Li, Daniel Dauner,
+Xunjiang Gu, Caojun Wang, Yakov Miron, Marco Aiello,
+Hongyang Li, Igor Gilitschenski, et al. Pseudo-simulation for
+autonomous driving. arXiv preprint arXiv:2506.04218, 2025.
+[8] CARLA Autonomous Driving Leaderboard.
+Get started
+with Leaderboard 2.0. https://leaderboard.carla.
+org/get_started_v2_0/, 2025. Version 2.0; accessed
+May 14, 2025.
+[9] Jie Cheng, Yingbing Chen, Xiaodong Mei, Bowen Yang, Bo
+Li, and Ming Liu. Rethinking imitation-based planners for
+autonomous driving. In 2024 IEEE International Conference
+on Robotics and Automation (ICRA), pages 14123–14130.
+IEEE, 2024.
+[10] Kashyap Chitta, Aditya Prakash, Bernhard Jaeger, Zehao
+Yu, Katrin Renz, and Andreas Geiger. Transfuser: Imita-
+tion with transformer-based sensor fusion for autonomous
+driving. IEEE transactions on pattern analysis and machine
+intelligence, 45(11):12878–12895, 2022.
+[11] Felipe Codevilla, Antonio M Lopez, Vladlen Koltun, and
+Alexey Dosovitskiy. On offline evaluation of vision-based
+driving models. In European Conference on Computer Vision,
+pages 246–262. Springer, 2018.
+[12] Alexey Dosovitskiy, German Ros, Felipe Codevilla, Antonio
+Lopez, and Vladlen Koltun. Carla: An open urban driving
+simulator.
+In Conference on robot learning, pages 1–16.
+PMLR, 2017.
+[13] Alexander Fertig, Lakshman Balasubramanian, and Michael
+Botsch. Hybrid machine learning model with a constrained ac-
+tion space for trajectory prediction. In 2025 IEEE Intelligent
+Vehicles Symposium (IV), pages 38–44. IEEE, 2025.
+[14] Xingtai Gui, Meijie Zhang, Tianyi Yan, Wencheng Han, Jia-
+hao Gong, Feiyang Tan, Cheng-zhong Xu, and Jianbing Shen.
+Bridging scene generation and planning: Driving with world
+model via unifying vision and motion representation. arXiv
+preprint arXiv:2603.14948, 2026.
+[15] Xingtai Gui, Xubin Zhou, Yucheng Zhou, Dongqian Guo,
+Jiahao Gong, Feiyang Tan, and Jianbing Shen.
+Scaling
+action-free video latent prediction for transferable represen-
+tations in end-to-end autonomous driving. arXiv preprint
+arXiv:2611.02853, 2026.
+[16] Xingtai Gui, Yucheng Zhou, Dongqian Guo, Jiahao Gong,
+Feiyang Tan, and Jianbing Shen. Explicit geometric chain-
+of-thought for vision-language-action in autonomous driving.
+arXiv preprint arXiv:2610.10390, 2026.
+[17] John C Holladay. A smoothest curve approximation. Math-
+ematical tables and other aids to computation, 11(60):233–
+243, 1957.
+[18] Tobias Homolla, Eduardo Molinos, Lingguang Wang, Her-
+mann Winner, Christoph Stiller, and Steven Peters. Ensuring
+feasible trajectories for the encapsulated motion control of
+automated vehicles. 2023.
+[19] Yihan Hu, Jiazhi Yang, Li Chen, Keyu Li, Chonghao Sima,
+Xizhou Zhu, Siqi Chai, Senyao Du, Tianwei Lin, Wenhai
+9
+
+
+Wang, et al.
+Planning-oriented autonomous driving.
+In
+2023 IEEE/CVF Conference on Computer Vision and Pat-
+tern Recognition (CVPR), pages 17853–17862. IEEE, 2023.
+[20] Zhiyu Huang, Haochen Liu, Jingda Wu, and Chen Lv. Dif-
+ferentiable integrated motion prediction and planning with
+learnable cost function for autonomous driving. IEEE trans-
+actions on neural networks and learning systems, 35(11):
+15222–15236, 2023.
+[21] Xiaosong Jia, Penghao Wu, Li Chen, Jiangwei Xie, Conghui
+He, Junchi Yan, and Hongyang Li. Think twice before driv-
+ing: Towards scalable decoders for end-to-end autonomous
+driving. In 2023 IEEE/CVF Conference on Computer Vision
+and Pattern Recognition (CVPR), pages 21983–21994. IEEE,
+2023.
+[22] Xiaosong Jia, Zhenjie Yang, Qifeng Li, Zhiyuan Zhang, and
+Junchi Yan. Bench2drive: Towards multi-ability benchmark-
+ing of closed-loop end-to-end autonomous driving. Advances
+in Neural Information Processing Systems, 37:819–844, 2024.
+[23] Xiaosong Jia, Junqi You, Zhiyuan Zhang, and Junchi Yan.
+Drivetransformer: Unified transformer for scalable end-to-
+end autonomous driving. In International Conference on
+Learning Representations, pages 67227–67243, 2025.
+[24] Bo Jiang, Shaoyu Chen, Qing Xu, Bencheng Liao, Jiajie Chen,
+Helong Zhou, Qian Zhang, Wenyu Liu, Chang Huang, and
+Xinggang Wang. Vad: Vectorized scene representation for ef-
+ficient autonomous driving. In 2023 IEEE/CVF International
+Conference on Computer Vision (ICCV), pages 8306–8316.
+IEEE, 2023.
+[25] Napat Karnchanachari, Dimitris Geromichalos, Kok Seang
+Tan, Nanxiang Li, Christopher Eriksen, Shakiba Yaghoubi,
+Noushin Mehdipour, Gianmarco Bernasconi, Whye Kit Fong,
+Yiluan Guo, et al. Towards learning-based planning: The nu-
+plan benchmark for real-world autonomous driving. In 2024
+IEEE International Conference on Robotics and Automation
+(ICRA), pages 629–636. IEEE, 2024.
+[26] Alex Kendall, Jeffrey Hawke, David Janz, Przemyslaw Mazur,
+Daniele Reda, John-Mark Allen, Vinh-Dieu Lam, Alex Be-
+wley, and Amar Shah. Learning to drive in a day. In 2019
+international conference on robotics and automation (ICRA),
+pages 8248–8254. IEEE, 2019.
+[27] Ellington Kirby, Alexandre Boulch, Yihong Xu, Yuan Yin,
+Gilles Puy, ´Eloi Zablocki, Andrei Bursuc, Spyros Gidaris,
+Renaud Marlet, Florent Bartoccioni, et al. Driving on registers.
+In Proceedings of the IEEE/CVF Conference on Computer
+Vision and Pattern Recognition, pages 32058–32069, 2026.
+[28] Jason Kong, Mark Pfeiffer, Georg Schildbach, and Francesco
+Borrelli.
+Kinematic and dynamic vehicle models for au-
+tonomous driving control design. In 2015 IEEE intelligent
+vehicles symposium (IV), pages 1094–1099. IEEE, 2015.
+[29] Stefano Carlo Lambertenghi, Oliver Weissl, Johannes Betz,
+and Andrea Stocco. The reality gap in automated driving sys-
+tems testing: Landscape, challenges, and research directions.
+arXiv preprint arXiv:2610.38628, 2026.
+[30] Huiqian Li, Wei Pan, Haodong Zhang, Jin Huang, and Zhi-
+hua Zhong. Vehicle dynamics embedded world models for
+autonomous driving. IEEE Transactions on Intelligent Trans-
+portation Systems, 27(1):565–578, 2025.
+[31] Yueyuan Li, Wei Yuan, Songan Zhang, Weihao Yan, Qiyuan
+Shen, Chunxiang Wang, and Ming Yang. Choose your sim-
+ulator wisely: A review on open-source simulators for au-
+tonomous driving. IEEE Transactions on Intelligent Vehicles,
+9(5):4861–4876, 2024.
+[32] Zhiqi Li, Zhiding Yu, Shiyi Lan, Jiahan Li, Jan Kautz, Tong
+Lu, and Jose M Alvarez. Is ego status all you need for open-
+loop end-to-end autonomous driving? In 2024 IEEE/CVF
+Conference on Computer Vision and Pattern Recognition
+(CVPR), pages 14864–14873. IEEE, 2024.
+[33] Ao Liang, Lingdong Kong, Tianyi Yan, Hongsi Liu, Yu Yang,
+Ziqi Huang, Wei Yin, Jialong Zuo, Yixuan Hu, Dekai Zhu,
+et al. Worldlens: Full-spectrum evaluations of driving world
+models in real world. In Proceedings of the IEEE/CVF Con-
+ference on Computer Vision and Pattern Recognition, pages
+36385–36399, 2026.
+[34] Bencheng Liao, Shaoyu Chen, Haoran Yin, Bo Jiang, Cheng
+Wang, Sixu Yan, Xinbang Zhang, Xiangyu Li, Ying Zhang,
+Qian Zhang, et al. Diffusiondrive: Truncated diffusion model
+for end-to-end autonomous driving. In 2025 IEEE/CVF Con-
+ference on Computer Vision and Pattern Recognition (CVPR),
+pages 12037–12047. IEEE, 2025.
+[35] Lin Liu, Caiyan Jia, Ziying Song, Hongyu Pan, Bencheng
+Liao, Wenchao Sun, Yongchang Zhang, Lei Yang, and Yan-
+dan Luo. Fully unified motion planning for end-to-end au-
+tonomous driving. arXiv preprint arXiv:2504.12667, 2025.
+[36] William F Milliken, Douglas L Milliken, and L Daniel Metz.
+Race car vehicle dynamics. SAE international, Warrendale,
+PA, 1995.
+[37] Haesung Oh and Jaeheung Park. Mvadapt: Zero-shot multi-
+vehicle adaptation for end-to-end autonomous driving. arXiv
+preprint arXiv:2604.11854, 2026.
+[38] Santosh Patapati and Trisanth Srinivasan. Goal-based vision-
+language driving. arXiv preprint arXiv:2507.23042, 2025.
+[39] Rajesh Rajamani. Vehicle dynamics and control. Springer,
+2006.
+[40] Jorge Daniel Rodr´ıguez-Vidal, Gabriel Villalonga, Diego Por-
+res, and Antonio M L´opez Pe˜na. Addressing the waypoint-
+action gap in end-to-end autonomous driving via vehicle mo-
+tion models. arXiv preprint arXiv:2602.06214, 2026.
+[41] Abbas Sadat, Mengye Ren, Andrei Pokrovsky, Yen-Chen Lin,
+Ersin Yumer, and Raquel Urtasun. Jointly learnable behavior
+and trajectory planning for self-driving vehicles. In 2019
+IEEE/RSJ international conference on intelligent robots and
+systems (IROS), pages 3949–3956. IEEE, 2019.
+[42] Thomas Schwarzfischer, Emad Aghajanzadeh, Moritz Thoma,
+Nael Fasfous, Manoj Rohit Vemparala, Pierpaolo Mori,
+Daniel Mueller-Gritschneder, and Ulf Schlichtmann. Com-
+fortably stuck: Evaluation pitfalls in bench2drive’s closed-
+loop protocol. arXiv preprint arXiv:2610.21741, 2026.
+[43] Haoran Song, Di Luan, Wenchao Ding, Michael Y Wang, and
+Qifeng Chen. Learning to predict vehicle trajectories with
+model-based planning. In Conference on Robot Learning,
+pages 1035–1045. PMLR, 2022.
+[44] Pei Sun, Henrik Kretzschmar, Xerxes Dotiwalla, Aurelien
+Chouard, Vijaysai Patnaik, Paul Tsui, James Guo, Yin Zhou,
+Yuning Chai, Benjamin Caine, et al.
+Scalability in per-
+ception for autonomous driving: Waymo open dataset. In
+10
+
+
+2020 IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR), pages 2443–2451. IEEE, 2020.
+[45] Wenchao Sun, Xuewu Lin, Yining Shi, Chuang Zhang, Hao-
+ran Wu, and Sifa Zheng.
+Sparsedrive: End-to-end au-
+tonomous driving via sparse scene representation. In 2025
+IEEE International Conference on Robotics and Automation
+(ICRA), pages 8795–8801. IEEE, 2025.
+[46] Lars Svensson, Monimoy Bujarbaruah, Nitin R Kapania, and
+Martin T¨orngren. Adaptive trajectory planning and optimiza-
+tion at limits of handling. In 2019 IEEE/RSJ International
+Conference on Intelligent Robots and Systems (IROS), pages
+3942–3948. IEEE, 2019.
+[47] Baoyun Wang, Zhuoren Li, Ran Yu, Yu Che, Xinrui
+Zhang, Ming Liu, Jia Hu, Chen Lv, and Bo Leng. Feax-
+drive: Feasibility-aware trajectory-centric diffusion plan-
+ning for end-to-end autonomous driving.
+arXiv preprint
+arXiv:2604.12656, 2026.
+[48] Junming Wang, Xingyu Zhang, Zebin Xing, Songen Gu, Xi-
+aoyang Guo, Yang Hu, Ziying Song, Qian Zhang, Xiaoxiao
+Long, and Wei Yin. Comdrive: Comfort-oriented end-to-
+end autonomous driving. In 2025 IEEE/RSJ International
+Conference on Intelligent Robots and Systems (IROS), pages
+2682–2689. IEEE, 2025.
+[49] Junli Wang, Yinan Zheng, Xueyi Liu, Zebin Xing, Pengfei
+Li, Kun Ma, Hangjun Ye, Guang Chen, Guang Li, Long
+Chen, et al. Meanfuser: Fast one-step multi-modal trajectory
+generation and adaptive reconstruction via meanflow for end-
+to-end autonomous driving. In Proceedings of the IEEE/CVF
+Conference on Computer Vision and Pattern Recognition,
+pages 17884–17893, 2026.
+[50] Tao Wang, Cong Zhang, Xingguang Qu, Kun Li, Weiwei
+Liu, and Chang Huang. Diffad: A unified diffusion mod-
+eling approach for autonomous driving.
+arXiv preprint
+arXiv:2503.12170, 2025.
+[51] Zhidong Wang, Zirui Li, Zitong Shan, Zhiqi Mao, Qihang
+Huang, Zhan Chen, Jingsong Liang, Han Yu, and Chen Lv.
+Beyond planning: Differentiable control-in-the-loop end-to-
+end autonomous driving. arXiv preprint arXiv:2610.18167,
+2026.
+[52] Zhidong Wang, Jingsong Liang, Zirui Li, Zhan Chen, Han
+Yu, and Chen Lv. Ego-dynamics-augmented world model for
+autonomous driving with zero-shot cross-chassis adaptation.
+arXiv preprint arXiv:2607.13410, 2026.
+[53] Moritz Werling, Julius Ziegler, S¨oren Kammel, and Sebas-
+tian Thrun. Optimal trajectory generation for dynamic street
+scenarios in a frenet frame. In 2010 IEEE international con-
+ference on robotics and automation, pages 987–993. IEEE,
+2010.
+[54] Frederik Werner, Ann-Kathrin Schwehn, Markus Lienkamp,
+and Johannes Betz. Gripmap: An efficient, spatially resolved
+constraint framework for offline and online trajectory plan-
+ning in autonomous racing. In 2025 IEEE Intelligent Vehicles
+Symposium (IV), pages 103–110. IEEE, 2025.
+[55] Penghao Wu, Xiaosong Jia, Li Chen, Junchi Yan, Hongyang
+Li, and Yu Qiao. Trajectory-guided control prediction for
+end-to-end autonomous driving: A simple yet strong baseline.
+Advances in Neural Information Processing Systems, 35:6119–
+6132, 2022.
+[56] He Yin, Monimoy Bujarbaruah, Murat Arcak, and Andrew
+Packard. Optimization based planner–tracker design for safety
+guarantees. In 2020 American Control Conference (ACC),
+pages 5194–5200. IEEE, 2020.
+[57] Zhiwei Zhang, Ruichen Yang, Ke Wu, Zijun Xu, Jingchu
+Liu, Lisen Mu, Zhongxue Gan, and Wenchao Ding. Drive in
+corridors: Enhancing the safety of end-to-end autonomous
+driving via corridor learning and planning. IEEE Robotics
+and Automation Letters, 10(7):6728–6735, 2025.
+[58] Danqi Zhao, Keyu Chen, Wenchao Sun, Minglei Huang,
+Jianhe Zhang, Yan Zhu, Hao Cheng, Zifan Cao, and Sifa
+Zheng. Plans are not executions: Adapting frozen world-
+model planners to controller-induced execution shift. arXiv
+preprint arXiv:2610.22041, 2026.
+[59] Morui Zhu, Deyuan Qu, Qi Chen, Kentaro Oguchi, and
+Qing Yang. When the score becomes the target: Rethink-
+ing metric validity in autonomous driving. arXiv preprint
+arXiv:2609.34440, 2026.
+[60] Yicheng Zhu, Linfeng Tian, Tianmu Zhao, Yang Chen, Fan
+Zuo, Tao Li, and Zilin Bian.
+Scenefactory-3d: Lifting
+2d traffic scenes into 3d physical counterfactuals for scal-
+able physically grounded safety evaluation. arXiv preprint
+arXiv:2610.02874, 2026.
+11
+
+
+PACR: Physics-Aware Constraint Regularization for Bridging the
+Planning-to-Execution Gap in End-to-End Autonomous Driving
+Supplementary Material
+Table of Contents
+A. Implementation Details of PACR
+13
+A.1. Continuous Reference Construction . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+13
+A.2. Parameter and Computational Efficiency
+. . . . . . . . . . . . . . . . . . . . . . . . . .
+13
+A.3. Baseline Integration of PACR
+. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+14
+B. Implementation Details of Bench2Drive-PACR
+16
+B.1. Vehicle–Road Configurations
+. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+16
+B.2. Downstream Tracking Controllers . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+16
+B.3. Details of PTR Across Benchmarks . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+18
+C. Additional Quantitative Results
+18
+C.1. Results on Bench2Drive-PACR
+. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+18
+C.2. Results on NAVSIM . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+21
+C.3. Ablation Studies . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .
+21
+D. Additional Qualitative Results
+23
+E. Limitations and Future Works
+24
+E.1. From Static Anchor Regularization to Dynamic Conditioning
+. . . . . . . . . . . . . . .
+24
+E.2. Physical Approximations and the Sim-to-Real Gap . . . . . . . . . . . . . . . . . . . . .
+24
+References
+24
+12
+
+
+Table S1. Comparison of cubic spline boundary conditions across
+12,110 human ground-truth trajectories from NAVSIM navtest. All
+metrics are reported at the 90th percentile.
+Boundary Condition
+Boundary Error (cm) ↓
+Max Jerk (m/s3) ↓
+Natural Cubic
+4.8
+4.79
+Not-a-Knot Cubic
+2.4
+2.07
+A. Implementation Details of PACR
+In this section, we detail the continuous reference construc-
+tion and its boundary condition analysis (Sec. A.1), exam-
+ine the parameter selection and computational efficiency of
+PACR (Sec. A.2), and specify the plug-and-play integra-
+tion across baseline planners on Bench2Drive-PACR and
+NAVSIM [1] (Sec. A.3).
+A.1. Continuous Reference Construction
+A.1.1. Linear Operator Reduction
+In general, constructing a continuous cubic spline from P
+discrete waypoints P = [p0, . . . , pP −1]⊤∈RP ×2 requires
+solving a boundary-constrained linear system for nodal sec-
+ond derivatives before evaluating piecewise polynomial seg-
+ments (Sec. 3.2). However, in common planning formulation,
+the horizon length P, uniform step size ∆t, and evaluation
+timestamps Ts = {τm}S
+m=1 ⊂I are fixed for a given con-
+figuration.
+Because both the interior C2 continuity constraints and
+the not-a-knot boundary conditions depend exclusively on
+the temporal grid rather than the spatial coordinates of P, the
+linear system solve and local polynomial differentiation can
+be algebraically folded offline. Consequently, evaluating the
+continuous reference derivatives over all S sampling steps
+reduces strictly to constant linear projections of the predicted
+waypoints:
+˙Ps = W1P,
+¨Ps = W2P,
+...
+Ps = W3P
+(S1)
+where ˙Ps, ¨Ps,
+...
+Ps ∈RS×2 stack the evaluated derivatives
+across Ts, and W1, W2, W3 ∈RS×P are constant weight
+matrices precomputed once offline. During online training
+and evaluation, reconstructing kinematic derivatives requires
+only a single matrix multiplication per order without on-
+line linear system solving, while providing exact, noise-free
+analytical Jacobians (W⊤
+k ) for gradient backpropagation.
+A.1.2. Boundary Condition Analysis
+To quantify how boundary conditions affect continuous ref-
+erence construction (Sec. 3.2), we compare not-a-knot and
+natural cubic splines across 12,110 human expert trajectories
+from NAVSIM navtest using two metrics reported at the 90th
+percentile:
+• Boundary Error: We hold out the near-boundary interior
+waypoints at t1 and tP −2 in turn, reconstruct the trajectory
+Table S2. Violation rates across speed intervals on NAVSIM navtest
+human ground-truth trajectories.
+Speed v (m/s)
+Sample
+Ratio (%)
+PVR (%) ↓
+Kinematic (%)
+Steering (%)
+VRa ↓
+VRj ↓
+VRδ ↓
+VR ˙δ ↓
+[0.0, 0.25)
+5.2
+99.66
+0.00
+2.86
+97.01
+26.94
+[0.25, 0.5)
+1.4
+90.62
+0.00
+0.00
+58.91
+78.58
+[0.5, 1.0)
+3.2
+51.18
+0.00
+0.00
+11.20
+48.46
+[1.0, 1.5)
+3.8
+14.33
+0.00
+0.00
+1.17
+13.39
+[1.5, 2.0)
+4.2
+2.11
+0.00
+0.00
+0.15
+1.95
+[2.0, 2.5)
+4.7
+0.33
+0.00
+0.00
+0.01
+0.32
+[2.5, 3.0)
+5.5
+0.04
+0.00
+0.00
+0.00
+0.04
+[3.0, 4.0)
+12.8
+0.13
+0.00
+0.13
+0.00
+0.00
+[4.0, 6.0)
+23.6
+0.12
+0.02
+0.12
+0.00
+0.00
+[6.0, ∞)
+35.6
+0.19
+0.00
+0.19
+0.00
+0.00
+from the remaining waypoints, and measure the Euclidean
+position recovery error at the held-out node.
+• Max Jerk: Fitting all P waypoints over I, we evaluate the
+peak jerk magnitude maxm=1,...,S
+p
+j∥(τm)2 + j⊥(τm)2
+along each trajectory.
+As shown in Tab. S1, forcing endpoint accelerations to
+zero in natural splines distorts the interpolated path near the
+window boundaries, doubling the 90th-percentile Bound-
+ary Error from 2.4 cm to 4.8 cm. More critically, reconcil-
+ing artificially zeroed endpoint accelerations with non-zero
+interior accelerations over a single time step ∆t induces
+severe acceleration gradients near t0 and tP −1. This ele-
+vates the 90th-percentile Max Jerk by 2.3× from 2.07 m/s3
+to 4.79 m/s3, approaching typical human driving comfort
+thresholds (∼5.0 m/s3 [2]) even on smooth expert demon-
+strations. Adopting not-a-knot boundary conditions elimi-
+nates these boundary-induced derivative artifacts, ensuring
+faithful physical demand reconstruction across the entire
+planning horizon.
+A.2. Parameter and Computational Efficiency
+A.2.1. Speed Threshold ε and Sampling Resolution S
+Evaluating physical tracking demands from continuous
+spline trajectories (Secs. 3.3 and 3.5) involves two parame-
+ters: the speed threshold ε and the number of discrete sam-
+pling steps S.
+Speed threshold ε. At near-standstill speeds, low kinetic
+energy keeps actual vehicle motion well within physical
+tire and actuator limits. However, whereas kinematic de-
+mands (a∥, a⊥, j∥, j⊥) are obtained via projections of spline
+derivatives, steering demands (δ, ˙δ) depend on path curvature
+κ = a⊥/v2 and its time derivative ˙κ = (˙a⊥v −2a⊥a∥)/v3.
+As v →0, the v−2 and v−3 denominators amplify mi-
+nor coordinate fluctuations into spurious curvature spikes.
+Tab. S2 reports the violation rates across speed intervals on
+NAVSIM navtest human ground-truth trajectories: below
+2.0 m/s, kinematic violations (VRa, VRj) are nearly zero,
+confirming intrinsic low-speed feasibility, whereas apparent
+13
+
+
+Figure S1. Sensitivity to sampling frequency and runtime overhead. Left: LPACR and PVR evaluated on navtest ground-truth trajectories
+across sampling frequencies fs ∈[2, 200] Hz (dashed line indicates fs = 4 Hz). Right: Computational latency and GPU memory footprint
+of PACR across varying batch sizes.
+Table S3. Summary of evaluation parameters for PACR.
+Parameter
+Symbol
+Value
+Speed threshold
+ε
+2.0 m/s
+Sampling resolution (fs = 4 Hz)
+S
+4(P −1)∆t
+steering violations (VRδ, VR ˙δ) dominate due to numerical
+amplification. For speeds above 2.0 m/s, which account
+for 82.2% of all trajectory samples, steering violations van-
+ish and PVR remains stable at 0.04%–0.33%. Accordingly,
+we set ε = 2.0 m/s and zero out demands when v ≤ε to
+avoid ill-conditioned gradients without overlooking genuine
+violations.
+Sampling resolution S. For a planning horizon of P
+steps with time interval ∆t, evaluating ρ(τm; c) at a sam-
+pling frequency fs yields S = fs(P −1)∆t discrete evalu-
+ation points. Because cubic splines maintain smooth poly-
+nomial transitions between nodes without high-frequency
+oscillations, both LPACR and PVR remain stable across
+fs ∈[2, 200] Hz, with LPACR ∈[5.54, 5.71] × 10−4 and
+PVR varying within 0.15%–0.17% (Fig. S1, left). We set
+fs = 4 Hz, resulting in S = 4(P −1)∆t.
+Tab. S3 summarizes the parameter settings.
+A.2.2. Runtime and Memory Overhead
+With the offline linear operator reduction (Eq. (S1)), on-
+line demand evaluation requires only matrix multiplications
+and element-wise tensor operations. As shown in Fig. S1
+(right), across batch sizes from 1 to 64, PACR maintains a
+nearly constant execution latency of ∼20 ms and consumes
+less than 0.25 MB of GPU memory, introducing minimal
+overhead to end-to-end planner training.
+A.3. Baseline Integration of PACR
+A.3.1. Integration Across Baseline Planners
+To instantiate the joint training objective L = Ltask +
+λPACRLPACR (Eq. (13)) across heterogeneous end-to-end
+Table S4. Planner horizon and sampling settings for PACR integra-
+tion across Bench2Drive-PACR and NAVSIM baselines.
+Planner
+P
+∆t (s)
+S
+Bench2Drive-PACR
+VAD [8]
+6
+0.5
+10
+UniAD [5]
+6
+0.5
+10
+DriveTransformer [7]
+5 × 6
+0.1
+5 × 10
+DiffAD [11]
+6
+0.5
+10
+NAVSIM
+MeanFuser [10]
+8
+0.5
+14
+DrivoR [9]
+8
+0.5
+14
+architectures, we keep each baseline’s native objective Ltask
+and official loss weights intact, and apply LPACR (with
+λPACR = 1.0) to the predicted future trajectory P ∈RP ×2
+supervised by the planning head. Tab. S4 summarizes the
+temporal horizon and sampling settings across six base-
+line planners spanning Bench2Drive (3.0 s horizon) and
+NAVSIM (4.0 s horizon). Below, leaving the unchanged
+upstream perception, prediction, and latent generation losses
+implicit, we detail the trajectory extraction and the explicit
+formulation of the planning objective L for each model.
+VAD [8]. VAD queries vectorized scene representations
+to decode 6 command-conditioned trajectory modes, where
+each mode predicts P = 6 relative step displacements at
+∆t = 0.5 s. We select the trajectory branch corresponding
+to the ground-truth driving command and accumulate the
+predicted displacements via a prefix sum into future posi-
+tions P ∈R6×2 (ti ∈[0.5, 3.0] s), evaluating LPACR(P)
+over S = 10 sampling steps. In VAD, the native planning
+objective Ltask on the target command branch combines an
+ℓ1 imitation regression loss Lreg (weight 1.0), a map lane-
+boundary distance loss Lbound (weight 1.0), an obstacle
+collision-avoidance loss Lcol (weight 1.0), and a lane direc-
+tion consistency loss Ldir (weight 0.5). The overall planning
+14
+
+
+objective is formulated as:
+LVAD = 1.0 Lreg + 1.0 Lbound + 1.0 Lcol + 0.5 Ldir
+|
+{z
+}
+Ltask
++λPACRLPACR(P)
+(S2)
+UniAD [5]. In its end-to-end planning stage, UniAD
+employs a single-mode plan query to attend to bird’s-eye-
+view (BEV) features and decode P = 6 cumulative future
+positions P ∈R6×2 at ∆t = 0.5 s (ti ∈[0.5, 3.0] s), on
+which LPACR(P) is evaluated with S = 10. Its native
+planning objective Ltask consists of a point-wise ℓ2 imita-
+tion loss LADE (weight 1.0) and a multi-margin collision-
+avoidance loss L(δ)
+col evaluated at safety distance thresholds
+δ ∈{0.0, 0.5, 1.0} m with weights 2.5, 1.0, and 0.25, re-
+spectively. The joint planning objective is given by:
+LUniAD = 1.0 LADE +
+X
+δ∈{0.0,0.5,1.0}
+wδL(δ)
+col
+|
+{z
+}
+Ltask
++λPACRLPACR(P)
+(S3)
+DriveTransformer [7]. DriveTransformer decodes ego
+trajectories through parallel distance-indexed (20 points at
+1.0 m intervals) and time-indexed (30 points at 0.1 s in-
+tervals) branches. Its native planning objective Ltask ap-
+plies deep supervision across all D decoder layers, com-
+bining time-indexed ℓ1 regression Ltime,(d)
+ℓ1
+(weight 3.5)
+and distance-indexed ℓ1 regression Ldist,(d)
+ℓ1
+(weight 10.0)
+at each layer d. Since physical demand reconstruction re-
+quires temporal parameterization and is intended to reg-
+ularize the final planned output, we attach LPACR exclu-
+sively to the final decoder layer’s time-indexed predictions
+ˆPraw = [ˆp0, . . . , ˆp29]⊤∈R30×2 (t ∈[0.1, 3.0] s). How-
+ever, directly interpolating dense 10 Hz waypoints with cubic
+splines amplifies minor high-frequency coordinate jitter by
+O(∆t−2) and O(∆t−3) in second- and third-order deriva-
+tives (Eq. (S1)), distorting jerk and steering-rate demands.
+Therefore, we partition ˆPraw with a stride of 5 into 5 phase-
+shifted sub-trajectories:
+P(k) =
+ˆpk, ˆpk+5, . . . , ˆpk+25
+⊤∈R6×2,
+k ∈{0, 1, 2, 3, 4}
+(S4)
+where each sub-trajectory P(k) contains P = 6 waypoints
+spaced at ∆t = 0.5 s starting at t(k)
+0
+= 0.1(k +1) s, yielding
+S = 10 evaluation samples per phase (5 × 10 = 50 distinct
+sampling timestamps in total) while covering all 30 predicted
+nodes without overlap. Averaging LPACR across the 5 phase
+windows yields the complete planning objective:
+LDT =
+D
+X
+d=1
+
+3.5 Ltime,(d)
+ℓ1
++ 10.0 Ldist,(d)
+ℓ1
+
+|
+{z
+}
+Ltask
++λPACR
+5
+4
+X
+k=0
+LPACR
+ P(k)
+(S5)
+DiffAD [11]. DiffAD encodes multi-task BEV repre-
+sentations into a latent world model and decodes planning
+trajectories via a transformer post-processing network us-
+ing 7 queries (corresponding to the current ego position at
+t = 0 and 6 future positions at ∆t = 0.5 s). In the trajec-
+tory decoding branch, the native planning objective Ltask
+employs a point-wise mean squared error (MSE) regression
+loss LMSE (weight 1.0) over the decoded trajectory. Ex-
+cluding the initial t = 0 node, we feed the P = 6 future
+waypoints P ∈R6×2 (ti ∈[0.5, 3.0] s) into LPACR(P) with
+S = 10, yielding the joint planning objective:
+LDiffAD = 1.0 LMSE
+|
+{z
+}
+Ltask
++λPACRLPACR(P)
+(S6)
+MeanFuser [10]. MeanFuser integrates a flow-matching
+trajectory generator (MeanFlow head) with an autoregressive
+refinement and fusion module (ARM head) to predict P = 8
+future ego poses at ∆t = 0.5 s over a 4.0 s horizon. We ob-
+tain the position sequence P ∈R8×2 (ti ∈[0.5, 4.0] s) from
+the fused output and evaluate LPACR(P) across S = 14
+sampling steps. The native planning objective Ltask com-
+bines the flow-matching imitation loss Lflow (weight 7.0)
+and the ARM fusion trajectory regression loss Larm (weight
+2.0). The resulting planning objective is:
+LMeanFuser = 7.0 Lflow + 2.0 Larm
+|
+{z
+}
+Ltask
++λPACRLPACR(P)
+(S7)
+DrivoR [9].
+DrivoR adopts a proposal-and-refine
+paradigm that maintains N = 64 candidate trajectory pro-
+posals and iteratively refines them across L = 5 decoding
+stages, where each proposal predicts P = 8 future poses at
+∆t = 0.5 s (ti ∈[0.5, 4.0] s). Its native planning objective
+Ltask sums a stage-wise winner-take-all ℓ1 imitation and
+diversity loss Ltraj (weight 1.0) with a multi-channel PDM
+score prediction binary cross-entropy loss Lscore (weight
+1.0). Rather than regularizing only the winning mode, we
+apply LPACR across all N = 64 proposals at every refine-
+ment stage l ∈{1, . . . , L} so that the entire candidate pool
+is guided toward physical feasibility. Extracting the position
+sequence P(l,n) ∈R8×2 for the n-th proposal at stage l and
+evaluating LPACR
+ P(l,n)
+over S = 14 samples, the overall
+15
+
+
+planning objective is formulated as:
+LDrivoR = 1.0 Ltraj + 1.0 Lscore
+|
+{z
+}
+Ltask
++λPACR
+L · N
+L
+X
+l=1
+N
+X
+n=1
+LPACR
+ P(l,n)
+(S8)
+A.3.2. Non-Selective Regularization Variant
+In Tab. 5 (Sec. 5.4, Ablation Studies), we compare PACR
+against + Non-Selective Demand Reg. to isolate
+the necessity of the explicit feasibility boundary at ρ = 1.
+Specifically, removing the boundary threshold max(0, · −1)
+in Eq. (12) while keeping all other components identical
+yields the non-selective objective:
+Lnon-sel = 1
+S
+S
+X
+m=1
+
+max
+ ρ(τm; c⋆)
+2
+(S9)
+which directly replaces LPACR in the baseline integration
+formulations (Sec. A.3.1) while keeping Ltask, the regular-
+ization weight λPACR = 1.0, and all trajectory sampling
+settings unchanged.
+B. Implementation Details of Bench2Drive-
+PACR
+In this section, we provide implementation details for
+the Bench2Drive-PACR benchmark introduced in Sec. 4.
+Specifically, Sec. B.1 elaborates on the instantiation of the
+vehicle–road configurations, including vehicle platform pa-
+rameters, sensor mounting adaptation, and weather-coupled
+road friction. Sec. B.2 formulates the low-level vehicle con-
+trol interface and specifies both the default PID controller
+and the Model Predictive Controller (MPC) variant imple-
+mented for diagnostic control analysis. Finally, Sec. B.3 de-
+tails the evaluation protocols of the Plan Tracking Residual
+(PTR) across full closed-loop simulation in Bench2Drive-
+PACR and pseudo-simulation in NAVSIM [1].
+B.1. Vehicle–Road Configurations
+B.1.1. Vehicle platform parameters
+As summarized in Tab. S5, the four evaluation platforms
+(Micro, Passenger, Performance, and Van) are instantiated
+using native vehicle blueprints in CARLA [3]. For each
+platform V , the wheelbase L(V ) is directly queried from
+the physical geometry of its CARLA blueprint. For the
+remaining vehicle-level parameters: including the under-
+steer gradient Kus(V ) in θV and the physical capability
+limits
+  ¯A+
+∥(V ), ¯A−
+∥(V ), ¯A⊥(V ), JV , ∆V , ΩV
+
+, CARLA’s
+physics engine does not expose direct query interfaces for
+vehicle-level capability ceilings. We therefore calibrate these
+parameters based on the physical capability envelopes of rep-
+resentative production vehicles in each category.
+B.1.2. Sensor mounting adaptation
+To evaluate planners across platforms with substantially dif-
+ferent body dimensions while avoiding self-occlusion by the
+ego vehicle mesh, we adapt the mounting coordinates of the
+sensor suite proportionally to each vehicle’s geometry while
+keeping all camera intrinsics, fields of view (FOV), and orien-
+tations identical to the default Passenger (mkz 2020) setup.
+Specifically, let (xref, yref, zref) denote the default camera
+mounting coordinates on the reference Passenger vehicle
+with wheelbase Lref and body width Wref. For a target plat-
+form V with wheelbase L(V ), width W(V ), and roof height
+Hroof(V ), the adapted camera positions (x′, y′, z′
+cam) and
+the rear-axle-centered IMU/GPS position (x′
+imu, y′
+imu, z′
+imu)
+are derived as:
+x′ = xref · L(V )
+Lref
+,
+y′ = yref · W(V )
+Wref
+,
+z′
+cam = Hroof(V ) + ∆zroof,
+(x′
+imu, y′
+imu, z′
+imu) =
+
+−L(V )
+2
+, 0, 0
+
+(S10)
+where ∆zroof = 0.106 m is the standard roof clearance
+offset (with ∆zroof = 0.40 m for the rear camera on the flat-
+roofed Van to preserve rear visibility). The resulting sensor
+mounting layouts across the four platforms are illustrated in
+Fig. S2.
+B.1.3. Weather-coupled road friction
+As shown in Fig. 3(b), the 220 evaluation routes are grouped
+into five precipitation levels, each associated with a road-
+friction multiplier α(R) ∈{1.00, 0.75, 0.62, 0.55, 0.35}
+from Clear to Heavy Rain. In our demand–supply formula-
+tion (Sec. 3.4), the effective road friction coefficient µ(R)
+is instantiated by scaling CARLA’s default dry-road friction
+coefficient µdry with the corresponding weather multiplier:
+µ(R) = α(R) · µdry
+(S11)
+During closed-loop simulation in CARLA, the same multi-
+plier α(R) is simultaneously applied to scale the tire friction
+parameters of both the ego vehicle and surrounding back-
+ground traffic.
+B.2. Downstream Tracking Controllers
+B.2.1. Control Interface and Formulation
+During closed-loop evaluation in CARLA [3], vehicle
+dynamics are updated synchronously at 20 Hz (δt
+=
+0.05 s). At each simulation tick, a downstream tracking
+controller K translates the planner’s predicted waypoints
+P = [p0, . . . , pP −1]⊤∈RP ×2 and current speed v into a
+16
+
+
+Table S5. Vehicle platform parameters in Bench2Drive-PACR.
+Platform V
+CARLA Blueprint
+Demand Mapping θV
+Vehicle Supply Limits
+L(V )
+Kus(V )
+¯A+
+∥(V )
+¯A−
+∥(V )
+¯A⊥(V )
+JV
+∆V
+ΩV
+[m]
+[rad/(m/s2)]
+[g (m/s2)]
+[g (m/s2)]
+[g (m/s2)]
+[m/s3]
+[rad]
+[rad/s]
+Micro
+micro.microlino
+1.52
+0.005
+0.30
+0.85
+0.80
+3.0
+0.65
+0.6
+Passenger
+lincoln.mkz 2020
+2.86
+0.005
+0.35
+0.90
+0.90
+5.0
+0.61
+0.8
+Performance
+mercedes.coupe 2020
+2.83
+0.000
+0.80
+1.00
+1.10
+10.0
+0.60
+1.2
+Van
+mercedes.sprinter
+3.66
+0.007
+0.25
+0.85
+0.65
+3.0
+0.61
+0.6
+Figure S2. Illustration of sensor mounting adaptation across the four vehicle platforms.
+Table S6. Default parameters of the baseline PID controller.
+Parameter
+Symbol
+Value
+Lateral PID gains & window (daim = 4.0 m)
+Klat
+P , Klat
+I , Klat
+D , Nlat
+0.75, 0.75, 0.30, 40
+Longitudinal PID gains & window
+Klon
+P , Klon
+I
+, Klon
+D , Nlon
+5.0, 0.5, 1.0, 40
+Speed error cap / Braking thresholds
+∆vmax, vbrk, γbrk
+0.25 m/s, 0.4 m/s, 1.1
+Actuation caps (Steer / Throttle / Brake)
+umax
+steer, umax
+thr , umax
+brk
+1.0, 0.75, 1.0
+three-channel normalized actuation command:
+u = K(P, v) =
+
+usteer, uthr, ubrk
+⊤,
+usteer ∈[−umax
+steer, umax
+steer],
+uthr ∈[0, umax
+thr ],
+ubrk ∈[0, umax
+brk ]
+(S12)
+corresponding to front-wheel steering, throttle, and brake
+pedals, respectively. Across all configurations c = (V, R),
+K operates strictly on (P, v) without access to privileged
+environment states such as the road friction multiplier α(R).
+B.2.2. Default PID Controller
+Following the standard Bench2Drive protocol [6], the de-
+fault controller decouples lateral and longitudinal tracking
+using two discrete-time windowed PID loops (Tab. S6).
+For a scalar tracking error ek at tick k, the PID response
+over an Nw-step sliding window is given by PID(ek) =
+KP ek +
+KI
+Nw
+PNw−1
+i=0
+ek−i + KD(ek −ek−1).
+Specifi-
+cally, the lateral loop tracks the normalized heading an-
+gle elat
+k
+toward a lookahead aim point at distance daim,
+while the longitudinal loop regulates the clipped speed er-
+ror elon
+k
+= clip(vdes −v, 0, ∆vmax) relative to the mean
+Table S7. Parameters of the Model Predictive Controller (MPC).
+Parameter
+Symbol
+Value
+Horizon steps & time step
+Nmpc, δt
+20 (1.0 s), 0.05 s
+Tracking weights (Lateral / Speed / Progress)
+wey, wdv, wxy
+40.0, 20.0, 10.0
+Control rate weights (Steering / Accel.)
+w∆δ, w∆a
+100.0, 1.0
+Actuation caps (Steer / Throttle / Brake)
+umax
+steer, umax
+thr , umax
+brk
+0.80, 0.75, 0.30
+Normalized steering slew-rate limit
+∆umax
+steer
+0.10 tick−1
+planned speed vdes:
+usteer = clip
+ PID(elat
+k ), −umax
+steer, umax
+steer
+
+,
+(uthr, ubrk) =
+(
+(0, umax
+brk ),
+if vdes < vbrk ∨v > γbrkvdes,
+(ˆuthr, 0),
+otherwise
+(S13)
+where ˆuthr = clip(PID(elon
+k ), 0, umax
+thr ).
+Because of this heuristic structure, the default PID con-
+troller is inherently prone to hitting its actuation caps even
+during mild, nominal driving: (i) binary braking (ubrk ∈
+{0, 1.0}) forces full brake saturation whenever speed ex-
+ceeds vdes by just 10% (γbrk = 1.1); and (ii) high-gain
+proportional throttle (Klon
+P
+= 5.0) reaches the throttle cap
+whenever vdes −v ≥0.15 m/s.
+B.2.3. Model Predictive Controller (MPC)
+To provide a smooth, model-based control baseline free from
+bang-bang heuristics, we also implement a Linear Time-
+Varying Model Predictive Controller (LTV-MPC) governed
+by the kinematic bicycle model [4] (Tab. S7).
+At each tick, P is resampled at δt into an arc-length
+reference trajectory. Define the tracking error state xj =
+17
+
+
+[ey,j, eψ,j, ∆vj, ∆sj]⊤(cross-track, heading, speed, and
+along-track progress errors) and physical control input ˜uj =
+[δj, aj]⊤(front-wheel steering angle and longitudinal accel-
+eration). Linearizing the bicycle dynamics with wheelbase
+L(V ) around the current speed yields a convex quadratic
+program (QP) over horizon Nmpc:
+min
+{xj,˜uj}
+Nmpc
+X
+j=1
+x⊤
+j Q xj +
+Nmpc−1
+X
+j=0
+∆˜u⊤
+j R∆∆˜uj
+s.t.
+xj+1 = Ajxj + Bj ˜uj + cj,
+|δj| ≤umax
+steer∆V ,
+|∆δj| ≤∆umax
+steer∆V ,
+−umax
+brk ¯A−
+∥(V ) ≤aj ≤umax
+thr ¯A+
+∥(V )
+(S14)
+where
+∆˜uj = ˜uj −˜uj−1,
+Q = diag(wey + wxy, 0, wdv, wxy),
+R∆= diag(w∆δ, w∆a)
+and (∆V , ¯A±
+∥(V )) are the platform supply limits from
+Tab. S5. Solving Eq. (S14) yields the optimal initial phys-
+ical command (δ⋆
+0, a⋆
+0), which is linearly normalized by
+(∆V , ¯A+
+∥(V ), ¯A−
+∥(V )) into continuous pedal commands
+(usteer, uthr, ubrk), eliminating binary braking jumps and
+unbounded steering rates.
+B.3. Details of PTR Across Benchmarks
+While both Bench2Drive-PACR and NAVSIM evaluate the
+Plan Tracking Residual (PTR, Sec. 4.2) as the Euclidean
+deviation between planned waypoints and realized vehicle
+positions, their specific evaluation protocols reflect the fun-
+damental structural differences between full closed-loop sim-
+ulation and log-replay pseudo-simulation.
+Closed-loop replanning consistency in Bench2Drive-
+PACR. In Bench2Drive-PACR, closed-loop evaluation op-
+erates synchronously at 20 Hz, where the end-to-end plan-
+ner updates its predicted trajectory P and the downstream
+controller issues actuation commands every δt = 0.05 s. Be-
+cause the reference trajectory is continuously overwritten at
+0.05 s intervals, evaluating tracking residuals at distant looka-
+head horizons would predominantly capture long-term scene-
+adaptive replanning drift rather than the physical trackability
+of the current plan. Consequently, we set the lookahead
+horizon to the first planned waypoint at h = ∆t = 0.5 s,
+measuring the immediate closed-loop consistency between
+the predicted waypoint and the realized CARLA vehicle
+position pn(tn + 0.5 s) evolved through 10 closed-loop re-
+planning and control steps.
+Pseudo-simulation trackability in NAVSIM. In contrast,
+NAVSIM [1] conducts single-stage pseudo-simulation with-
+out reactive scene rollout or an online actuator control loop.
+Because NAVSIM does not involve a low-level controller
+issuing bounded pedal and steering commands (Eq. (S12)),
+the Controller Saturation Rate (CSR) is not applicable and
+therefore omitted in Tab. 4. For each evaluation scene, the
+planner outputs a single 4.0 s trajectory (P = 8 poses at
+∆t = 0.5 s) without subsequent replanning. To obtain the
+realized positions for PTR, we follow NAVSIM’s official
+simulation pipeline: the predicted poses are resampled onto
+a 0.1 s grid to derive kinematic reference profiles via least-
+squares inverse dynamics, and then tracked over the full
+4.0 s horizon in a single pass using a deterministic Linear
+Quadratic Regulator (LQR) coupled with a kinematic bicy-
+cle model. Since the entire rollout tracks a single static plan
+without replanning intervention, PTR on NAVSIM is com-
+puted by averaging the position residuals across all P = 8
+lookahead nodes (h ∈{0.5, 1.0, . . . , 4.0} s).
+C. Additional Quantitative Results
+In this section, we provide fine-grained metric breakdowns
+and extended ablation studies to complement the main ex-
+perimental results in Sec. 5. Specifically, Sec. C.1 expands
+the Bench2Drive-PACR evaluation across vehicle platforms
+(Sec. C.1.1) and road-friction conditions (Sec. C.1.2) with
+complete official closed-loop metrics, multi-ability scenario
+metrics, and per-channel metrics of PVR and CSR. Sec. C.2
+presents the full two-stage sub-metric breakdown and per-
+channel violation analysis on real-world NAVSIM [1]. Fi-
+nally, Sec. C.3 investigates the synergy between PACR and
+model-based tracking control (LTV-MPC), as well as the
+impact of training anchor c⋆selection on cross-environment
+generalization.
+C.1. Results on Bench2Drive-PACR
+C.1.1. Cross-Vehicle Evaluation
+Tab. S8 expands the cross-vehicle evaluation in Tab. 2 by
+reporting the complete set of official closed-loop metrics,
+including Driving Score (DS), Success Rate (SR), Efficiency
+(Eff., a speed score relative to surrounding traffic that can
+exceed 100), and Comfort (Cmf., a score in [0, 100]), along-
+side five Multi-Ability scenario metrics (scores in [0, 100]):
+Overtaking (Ovt.), Merging (Mrg.), Emergency Braking
+(EB), Give Way (GW), Traffic Signs (TS), and their av-
+erage (Mean) [6]. For our physics-aware metrics, in addition
+to the overall Physical Violation Rate (PVR), Controller
+Saturation Rate (CSR), and Plan Tracking Residual (PTR),
+we decompose PVR into per-channel violation rates across
+acceleration (VRa), jerk (VRj), steering angle (VRδ), and
+steering rate (VR ˙δ), and decompose CSR into per-channel
+saturation rates across the steering (Str.), throttle (Thr.), and
+brake (Brk.) actuators.
+Role of PACR and execution-driven performance
+gains. When interpreting these fine-grained results, it is
+essential to note that PACR acts as a physics-aware con-
+18
+
+
+Table S8. Full Bench2Drive-PACR results across vehicle platforms. (i) Closed-loop metrics: DS, SR, Eff. = Efficiency, Cmf. = Comfort. (ii)
+Multi-ability metrics: Ovt. = Overtaking, Mrg. = Merging, EB = Emergency Braking, GW = Give Way, TS = Traffic Signs and their Mean.
+(iii) Our physics-aware metrics: Per-channel PVR violation rates, per-channel CSR saturation rates (Str./Thr./Brk. = steer/throttle/brake),
+and PTR. DT† denotes DriveTransformer [7]. Shaded cells mark the relative improvement of + PACR over each baseline (
+light green:
+< 10%;
+medium green: 10%–30%;
+dark green: > 30%, with the + PACR value in bold).
+Vehicle
+Model
+Closed-loop Metrics
+Multi-Ability Metrics
+Physics-Aware Metrics
+DS ↑
+SR ↑
+Eff. ↑
+Cmf. ↑Ovt. ↑Mrg. ↑
+EB ↑
+GW ↑
+TS ↑
+Mean ↑VRa ↓VRj ↓VRδ ↓VR ˙δ ↓PVR ↓Str. ↓Thr. ↓Brk. ↓CSR ↓PTR ↓
+Micro
+VAD [8]
+38.95
+15.0
+129.95
+63.01
+13.33
+13.75
+21.67
+30.00
+16.84
+19.12
+6.34
+20.75
+0.71
+5.30
+26.0
+0.33
+76.14
+5.52
+82
+0.71
++ PACR
+49.75
+20.9
+146.13
+54.84
+26.67
+18.75
+21.67
+50.00
+41.05
+31.63
+2.20
+7.27
+0.81
+2.52
+9.7
+0.25
+77.25
+6.82
+83
+0.66
+UniAD [5]
+52.12
+17.7
+129.12
+38.29
+13.33
+18.75
+23.33
+20.00
+37.89
+22.66
+12.27
+44.47
+0.85
+9.41
+50.8
+0.25
+70.80
+3.82
+75
+0.49
++ PACR
+51.36
+18.6
+130.17
+37.50
+17.78
+20.00
+20.00
+30.00
+42.11
+25.98
+10.01
+24.71
+0.82
+5.19
+29.3
+0.26
+71.96
+3.94
+75
+0.49
+DT† [7]
+24.02
+3.2
+141.01
+37.49
+0.00
+1.25
+8.33
+10.00
+53.68
+14.65
+44.31
+94.46
+12.09
+46.76
+95.6
+0.82
+83.73
+1.05
+85
+1.64
++ PACR
+25.83
+4.1
+138.34
+40.80
+2.22
+2.50
+8.33
+10.00
+48.42
+14.30
+45.53
+93.24
+12.82
+47.53
+94.6
+0.62
+83.52
+1.80
+84
+1.64
+DiffAD [11]
+68.09
+38.6 137.53
+11.86
+40.00
+35.00
+38.33 50.00
+52.63
+43.19
+60.38
+92.30
+3.58
+23.23
+95.3
+0.32
+79.47
+9.52
+89
+2.18
++ PACR
+70.36
+42.3 133.75
+18.99
+44.44
+36.25
+46.67 50.00
+53.68
+46.21
+30.80
+72.71
+1.48
+11.20
+75.6
+0.64
+82.67
+8.88
+90
+2.04
+Passenger
+VAD [8]
+38.88
+15.9
+140.44
+57.61
+17.78
+10.00
+26.67
+20.00
+17.89
+18.47
+5.29
+7.07
+1.48
+4.27
+14.1
+0.22
+59.23
+13.59
+73
+0.63
++ PACR
+44.58
+16.8
+153.24
+52.01
+22.22
+7.50
+26.67
+40.00
+37.89
+26.86
+2.06
+2.64
+2.74
+2.09
+7.0
+0.16
+55.43
+18.67
+73
+0.58
+UniAD [5]
+43.72
+14.5
+131.00
+45.46
+13.33
+15.00
+15.00 10.00
+33.68
+17.40
+9.19
+18.71
+1.71
+10.50
+28.2
+0.04
+57.61
+7.51
+65
+0.51
++ PACR
+47.82
+15.5
+131.78
+39.80
+13.33
+12.50
+20.00 10.00
+34.74
+18.11
+6.42
+8.83
+1.05
+4.29
+13.0
+0.16
+57.04
+7.90
+64
+0.49
+DT† [7]
+59.71
+30.5
+167.10
+20.16
+31.11
+31.25
+28.33
+40.00
+53.68
+36.88
+29.40
+78.60
+7.38
+25.08
+82.3
+0.00
+61.07
+12.23
+73
+1.42
++ PACR
+60.65
+33.2
+173.24
+18.84
+28.89
+36.25
+28.33
+30.00
+52.63
+35.22
+30.78
+76.99
+7.71
+24.25
+81.5
+0.02
+61.10
+9.98
+70
+1.33
+DiffAD [11]
+64.08
+29.5
+151.10
+20.62
+26.67
+22.50
+40.00
+40.00
+45.26
+34.89
+57.19
+83.81
+4.05
+18.93
+90.0
+0.09
+64.16
+20.63
+85
+2.45
++ PACR
+64.99
+31.4
+159.80
+14.92
+22.22
+36.25
+36.67
+30.00
+52.63
+35.55
+26.84
+52.49
+1.82
+8.64
+58.0
+0.39
+64.41
+21.01
+84
+2.35
+Performance
+VAD [8]
+41.85
+18.2
+143.37
+56.94
+22.22
+11.25
+30.00
+20.00
+16.84
+20.06
+4.11
+1.53
+0.66
+1.18
+6.7
+0.14
+57.35
+12.72
+70
+0.64
++ PACR
+44.53
+18.6
+156.64
+49.71
+26.67
+10.00
+30.00
+20.00
+41.05
+25.54
+2.03
+0.25
+1.11
+0.37
+3.3
+0.07
+53.60
+18.21
+71
+0.55
+UniAD [5]
+44.92
+13.2
+132.30
+46.05
+13.33
+12.50
+11.67
+20.00
+31.58
+17.82
+6.23
+5.12
+0.81
+3.50
+10.9
+0.03
+57.80
+8.20
+66
+0.50
++ PACR
+47.81
+15.0
+133.77
+41.78
+13.33
+11.25
+20.00
+30.00
+35.79
+22.07
+5.08
+4.96
+0.78
+2.11
+8.2
+0.08
+58.28
+8.66
+66
+0.49
+DT† [7]
+61.16
+32.7
+165.69
+16.35
+35.56
+36.25
+26.67 30.00
+51.58
+36.01
+22.78
+42.78
+5.40
+13.33
+51.8
+0.00
+58.72
+10.97
+70
+1.41
++ PACR
+61.96
+33.6
+169.44
+18.64
+31.11
+33.75
+35.00 20.00
+56.84
+35.34
+23.54
+43.91
+4.65
+12.26
+53.5
+0.00
+58.85
+8.63
+66
+1.31
+DiffAD [11]
+61.72
+25.0
+151.55
+20.15
+17.78
+17.50
+41.67
+40.00
+44.21
+32.23
+46.11
+68.75
+3.01
+11.89
+75.5
+0.11
+62.36
+21.43
+84
+2.45
++ PACR
+62.25
+29.5
+158.91
+16.14
+26.67
+32.50
+31.67
+30.00
+51.58
+34.48
+19.78
+29.13
+1.41
+4.69
+36.0
+0.40
+64.01
+21.17
+84
+2.38
+Van
+VAD [8]
+27.50
+6.8
+120.98
+61.98
+6.67
+6.25
+5.00
+30.00
+14.74
+12.53
+14.15
+18.25
+2.17
+8.27
+32.5
+0.18
+60.24
+10.44
+71
+0.55
++ PACR
+37.64
+10.0
+148.12
+52.64
+6.67
+5.00
+10.00
+40.00
+40.00
+20.33
+4.86
+4.13
+2.27
+3.66
+13.2
+0.21
+57.09
+14.63
+71
+0.47
+UniAD [5]
+37.53
+9.5
+120.51
+51.43
+15.56
+7.50
+10.00
+0.00
+23.16
+11.24
+14.64
+41.02
+1.76
+20.04
+56.2
+0.02
+53.37
+10.55
+64
+0.47
++ PACR
+40.00
+10.9
+122.81
+49.20
+6.67
+10.00
+13.33
+20.00 23.16
+14.63
+11.87
+17.08
+1.32
+6.38
+26.4
+0.02
+51.53
+12.58
+63
+0.48
+DT† [7]
+45.80
+18.2
+162.69
+27.70
+20.00
+23.75
+8.33
+10.00
+40.00
+20.42
+36.61
+90.76
+7.87
+39.60
+94.5
+0.00
+58.01
+4.01
+62
+1.39
++ PACR
+46.55
+19.5
+163.35
+26.83
+26.67
+22.50
+11.67 10.00
+41.05
+22.38
+38.97
+91.63
+7.81
+36.30
+93.3
+0.00
+56.30
+2.44
+58
+1.31
+DiffAD [11]
+38.11
+8.2
+116.62
+50.79
+4.44
+6.25
+8.33
+0.00
+33.68
+10.54
+76.50
+97.22
+9.91
+41.18
+98.8
+0.10
+59.43
+34.69
+94
+2.18
++ PACR
+43.33
+16.4
+139.71
+27.66
+6.67
+20.00
+11.67
+20.00
+51.58
+21.98
+40.69
+77.68
+6.69
+24.41
+81.6
+0.05
+66.15
+22.93
+88
+2.09
+straint regularizer: it optimizes only the physical executabil-
+ity of the planner’s predicted trajectory by penalizing above-
+boundary demands (ρ > 1, Eq. (12)), without altering the
+model’s high-level driving intent or imposing extra smooth-
+ing inside the feasible region (ρ ≤1). Under this mechanism,
+integrating + PACR consistently lowers PTR across nearly
+all platforms, reducing execution drift so that planned tra-
+jectories are realized more promptly and accurately by the
+ego vehicle. This improved trackability directly translates
+into a widespread increase in driving efficiency (Eff.) across
+baselines and vehicle platforms (e.g., boosting Eff. from
+116.62 to 139.71 for DiffAD on the constrained Van). In
+turn, more responsive trajectory execution drives consistent
+improvements in SR and overall gains in DS and Multi-
+Ability Mean across the vast majority of settings, enabling
+substantial breakthroughs (> 30% relative gains, highlighted
+in
+dark green with the + PACR value in bold) across di-
+verse interactive scenarios, such as GW and TS for VAD
+across platforms.
+Exposing intrinsic model limitations via faithful execu-
+tion. Conversely, because + PACR reduces execution drift
+and enables the downstream controller to follow the plan-
+ner’s output more faithfully at higher operating efficiency
+(Eff.), it also directly exposes imperfections inherent to the
+base planners. First, when a baseline model produces subop-
+timal high-level decisions in specific interactive scenarios,
+more faithful trajectory realization can more directly expose
+these flawed intents, contributing to localized fluctuations on
+certain Multi-Ability sub-metrics. Second, because PACR
+maintains a zero-gradient zone within the feasible bound-
+ary (ρ ≤1) and the vehicle tracks the planned profile more
+closely at higher speeds (Eff.), any feasible-range motion
+variations generated by the base planner are more likely to
+be reflected in the realized vehicle motion, leading to lower
+Cmf. scores.
+Per-channel physics-aware metrics analysis.
+De-
+composing the physics-aware metrics further verifies our
+demand–supply formulation and controller analysis: (i) Per-
+channel PVR (VRa, VRj, VRδ, VR ˙δ): Across all baseline
+models, physical violations are predominantly concentrated
+in the higher-order derivative channels: jerk (VRj), accelera-
+tion (VRa), and steering rate (VR ˙δ), whereas static steering-
+19
+
+
+Table S9. Full Bench2Drive-PACR results of DiffAD [11] across vehicle platforms and road-friction conditions, with the same column
+definitions as Tab. S8. Rows are grouped by road-friction condition (group header at each rule; Light / Light-Mod. Rain merges the two
+light-rain buckets). Shaded cells mark the relative improvement of + PACR over each baseline. Color coding follows Tab. S8.
+Vehicle Model
+Closed-loop Metrics
+Multi-Ability Metrics
+Physics-Aware Metrics ↓
+DS ↑
+SR ↑
+Eff. ↑
+Cmf. ↑Ovt. ↑Mrg. ↑
+EB ↑
+GW ↑
+TS ↑
+Mean ↑VRa ↓VRj ↓VRδ ↓VR ˙δ ↓PVR ↓Str. ↓Thr. ↓Brk. ↓CSR ↓PTR ↓
+Clear
+Micro
+68.49
+39.8 142.57
+12.26
+43.48
+35.56
+41.38
+33.33
+57.14
+42.18
+54.81
+92.30
+3.58
+23.38
+95.2
+0.32
+80.90
+8.87
+90
+2.20
++ PACR
+70.41
+42.5 138.49
+16.90
+43.48
+35.56
+55.17
+33.33
+53.06
+44.12
+27.46
+73.42
+1.48
+11.54
+75.9
+0.53
+84.13
+8.12
+91
+2.05
+Passenger
+63.66
+31.0
+156.65
+20.45
+26.09
+26.67
+48.28
+33.33
+51.02
+37.08
+51.08
+83.92
+3.97
+19.22
+89.5
+0.10
+64.75
+19.67
+84
+2.50
++ PACR
+68.14
+34.5
+163.05
+13.72
+26.09
+35.56
+48.28
+33.33
+55.10
+39.67
+22.47
+53.26
+1.91
+9.05
+57.3
+0.36
+65.28
+20.75
+85
+2.38
+Performance
+61.04
+25.7
+153.88
+17.73
+17.39
+17.78
+51.72
+33.33
+46.94
+33.43
+32.13
+68.38
+2.99
+11.73
+70.7
+0.07
+63.07
+21.10
+84
+2.49
++ PACR
+64.93
+31.9
+165.87
+13.25
+34.78
+31.11
+37.93
+33.33
+55.10
+38.45
+10.40
+29.52
+1.47
+4.68
+31.1
+0.36
+63.95
+20.91
+84
+2.40
+Van
+37.63
+8.0
+115.01
+48.46
+8.70
+4.44
+10.34
+0.00
+34.69
+11.64
+71.53
+97.32
+9.97
+41.60
+98.8
+0.16
+59.14
+35.34
+94
+2.22
++ PACR
+45.65
+18.6
+143.33
+25.10
+8.70
+22.22
+13.79
+33.33
+57.14
+27.04
+35.37
+78.27
+6.83
+24.71
+81.7
+0.04
+67.28
+22.24
+89
+2.13
+Light / Light-Mod. Rain
+Micro
+76.76
+50.0
+121.47
+4.00
+33.33
+50.00
+57.14 100.00
+33.33
+54.76
+58.91
+90.55
+2.44
+18.67
+93.9
+0.54
+78.08
+10.65
+89
+2.21
++ PACR
+84.11
+66.7
+122.06
+11.80
+66.67
+66.67
+71.43 100.00
+66.67
+74.29
+24.47
+67.89
+1.02
+7.77
+69.8
+0.85
+81.50
+9.23
+90
+2.12
+Passenger
+63.21
+33.3
+138.31
+22.84
+66.67
+33.33
+28.57
+0.00
+16.67
+29.05
+56.01
+83.41
+3.31
+16.74
+89.4
+0.00
+62.25
+22.61
+85
+2.43
++ PACR
+72.64
+44.4
+146.55
+5.73
+33.33
+50.00
+42.86
+100.00 16.67
+48.57
+25.09
+51.19
+1.71
+7.63
+55.3
+0.63
+63.78
+19.71
+83
+2.35
+Performance
+65.77
+27.8
+129.82
+24.07
+33.33
+16.67
+42.86
+0.00
+0.00
+18.57
+47.60
+69.79
+3.86
+13.46
+75.5
+0.19
+60.85
+21.92
+89
+2.37
++ PACR
+66.82
+33.3
+140.10
+10.72
+33.33
+33.33
+28.57
+100.00
+50.00
+49.05
+17.15
+28.50
+1.27
+4.41
+32.1
+0.09
+63.92
+21.35
+84
+2.44
+Van
+38.22
+11.1
+96.50
+53.81
+0.00
+16.67
+14.29
+0.00
+0.00
+6.19
+77.88
+97.21
+9.53
+39.17
+99.0
+0.00
+52.39
+42.64
+95
+2.18
++ PACR
+41.18
+16.7
+117.29
+24.80
+0.00
+33.33
+14.29
+0.00
+16.67
+12.86
+38.93
+78.13
+6.36
+24.13
+81.1
+0.00
+65.09
+24.83
+89
+2.07
+Moderate Rain
+Micro
+68.30
+28.6 145.86
+8.64
+33.33
+16.67
+25.00
+50.00
+44.44
+33.89
+64.52
+93.60
+4.45
+25.15
+96.4
+0.28
+79.02
+9.38
+88
+2.11
++ PACR
+67.21
+31.4 131.21
+23.96
+33.33
+25.00
+37.50
+50.00
+50.00
+39.17
+30.71
+72.22
+1.51
+10.77
+74.6
+0.53
+80.99
+9.52
+90
+2.08
+Passenger
+66.20
+28.6
+153.63
+20.34
+11.11
+25.00
+37.50
+50.00
+38.89
+32.50
+60.63
+84.01
+4.18
+19.54
+90.2
+0.10
+61.68
+23.65
+85
+2.43
++ PACR
+62.71
+20.0
+170.73
+15.98
+11.11
+41.67
+12.50
+0.00
+44.44
+21.94
+28.49
+53.86
+1.93
+9.71
+58.8
+0.46
+64.41
+21.12
+85
+2.30
+Performance 64.86
+22.9
+159.92
+20.44
+11.11
+16.67
+37.50
+50.00
+38.89
+30.83
+54.98
+70.29
+3.30
+13.13
+78.7
+0.09
+61.09
+23.31
+84
+2.42
++ PACR
+61.54
+22.9
+167.59
+18.59
+33.33
+25.00
+12.50
+0.00
+33.33
+20.83
+23.91
+30.25
+1.48
+5.23
+37.9
+0.43
+63.82
+21.99
+85
+2.33
+Van
+43.98
+8.6
+125.56
+48.55
+0.00
+16.67
+12.50
+0.00
+33.33
+12.50
+78.51
+97.12
+10.45
+41.70
+98.8
+0.11
+62.23
+31.15
+93
+2.20
++ PACR
+39.97
+8.6
+147.28
+27.49
+11.11
+8.33
+0.00
+0.00
+38.89
+11.67
+39.80
+75.95
+5.79
+22.39
+79.9
+0.08
+64.07
+23.26
+86
+2.09
+Heavy Rain
+Micro
+64.23
+38.9
+126.92
+15.75
+40.00
+41.18
+31.25
+50.00
+54.55
+43.39
+69.82
+92.06
+3.37
+23.20
+95.4
+0.28
+77.24
+10.58
+88
+2.17
++ PACR
+67.71
+40.7
+129.66
+22.47
+50.00
+35.29
+25.00
+50.00
+54.55
+42.97
+39.98
+73.15
+1.61
+11.91
+77.2
+0.88
+81.14
+9.91
+90
+1.97
+Passenger
+63.88
+25.9
+142.32
+20.42
+30.00
+5.88
+31.25
+50.00
+45.45
+32.52
+68.12
+83.60
+4.37
+18.64
+91.6
+0.10
+65.19
+20.00
+85
+2.36
++ PACR
+57.33
+27.8
+150.05
+19.80
+20.00
+29.41
+25.00
+25.00
+63.64
+32.61
+35.51
+50.43
+1.60
+7.41
+59.8
+0.32
+62.83
+21.92
+84
+2.32
+Performance 59.76
+24.1 148.66
+23.62
+20.00
+17.65
+25.00
+50.00
+54.55
+33.44
+69.13
+68.20
+2.57
+10.91
+84.2
+0.18
+62.24
+20.69
+83
+2.43
++ PACR
+55.57
+27.8 144.71
+22.39
+0.00
+41.18
+31.25
+25.00
+59.09
+31.30
+37.61
+27.80
+1.30
+4.44
+46.1
+0.54
+64.29
+21.13
+84
+2.36
+Van
+35.27
+7.4
+120.37
+56.12
+0.00
+0.00
+0.00
+0.00
+40.91
+8.18
+85.14
+97.07
+9.55
+40.63
+99.0
+0.00
+60.38
+33.25
+94
+2.06
++ PACR
+41.38
+16.7
+134.73
+34.10
+0.00
+17.65
+12.50
+25.00
+59.09
+22.85
+52.99
+77.40
+7.07
+25.17
+82.9
+0.07
+65.50
+23.54
+86
+2.02
+angle violations (VRδ) remain relatively low. This confirms
+that while pure geometric imitation can align discrete way-
+point positions, it is highly prone to inducing severe higher-
+order derivative spikes (such as high-frequency coordinate
+jitter or abrupt curvature transitions). Integrating + PACR
+systematically suppresses these dominant channels across
+platforms (achieving > 30% relative reductions in the ma-
+jority of settings, such as cutting VRa, VRj, and VR ˙δ by
+more than half for VAD and DiffAD), which directly drives
+the substantial reductions in overall PVR. (ii) Per-channel
+CSR (Str., Thr., Brk.): The actuator breakdown directly
+corroborates our analysis of the default PID controller in
+Sec. B.2.2. Specifically, the persistently high overall CSR
+(58%–94%) is almost entirely dominated by throttle satu-
+ration (Thr., reaching 51%–84%), while steering saturation
+(Str.) remains below 1%. As formulated in Eq. (S13), this
+behavior is dictated by the heuristic PID structure, where the
+high proportional longitudinal gain (Klon
+P
+= 5.0) saturates
+the throttle cap whenever the speed error reaches 0.15 m/s,
+and the binary braking law (ubrk ∈{0, 1.0}) forces full
+brake saturation whenever braking is triggered. While this
+native PID clipping keeps nominal Thr. and Brk. saturation
+high across all models, + PACR still substantially relieves
+braking saturation in severely over-demanding cases (e.g., re-
+ducing Brk. on the Van from 34.69% to 22.93% for DiffAD
+and from 4.01% to 2.44% for DT†), contributing to lower
+overall CSR and tighter tracking consistency (PTR).
+C.1.2. Results across Road-Friction
+Tab. S9 expands the road-friction evaluation of DiffAD [11]
+in Tab. 3 across all closed-loop, multi-ability, and per-
+channel physics-aware metrics, exhibiting overall trends con-
+sistent with the cross-vehicle evaluation in Sec. C.1.1. Specif-
+ically, as precipitation intensifies from Clear to Heavy Rain
+and contracts the friction-limited acceleration supply bound-
+ary (Eq. (7)), the baseline planner suffers from a marked
+surge in acceleration violations (VRa, e.g., rising from
+32.13% to 69.13% on Performance and from 51.08% to
+68.12% on Passenger). Across all precipitation levels and ve-
+20
+
+
+Table S10. Full results on NAVSIM-v2 navhard-two-stage. Shaded cells mark the relative improvement of + PACR over each baseline.
+Color coding follows Tab. S8.
+Model
+Stage One
+Stage Two
+Physics-Aware Metrics ↓
+NC ↑
+DAC ↑DDC ↑TLC ↑
+EP ↑
+TTC ↑
+LK ↑
+HC ↑
+EC ↑
+NC ↑
+DAC ↑DDC ↑TLC ↑
+EP ↑
+TTC ↑
+LK ↑
+HC ↑
+EC ↑
+EPDMS ↑VRa ↓VRj ↓VRδ ↓VR ˙δ ↓PVR ↓PTR ↓
+MeanFuser [10]
+96.78
+92.44
+99.78
+99.33
+84.19
+95.78
+97.78
+97.56
+80.00
+85.62
+80.51
+88.03
+98.27
+86.81
+81.39
+52.35 95.80
+69.26
+39.79
+19.1
+11.2
+12.8
+7.4
+23.9
+0.18
++ PACR
+97.33
+93.11
+99.89
+99.33
+84.28
+96.44
+97.56
+97.56
+78.22
+86.48
+82.15
+88.02
+98.35
+87.20
+83.30
+55.96 95.02
+71.51
+41.26
+15.1
+10.1
+9.6
+4.2
+18.1
+0.15
+DrivoR [9]
+97.78
+97.56
+96.56
+99.56
+86.91
+97.78
+94.44
+96.44
+64.89
+90.95
+86.71
+90.06
+99.08
+88.39
+87.18
+55.04
+94.76 37.26
+46.91
+32.0
+25.2
+26.3
+23.5
+43.9
+0.23
++ PACR
+97.56
+97.78
+97.67
+99.56
+86.61
+97.11
+94.67
+96.67
+69.33
+90.78
+88.97
+90.33
+98.68
+87.12
+88.46
+57.06
+95.72 37.24
+49.30
+23.6
+21.5
+21.5
+19.0
+35.3
+0.18
+hicle platforms, integrating + PACR consistently suppresses
+all four physical violation channels (VRa, VRj, VRδ, VR ˙δ
+by > 30% in nearly all settings), relieves severe braking sat-
+uration on the capability-constrained Van (e.g., cutting Brk.
+from 42.64% to 24.83% under Light / Light-Mod. Rain), and
+maintains lower tracking residuals (PTR). These execution
+improvements translate into widespread gains in driving effi-
+ciency (Eff.), SR, and Multi-Ability metrics across weather
+conditions (such as boosting Multi-Ability Mean by > 30%
+on Van across almost all rainy splits), while localized fluctu-
+ations on small-sample rainy subsets (e.g., Moderate Rain)
+similarly reflect the faithful realization of the base planner’s
+suboptimal high-level decisions at higher operating speeds,
+as analyzed in Sec. C.1.1.
+C.2. Results on NAVSIM
+Tab. S10 expands the NAVSIM-v2 navhard-two-stage [1]
+evaluation in Tab. 4 by reporting the official sub-metrics
+across both evaluation stages alongside our per-channel
+physics-aware metrics. Specifically, the official sub-metrics
+(all in [0, 100]) comprise No at-fault Collisions (NC), Driv-
+able Area Compliance (DAC), Driving Direction Compli-
+ance (DDC), Traffic Light Compliance (TLC), Ego Progress
+(EP), Time-to-Collision (TTC), Lane Keeping (LK), History
+Comfort (HC), and Extended Comfort (EC), which are ag-
+gregated into the overall Extended Predictive Driver Model
+Score (EPDMS). For our physics-aware metrics, we report
+the per-channel violation rates (VRa, VRj, VRδ, and VR ˙δ),
+overall Physical Violation Rate (PVR), and Plan Tracking
+Residual (PTR), while omitting CSR due to the absence
+of a bounded low-level actuator loop in pseudo-simulation
+(Sec. B.3). Note that due to known numerical sensitivities
+across NumPy versions in the official NAVSIM evaluation
+pipeline1, all baseline models and their + PACR counter-
+parts are reproduced and evaluated locally under an identical
+software and hardware environment to ensure a strictly fair
+comparison.
+Consistent improvements in physical feasibility and
+tracking consistency. Across both the flow-matching plan-
+ner MeanFuser [10] and the proposal-refinement planner
+DrivoR [9], integrating + PACR yields substantial reduc-
+tions across all four physical violation channels (VRa, VRj,
+VRδ, and VR ˙δ). Under NAVSIM’s LQR-based kinematic
+1https : / / github . com / autonomousvision / navsim /
+issues/136
+bicycle rollout (Sec. B.3), suppressing these out-of-bound ac-
+celeration, jerk, and steering demands directly mitigates exe-
+cution drift between the planned poses and the LQR-tracked
+trajectory. Consequently, PTR is consistently tightened from
+0.18 m to 0.15 m on MeanFuser and from 0.23 m to 0.18 m
+on DrivoR.
+Translating physical trackability into driving compli-
+ance and EPDMS gains. The improved plan–motion con-
+sistency (lower PTR) directly benefits downstream driving
+performance across the two-stage evaluation, boosting the
+overall EPDMS from 39.79 to 41.26 (+1.47) for MeanFuser
+and from 46.91 to 49.30 (+2.39) for DrivoR. Examining
+the sub-metrics across the evaluation stages reveals that +
+PACR brings the most consistent gains to geometric and
+safety compliance metrics, particularly Drivable Area Com-
+pliance (DAC, up to +1.64 for MeanFuser and +2.26 for
+DrivoR), Lane Keeping (LK, up to +3.61 for MeanFuser
+and +2.02 for DrivoR), and Time-to-Collision (TTC, up to
++1.91 for MeanFuser and +1.28 for DrivoR). By constrain-
+ing trajectory demands within the physical supply boundary
+while preserving in-bound maneuverability (ρ ≤1), PACR
+ensures that planned maneuvers are accurately realized dur-
+ing rollout, thereby improving overall driving compliance
+and safety on real-world scenarios.
+C.3. Ablation Studies
+C.3.1. Downstream Controller Ablation
+As noted in Sec. 5.2 and analyzed in Secs. B.2.2 and C.1.1,
+the default PID controller in Bench2Drive relies on high-
+gain proportional throttle and binary braking heuristics
+(Eq. (S13)), which frequently trigger actuator clipping even
+during nominal driving and keep CSR persistently high. To
+eliminate these heuristic saturation artifacts and fully unlock
+the execution benefits of physically feasible plans, we re-
+place the downstream PID tracker with a kinematic bicycle
+model-based LTV-MPC (Sec. B.2.3) on top of + PACR.
+As shown in Tab. S11, coupling + PACR with model-
+based tracking control (+ PACR & MPC) yields substantial
+improvements across the entire planning-to-execution chain:
+(i) Substantial relief in controller saturation and tracking
+drift: Free from bang-bang braking jumps and aggressive
+proportional throttle clipping, MPC translates PACR’s phys-
+ically feasible trajectories into smooth, bounded actuation
+commands. Consequently, CSR drops precipitously across
+all four vehicle platforms: falling from 90% to 64% on Mi-
+21
+
+
+Table S11. Controller ablation on DiffAD [11]: the PID tracker
+is replaced with an MPC controller under + PACR. Changes are
+computed with respect to the DiffAD baseline (PID):
+light green:
+< 10%;
+medium green: 10%–30%;
+dark green: > 30% with
+the value in bold.
+Vehicle
+Objective
+DS ↑
+SR ↑
+PVR ↓
+CSR ↓
+PTR ↓
+Micro
+DiffAD
+68.09
+38.6
+95.3
+89
+2.18
++ PACR
+70.36
+42.3
+75.6
+90
+2.04
++ PACR & MPC
+72.75
+42.3
+73.8
+64
+1.87
+Passenger
+DiffAD
+64.08
+29.5
+90.0
+85
+2.45
++ PACR
+64.99
+31.4
+58.0
+84
+2.35
++ PACR & MPC
+64.32
+32.3
+58.8
+42
+2.23
+Performance
+DiffAD
+61.72
+25.0
+75.5
+84
+2.45
++ PACR
+62.25
+29.5
+36.0
+84
+2.38
++ PACR & MPC
+65.64
+30.0
+34.7
+13
+2.31
+Van
+DiffAD
+38.11
+8.2
+98.8
+94
+2.18
++ PACR
+43.33
+16.4
+81.6
+88
+2.09
++ PACR & MPC
+44.37
+16.8
+82.7
+55
+1.91
+cro, from 88% to 55% on the constrained Van, from 84% to
+42% on Passenger, and plunging by over 84% relative (from
+84% to 13%) on Performance. In turn, avoiding frequent
+actuator saturation allows the vehicle to track the planned
+trajectory much more faithfully, consistently tightening PTR
+further across all platforms (e.g., from 2.04 m to 1.87 m on
+Micro and from 2.09 m to 1.91 m on Van). (ii) Synergistic
+gains in closed-loop driving: The tightened plan–motion con-
+sistency directly translates into superior task-level driving
+performance, further elevating closed-loop scores beyond
++ PACR alone: boosting DS to 72.75 on Micro, 65.64 on
+Performance, and 44.37 on Van, while raising SR to 32.3%
+on Passenger, 30.0% on Performance, and 16.8% on Van.
+These results confirm that upstream physics-aware constraint
+regularization and downstream model-based control are mu-
+tually reinforcing: PACR supplies feasible reference tra-
+jectories within vehicle capability limits, while MPC fully
+realizes their tracking potential in closed-loop execution.
+C.3.2. Training Anchor Selection
+As described in Sec. 5.1, our default training configuration
+sets the anchor c⋆to (Passenger, Clear) in accordance with
+the Bench2Drive data-collection setting [6]. To examine
+how shifting the training anchor affects cross-environment
+performance, we replace c⋆on DiffAD [11] with a platform-
+constrained anchor (Van, Clear) and a friction-constrained
+anchor (Passenger, Heavy Rain), and evaluate all variants
+across the four vehicle platforms in Tab. S12.
+Trade-offs of anchor shifting and optimality of data-
+collection alignment.
+Across all evaluated platforms,
+switching c⋆to tighter capability boundaries further re-
+duces PVR (with (Van, Clear) achieving the lowest PVR and
+PTR throughout), confirming that PACR faithfully shapes
+trajectory demands according to the specified supply lim-
+its.
+In closed-loop driving, shifting c⋆benefits specific
+Table S12. Training-anchor ablation on DiffAD [11]: the PACR an-
+chor configuration c⋆is moved from the natural (Passenger, Clear)
+anchor, aligned with the Bench2Drive collection setting [6], to (Van,
+Clear) and (Passenger, Heavy Rain). The best result is shown in
+bold and the second best is underlined.
+Vehicle
+Objective
+DS ↑
+SR ↑
+PVR ↓
+CSR ↓
+PTR ↓
+Micro
+DiffAD
+68.09
+38.6
+95.3
+89
+2.18
++ PACR (c⋆: Pass., Clear)
+70.36
+42.3
+75.6
+90
+2.04
++ PACR (c⋆: Van, Clear)
+68.95
+36.4
+51.0
+90
+1.90
++ PACR (c⋆: Pass., Heavy Rain)
+69.60
+40.9
+67.2
+91
+2.15
+Passenger
+DiffAD
+64.08
+29.5
+90.0
+85
+2.45
++ PACR (c⋆: Pass., Clear)
+64.99
+31.4
+58.0
+84
+2.35
++ PACR (c⋆: Van, Clear)
+61.28
+30.5
+37.3
+84
+2.21
++ PACR (c⋆: Pass., Heavy Rain)
+61.96
+30.9
+49.4
+85
+2.40
+Performance
+DiffAD
+61.72
+25.0
+75.5
+84
+2.45
++ PACR (c⋆: Pass., Clear)
+62.25
+29.5
+36.0
+84
+2.38
++ PACR (c⋆: Van, Clear)
+60.09
+27.3
+22.7
+84
+2.32
++ PACR (c⋆: Pass., Heavy Rain)
+65.15
+30.5
+29.6
+83
+2.43
+Van
+DiffAD
+38.11
+8.2
+98.8
+94
+2.18
++ PACR (c⋆: Pass., Clear)
+43.33
+16.4
+81.6
+88
+2.09
++ PACR (c⋆: Van, Clear)
+49.02
+20.0
+65.3
+88
+1.88
++ PACR (c⋆: Pass., Heavy Rain)
+42.98
+16.4
+79.3
+89
+2.15
+configurations that favor tighter regularization: for exam-
+ple, (Van, Clear) elevates DS to 49.02 and SR to 20.0%
+on the target Van platform, while (Passenger, Heavy Rain)
+achieves 65.15 DS and 30.5% SR on Performance across
+the weather-diverse evaluation routes. However, these lo-
+calized gains come at the expense of degraded performance
+on other configurations. Specifically, (Van, Clear) causes
+DS to drop even below the unregularized DiffAD baseline
+on Passenger (61.28 vs. 64.08) and Performance (60.09 vs.
+61.72), alongside a lower SR on Micro (36.4% vs. 38.6%),
+while (Passenger, Heavy Rain) similarly degrades DS on
+Passenger (61.96 vs. 64.08). Because all expert demonstra-
+tions supervised by Ltask were collected exclusively under
+(Passenger, Clear), imposing a mismatched, overly restric-
+tive anchor penalizes maneuvers that are physically valid in
+the training data, inducing optimization conflict between im-
+itation learning and constraint regularization. Consequently,
+(Passenger, Clear) remains the optimal overall choice: as
+the anchor aligned with the data-collection setting, it sup-
+presses spurious boundary violations without conflicting
+with expert demonstrations, making it the only configuration
+that consistently improves both DS and SR over the baseline
+across all four platforms (2 best and 2 second-best results).
+Toward
+dynamic
+anchor
+binding
+in
+multi-
+environment training. Beyond single-anchor evaluation,
+these results clarify the broader training paradigm of PACR.
+Fixing c⋆= (Passenger, Clear) in the main experiments is
+a design choice tailored to single-environment datasets to
+align with data collection and verify zero-shot generalization,
+rather than an inherent limitation of the formulation. In a
+heterogeneous multi-vehicle, multi-weather data-collection
+paradigm, PACR naturally generalizes to sample-wise
+dynamic conditioning, where each training sample is paired
+with its true vehicle–road state c⋆recorded at collection time
+22
+
+
+Figure S3. Qualitative comparison between the baseline planner and + PACR on Bench2Drive-PACR across all four vehicle platforms
+(Micro, Passenger, Performance, and Van) and diverse weather-coupled friction conditions. In each scenario, black (white for van) dashed
+curves denote the planner’s predicted trajectory (Planned Traj.), and cyan solid curves denote the realized vehicle trajectory (Executed Traj.).
+By suppressing above-boundary physical violations (ρ > 1), + PACR eliminates severe plan-to-execution mismatch and maintains stable
+closed-loop tracking across diverse vehicle–road dynamics.
+(e.g., binding rainy visual inputs to low-friction road param-
+eters, or platform-specific sensor views to the corresponding
+vehicle limits). Coupled with matched sensory observations
+and expert demonstrations, dynamically binding c⋆per
+sample allows the planner to associate visual cues directly
+with shifting physical capability boundaries during training.
+While preserving zero inference overhead without privileged
+runtime inputs, this enables end-to-end planners to naturally
+adapt their driving conservatism or agility to the operating
+environment.
+D. Additional Qualitative Results
+To visually complement the quantitative findings in Sec. 5,
+we present closed-loop trajectory rollouts comparing the
+baseline planner and its + PACR counterpart across all
+four vehicle platforms and varying road-friction regimes
+on Bench2Drive-PACR. By juxtaposing the predicted ref-
+erence (Planned Traj.) against the realized vehicle motion
+(Executed Traj.), these examples directly illustrate how un-
+regularized geometric plans trigger distinct physical failure
+modes across environments, and how + PACR bridges the
+planning-to-execution gap:
+Short-wheelbase yaw amplification (Fig. S3(a), Micro
+– Light Rain Dusk). With an ultra-short wheelbase and tight
+steering-rate ceiling, the Micro platform is highly sensitive to
+curvature spikes. At t = 0.0 s, the baseline predicts an overly
+sharp left-turn trajectory, whose excessive curvature and
+steering-rate demands (ρδ, ρ ˙δ > 1) induce an abrupt yaw rate
+spike and severe leftward overshoot across t ∈[1.0, 2.0] s.
+In contrast, + PACR regularizes the turn-in curvature within
+the physical boundary, aligning the planned and executed
+paths for a stable lane entry.
+Closed-loop corrective oscillation (Fig. S3(b), Perfor-
+mance – Light Rain Dusk). In the same intersection turn on
+wet pavement, the baseline’s aggressive initial turn plan
+(t = 0.0–1.0 s) causes a large divergence between the
+planned and executed trajectories. Under continuous closed-
+loop replanning, this initial leftward overshoot triggers over-
+corrective right-steering commands at t = 2.0–3.0 s, even-
+tually driving the vehicle toward the curb at t = 4.0 s. By
+generating physically trackable curvature transitions from
+the outset, + PACR maintains tight plan–motion consistency
+throughout the 4.0 s horizon and prevents closed-loop oscil-
+lation.
+High-order derivative jitter on nominal roads
+(Fig. S3(c), Passenger – Clear Morning).
+Even under
+the nominal training configuration, pure geometric imita-
+tion is prone to localized higher-order derivative spikes
+(VRj, VR ˙δ), as analyzed in Sec. C.1.1. Here, the base-
+line produces steeply varying lateral plans (t = 0.5–1.5 s)
+that exceed the downstream controller’s tracking bandwidth,
+causing the ego vehicle to lag behind the reference and drift
+across the centerline into the oncoming lane (t = 1.5–2.0 s).
++ PACR suppresses these spurious jerk and steering-rate
+demands, yielding a controller-friendly plan that keeps the
+vehicle safely centered within its designated lane.
+23
+
+
+Traction loss under severe friction limits (Fig. S3(d),
+Van – Heavy Rain Night). Combining the heavy, long-
+wheelbase Van with Heavy Rain severely contracts the lat-
+eral acceleration supply boundary (Eq. (7)). Unaware of the
+reduced tire–road grip, the baseline commands an abrupt
+leftward lane change (t = 0.0–2.0 s) whose lateral demand
+far exceeds the friction ellipse (ρa > 1). Consequently, the
+vehicle loses traction and skids uncontrollably into the left
+barrier (t = 3.0–4.0 s). Conversely, + PACR constrains the
+lateral acceleration and steering profiles into a gentler, pro-
+longed transition, preserving tire grip and safely completing
+the lane change.
+E. Limitations and Future Works
+In this section, we discuss two primary limitations of our
+current framework and evaluation setup, along with the cor-
+responding directions for future research: transitioning from
+static single-anchor regularization to dynamic environment-
+conditioned planning (Sec. E.1), and addressing physical
+surrogate approximations and the sim-to-real gap (Sec. E.2).
+E.1. From Static Anchor Regularization to Dy-
+namic Conditioning
+Static single-anchor training and environment-agnostic
+inference. Because mainstream end-to-end driving datasets
+(e.g., Bench2Drive [6]) collect expert demonstrations exclu-
+sively under a single nominal setting, PACR employs a fixed
+training anchor c⋆to avoid optimization conflicts with valid
+expert maneuvers (Sec. 5.1, Sec. C.3.2). While this training-
+only design instills a generalizable physical motion prior
+with zero inference overhead, the resulting planner remains
+unconditioned on explicit vehicle–road states at runtime.
+Consequently, when deployed zero-shot onto constrained
+platforms (e.g., Van) or low-friction surfaces (e.g., Heavy
+Rain), the model cannot actively adapt its trajectory profile
+to the shrinking capability envelope.
+Multi-environment dynamic binding and embodiment-
+aware planning. Building upon our anchor analysis in
+Sec. C.3.2, scaling PACR to heterogeneous multi-vehicle,
+multi-weather datasets naturally enables sample-wise dy-
+namic conditioning during training, allowing planners to
+implicitly associate visual cues (e.g., wet road reflections
+or camera mounting geometry) with shifting physical sup-
+ply limits. Beyond implicit visual adaptation, a promis-
+ing direction is to explicitly condition the planning head
+on target vehicle parameters θV , supply bounds Bc, and
+online-estimated road friction ˆµ(R) via lightweight physical
+context tokens. Such embodiment- and friction-conditioned
+architectures would allow a single unified planner to dynam-
+ically modulate its driving agility or conservatism on the fly
+according to the exact operating envelope.
+E.2. Physical Approximations and the Sim-to-Real
+Gap
+Idealized physical surrogates in analytical modeling and
+simulation. Fundamentally, both PACR’s analytical formula-
+tion and current benchmark simulators serve as tractable ap-
+proximations rather than exact replicas of real-world vehicle
+dynamics. On the modeling side, to preserve closed-form dif-
+ferentiability and negligible training overhead (Sec. A.2.2),
+PACR adopts a planar, quasi-static friction-ellipse and lin-
+ear understeer formulation. This omits 3D road geometry
+(e.g., longitudinal grade and lateral banking), transient load
+transfer, nonlinear tire saturation at large slip angles, spa-
+tially localized grip variations (e.g., puddles or µ-split sur-
+faces), and low-level actuator lag; thus, satisfying ρ(t; c) ≤1
+is a first-order feasibility surrogate rather than an absolute
+guarantee of real-world trackability. On the evaluation side,
+neither CARLA’s rigid-body tire physics nor NAVSIM’s
+non-reactive LQR kinematic bicycle rollout (Sec. B.3) con-
+stitutes a definitive gold standard for real-world closed-loop
+execution at the handling limits.
+Higher-fidelity physics integration and real-vehicle
+validation. Future research can narrow this physical reality
+gap across both modeling and deployment. On the modeling
+front, the demand–supply formulation can be extended to ac-
+count for 3D terrain geometry (incorporating road pitch and
+roll into effective acceleration bounds) and augmented with
+differentiable learned residual dynamics to capture nonlinear
+tire–road interactions. On the evaluation front, moving be-
+yond simulation surrogates to deploy and validate PACR on
+physical autonomous vehicles, across heterogeneous chas-
+sis platforms and low-friction proving grounds, remains an
+essential next step toward reliable real-world execution.
+References
+[1] Wei Cao, Marcel Hallgarten, Tianyu Li, Daniel Dauner,
+Xunjiang Gu, Caojun Wang, Yakov Miron, Marco Aiello,
+Hongyang Li, Igor Gilitschenski, et al. Pseudo-simulation for
+autonomous driving. arXiv preprint arXiv:2506.04218, 2025.
+[2] Ksander N De Winkel, Tugrul Irmak, Riender Happee, and
+Barys Shyrokau. Standards for passenger comfort in auto-
+mated vehicles: Acceleration and jerk. Applied Ergonomics,
+106:103881, 2023.
+[3] Alexey Dosovitskiy, German Ros, Felipe Codevilla, Antonio
+Lopez, and Vladlen Koltun. Carla: An open urban driving
+simulator.
+In Conference on robot learning, pages 1–16.
+PMLR, 2017.
+[4] Paolo Falcone, Francesco Borrelli, Jahan Asgari, Hongtei Eric
+Tseng, and Davor Hrovat. Predictive active steering control
+for autonomous vehicle systems. IEEE Transactions on con-
+trol systems technology, 15(3):566–580, 2007.
+[5] Yihan Hu, Jiazhi Yang, Li Chen, Keyu Li, Chonghao Sima,
+Xizhou Zhu, Siqi Chai, Senyao Du, Tianwei Lin, Wenhai
+Wang, et al.
+Planning-oriented autonomous driving.
+In
+24
+
+
+2023 IEEE/CVF Conference on Computer Vision and Pat-
+tern Recognition (CVPR), pages 17853–17862. IEEE, 2023.
+[6] Xiaosong Jia, Zhenjie Yang, Qifeng Li, Zhiyuan Zhang, and
+Junchi Yan. Bench2drive: Towards multi-ability benchmark-
+ing of closed-loop end-to-end autonomous driving. Advances
+in Neural Information Processing Systems, 37:819–844, 2024.
+[7] Xiaosong Jia, Junqi You, Zhiyuan Zhang, and Junchi Yan.
+Drivetransformer: Unified transformer for scalable end-to-
+end autonomous driving. In International Conference on
+Learning Representations, pages 67227–67243, 2025.
+[8] Bo Jiang, Shaoyu Chen, Qing Xu, Bencheng Liao, Jiajie Chen,
+Helong Zhou, Qian Zhang, Wenyu Liu, Chang Huang, and
+Xinggang Wang. Vad: Vectorized scene representation for ef-
+ficient autonomous driving. In 2023 IEEE/CVF International
+Conference on Computer Vision (ICCV), pages 8306–8316.
+IEEE, 2023.
+[9] Ellington Kirby, Alexandre Boulch, Yihong Xu, Yuan Yin,
+Gilles Puy, ´Eloi Zablocki, Andrei Bursuc, Spyros Gidaris,
+Renaud Marlet, Florent Bartoccioni, et al. Driving on registers.
+In Proceedings of the IEEE/CVF Conference on Computer
+Vision and Pattern Recognition, pages 32058–32069, 2026.
+[10] Junli Wang, Yinan Zheng, Xueyi Liu, Zebin Xing, Pengfei
+Li, Kun Ma, Hangjun Ye, Guang Chen, Guang Li, Long
+Chen, et al. Meanfuser: Fast one-step multi-modal trajectory
+generation and adaptive reconstruction via meanflow for end-
+to-end autonomous driving. In Proceedings of the IEEE/CVF
+Conference on Computer Vision and Pattern Recognition,
+pages 17884–17893, 2026.
+[11] Tao Wang, Cong Zhang, Xingguang Qu, Kun Li, Weiwei
+Liu, and Chang Huang. Diffad: A unified diffusion mod-
+eling approach for autonomous driving.
+arXiv preprint
+arXiv:2503.12170, 2025.
+25

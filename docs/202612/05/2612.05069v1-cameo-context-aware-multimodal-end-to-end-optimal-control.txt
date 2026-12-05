@@ -1,0 +1,3004 @@
+1
+CAMEO: Context-Aware Multimodal End-to-End
+Optimal Control
+Tianyu Zhou1∗, Zihao Liang2∗, Zehui Lu3, Shunan Yin1 and Shaoshuai Mou1
+Run-time inference
+Context-Aware
+Multimodal objective
+Learned from demonstrations.
+ℐ
+ℰ
+𝒩
+LIBERO
+Waymo
+ego state (joints / past motion)
+put the bowl on the plate
+Objective network θ
+❄ frozen backbone
+scene encoder
+scene tokens z
+Multimodal cost
+J(X, U, θ, ℐ, ℰ, 𝒩)
+● trajectory     ● parameters     ● multimodal context
+Feasible
+Sampling-based optimization
+Every candidate is rolled out through the dynamics.
+samples → refined → final plan
+Sample
+Roll out f
+Score J
+Update
+× Nd​
+steps
+Dynamics rollout
+✓ feasible by construction
+controls U
+input constraints
+xt+1​ = f(xt​, ut​)
+known dynamics
+analytical model
+states X
+state constraints
+End-to-End
+Training through the optimizer
+Hessian-free gradients from demonstrations.
+‖yt​ − yt​
+∗​‖
+plan y(θ)
+demo y∗​
+L(θ)
+∇
+Gradient Generator
+dL/dθ
+∇2​
+No Hessian
+no matrix inverse
+Nonsmooth-safe
+ReLU, max, clipping
+Low cost
+last-step gradient
+J
+ξ
+Training · gradient-based update of θ
+Fig. 1. Overview of Context-Aware Multimodal End-to-End Optimal Control (CAMEO). A learned multimodal objective scores candidate trajectories (left). A
+sampling-based optimizer refines control sequences using model rollouts and objective evaluations (center). During training, the Gradient Generator computes
+the gradient of the demonstration loss with respect to the objective parameters without computing Hessians (right).
+Abstract—This paper proposes Context-Aware Multimodal
+End-to-End Optimal Control (CAMEO), a framework that learns
+task objective functions from demonstrations while embedding
+them within a model-based solver that rigidly preserves analytical
+system dynamics and explicit constraints. The learned objective
+evaluates trajectories conditioned on visual observations, task
+context, and system information. Sampling-Based Optimization
+generates control sequences through model rollouts and objective
+evaluations, avoiding repeated differentiation of the multimodal
+objective during trajectory optimization. To train the objective
+end-to-end, we develop a Gradient Generator that efficiently
+computes analytical trajectory gradients without Hessian com-
+putations or a control-Hessian invertibility requirement. The
+proposed framework is validated on the LIBERO benchmark
+and the Waymo Open Dataset. The run-time inference frequency
+is 27.6 Hz for manipulation and 221 Hz for autonomous driving.
+The experiments also demonstrate zero-shot adaptability to
+varying constraints and obstacle avoidance without retraining.
+I. INTRODUCTION
+A context-aware multimodal system integrates information
+from multiple modalities to generate actions based on the
+task and environment [1], [2]. Context awareness enables the
+system to understand contextual information, such as language
+1T. Zhou, S. Yin and S. Mou are with the School of Aeronautics and As-
+tronautics, Purdue University, IN 47907, USA {zhou1043, yin249,
+mous}@purdue.edu
+2Z. Liang is an independent researcher, West Lafayette, IN 47906, USA
+danlzh@outlook.com
+3Z.
+Lu
+is
+an
+independent
+researcher,
+Fremont,
+CA
+94538,
+USA
+zehuilu789@gmail.com
+*Equal contribution.
+instructions, and use it to guide decision-making. The neces-
+sity of this capability can be illustrated by a household robot
+assisting humans with tasks such as sorting objects. The robot
+must understand which object to handle and where to place it,
+while adapting its actions to the object and surrounding scene.
+For example, objects with different physical properties may
+require different grasping forces, while nearby obstacles affect
+the motion needed to reach the destination. Such decisions
+depend on complementary inputs: camera images show the
+scene, a language instruction identifies the task, and joint
+measurements describe the robot configuration. Interpreting
+these inputs together connects the task requirements with the
+physical situation where the robot must act. As new obser-
+vations become available during execution, the system must
+also be able to update its plan in real time. This motivates real-
+time decision-making that incorporates contextual information
+and multimodal observations into motion planning and action
+execution.
+To make such context-aware decisions, policy learning
+methods learn a direct mapping from multimodal observations
+and contextual information to actions or trajectories, typically
+by imitating demonstrations. Diffusion Policy [3] uses camera
+images and robot measurements to generate action sequences
+by iteratively denoising an initial noise sequence. Vision-
+language-action (VLA) models integrate visual observations
+and language instructions with action generation. For example,
+π0 [1] and its later variant π0.5 [4] use flow matching to gen-
+erate continuous action sequences, while OpenVLA-OFT [5]
+predicts several future actions together in a single forward
+arXiv:2612.05069v1  [cs.RO]  3 Dec 2026
+
+
+2
+pass. World action models such as DreamZero [6] jointly pre-
+dict future images and actions. By encoding high-dimensional
+inputs and combining information across modalities, deep
+neural networks allow these methods to learn complex task
+behaviors from demonstrations without manually specifying a
+control objective. However, policy learning methods generally
+do not guarantee constraint compliance, and successful task
+completion does not necessarily imply compliance with safety
+constraints [7], [8]. These guarantees are critical for physical
+systems: generated actions must remain within actuator and
+motion limits, and their execution must satisfy specified safety
+requirements. Violations can prevent the system from follow-
+ing the intended motion or cause collisions and damage, even
+when the task goal is reached. Reliable deployment therefore
+requires both effective task behavior and constraint compliance
+throughout execution.
+On the other hand, optimal control (OC) offers a model-
+based approach to motion generation, which requires explicit,
+analytical constraint formulation. Such methods typically guar-
+antee constraint compliance if the solution converges, and the
+explicit formulation also provides good interpretability. Model
+predictive control (MPC) [9] and control-limited differential
+dynamic programming (DDP) [10] optimize control sequences
+using system models, while minimum-snap trajectory opti-
+mization [11] and contact-implicit trajectory optimization [12]
+incorporate motion requirements and physical interactions
+into trajectory generation. OC explicitly includes dynamics
+equations and state and control constraints in the optimization,
+allowing it to generate trajectories that follow the modeled
+dynamics and satisfy the specified constraints. However, con-
+ventional OC typically uses a manually designed analytical
+objective function. Expressing task requirements from images,
+language instructions, and other contextual information in
+these analytical objective functions can be challenging [13]–
+[15].
+Hybrid methods such as Pontryagin Differentiable Pro-
+gramming (PDP) [16] and Safe PDP [17] enable end-to-end
+objective learning through the OC problem by differentiating
+optimality conditions to compute trajectory gradients. Training
+compares the trajectory produced by the OC solver with
+demonstrations, so the objective is learned according to be-
+havior generated under the specified dynamics and constraints.
+Subsequent work extends this approach to online parameter
+updates [18], [19]. However, extending such learning to large
+multimodal objectives can be computationally expensive and
+memory-intensive. Gradient-based trajectory optimization can
+require repeated differentiation of the objective network. PDP-
+based training additionally requires second-order derivatives
+of the Hamiltonian, including mixed derivatives involving
+the objective parameters. The standard PDP recursion also
+requires an invertible Hamiltonian Hessian with respect to
+control inputs at each time step, which is not guaranteed for
+a learned multimodal objective.
+The discussion above highlights two connected challenges.
+The first is to learn context-aware behavior from multimodal
+information while generating trajectories that satisfy the sys-
+tem dynamics and prescribed constraints. The second is to
+make both trajectory optimization and end-to-end learning
+computationally practical for large multimodal objectives. Re-
+peated differentiation and second-order derivatives can impose
+substantial computation and memory costs, while the control-
+Hessian invertibility required by the standard PDP recursion
+is not guaranteed for these learned objectives.
+To address these challenges, we propose Context-Aware
+Multimodal End-to-End Optimal Control (CAMEO), which
+learns a multimodal objective from trajectory demonstrations
+while embedding them within a model-based solver that
+rigidly preserves analytical system dynamics and explicit con-
+straints. The objective evaluates candidate trajectories using
+visual observations, task context, and system information.
+Sampling-Based Optimization (SBO) generates control se-
+quences through model rollouts and objective evaluations,
+avoiding repeated differentiation of the multimodal network
+during trajectory optimization. To train the objective end-
+to-end, we derive an analytical trajectory gradient by dif-
+ferentiating the sampling-based updates efficiently, without
+computing Hessians or requiring an invertible control Hessian.
+For contact-involved manipulation tasks, a learned contact-
+aware head adds a joint-velocity correction to the controller
+input, helping the robot follow the planned motion when
+contact forces resist its movement. The main contributions are:
+1) We incorporate a multimodal objective into an optimal
+control framework and train it end-to-end from trajec-
+tory demonstrations, retaining analytical dynamics and
+explicit constraints for feasible trajectory generation.
+2) We derive an analytical and efficient trajectory gradient
+formulation for end-to-end objective learning without
+Hessian computations or the control-Hessian invertibility
+assumption required by the standard PDP recursion.
+3) We demonstrate manipulation success rates comparable
+to well-known methods with fewer trainable parameters,
+lower inference time, and lower peak GPU memory
+usage. The run-time inference frequency is 27.6 Hz for
+manipulation and 221 Hz for autonomous driving.
+4) We experimentally demonstrate CAMEO’s zero-shot
+adaptability to varying constraints, including tighter con-
+trol limits and obstacle avoidance, without retraining the
+learned objective.
+Notations. Vectors and matrices are written in bold. The
+symbols Rn and Rm×n denote real vector and matrix spaces,
+respectively, and (·)⊤denotes transpose. The operator col{·}
+stacks its arguments vertically, and diag{·} constructs a diag-
+onal or block-diagonal matrix. The symbols In and 1n denote
+the n×n identity matrix and the n-dimensional all-ones vector,
+respectively. The symbol 0 denotes a zero vector or matrix of
+appropriate dimensions. ∥· ∥2 denotes the Euclidean norm.
+Given an arbitrary finite set A, |A| denotes its cardinality.
+The operators ⊙and ⊘denote elementwise multiplication
+and division, respectively. Vector inequalities are interpreted
+elementwise. For scalar bounds a ≤b, clipping is defined by
+clip[a,b](z) = min
+ b, max(a, z)
+
+. For vector bounds, clipping
+is applied elementwise. The operator sign(·) denotes the
+sign function. N(0, In) denotes the n-dimensional standard
+Gaussian distribution.
+
+
+3
+II. PROBLEM FORMULATION
+Consider a parameterized OC problem Σ(θ) defined in (1),
+with learnable objective parameter θ ∈Rp:
+{X, U} ∈arg
+min
+x1:T , u0:T −1 J(X, U, θ, I, E, N),
+(1a)
+s.t.
+xt+1 = f(xt, ut),
+x0 given,
+(1b)
+gt(xt, ut) ≤0, ∀t = 0, . . . , T −1,
+(1c)
+gT (xT ) ≤0.
+(1d)
+Let xt ∈Rn and ut ∈Rm denote the system state and control
+input at time t, respectively. For an arbitrary θ, solving (1)
+gives the optimal states xt(θ) and optimal controls ut(θ),
+which form an optimal trajectory
+X ≜col{x0(θ), . . . , xT (θ)},
+U ≜col{u0(θ), . . . , uT −1(θ)},
+where T is the planning horizon, and x0(θ) ≡x0.
+The scalar objective function J evaluates state and control
+trajectories conditioned on camera images I ∈RNc×C×H×W ,
+an ego-information vector E ∈RdE, and a context input vector
+N ∈RdN . Here, Nc, C, H, and W denote the number
+of cameras, image channels, image height, and image width,
+respectively.
+The function f : Rn × Rm →Rn describes the sys-
+tem dynamics. The functions gt : Rn × Rm →Rqt and
+gT : Rn →RqT define the stage and terminal inequality
+constraints, respectively, where qt and qT are the numbers
+of these constraints. The stage constraints (1c) and terminal
+constraints (1d) enforce xt ∈X and ut ∈U, where X ⊆Rn
+and U ⊆Rm are the admissible state and control sets.
+With the initial state x0 and multimodal inputs I, E, N
+fixed, X is dependent on U by solving (1) with dynamics
+constraint (1b): xt+1 = f(xt, ut). We therefore use the
+shorthand
+J(θ, U) ≜J(X, U, θ, I, E, N).
+Define the OC trajectory as
+ξ(θ) ≜col{X, U} ∈R(T +1)n+T m.
+Let h : Rn →Ro denote the system output function. The
+corresponding system outputs are
+yt(θ) = h
+ xt(θ)
+
+∈Ro,
+t = 0, . . . , T.
+The demonstration dataset
+D =
+n
+I(s), E(s), N (s), x(s)
+0 , y∗(s)
+1:T
+oS
+s=1
+(2)
+includes S scenes. Each scene includes images, ego informa-
+tion, context information, the initial state, and demonstration
+output
+y∗(s)
+1:T ≜col
+ y∗(s)
+1
+, . . . , y∗(s)
+T
+
+∈RT o,
+where y∗(s)
+t
+∈Ro denotes the demonstration output at time
+t. Let y(s)
+t (θ) denote the outputs obtained from OC (1) using
+the parameter θ, and the inputs and initial state from scene s.
+At scene s, the discrepancy between the demonstration y∗(s)
+t
+and the output y(s)
+t (θ) from OC is defined by
+ℓ(s)(θ) ≜1
+T
+T
+X
+t=1
+y(s)
+t (θ) −y∗(s)
+t
+
+2
+2 .
+(3)
+Given the OC system (1) and training dataset D, the problem
+of interest is to tune the objective parameter θ such that
+the discrepancy between y0:T (θ) from the OC system and
+demonstrated trajectories is minimized:
+min
+θ
+L(θ) ≜1
+S
+S
+X
+s=1
+ℓ(s)(θ)
+s.t.
+y(s)
+t (θ) is obtained from OC (1).
+(4)
+III. CONTEXT-AWARE MULTIMODAL END-TO-END
+OPTIMAL CONTROL FRAMEWORK
+Solving the problem of interest (4) presents two challenges.
+First, generating trajectories under a large multimodal ob-
+jective can require solving a nonsmooth optimization prob-
+lem (i.e., the optimization problem (1)), where repeatedly
+computing objective gradients with respect to parameters
+introduces substantial burden for gradient-based solvers such
+as IPOPT [20]. Second, updating the tunable parameter θ
+requires complying with system constraints (i.e., (1b) - (1d)).
+This requires the gradient of the generated trajectory with
+respect to these parameters, and even the Hessian. State-of-the-
+art methods such as PDP [16] require this gradient, second-
+order derivatives, and a control-Hessian invertibility condition.
+To address these challenges, the proposed framework com-
+bines two modules: Sampling-Based Optimization and a Gra-
+dient Generator. Sampling-Based Optimization searches for
+control sequences through parallel model rollouts and objec-
+tive evaluations, avoiding repeatedly computing derivatives of
+large multimodal networks (i.e., J(X, U, θ, I, E, N) in (1a)).
+This method ensures dynamics feasibility and constraint com-
+pliance. The proposed Gradient Generator efficiently computes
+the gradient without heavy Hessian computations or the strict
+control-Hessian invertibility requirement.
+Fig. 2 shows the proposed CAMEO framework. During
+training or run-time inference, SBO solves the OC problem
+(1) given current or trained parameters, respectively. The
+resulting control sequence is rolled out through the dynamics
+to compute the trajectory and loss. The Gradient Generator
+uses the loss gradient with respect to the trajectory, together
+with the trajectories and weights from SBO, to compute the
+gradient for the parameter update. The green dashed box
+highlights the run-time inference with the Sampling-Based
+Optimization module given the trained parameters.
+A. Sampling-Based Optimization
+Sampling-Based Optimization, which is widely applied in
+robotics, e.g., [21], [22], solves the OC problem by sampling
+and progressively refining candidate control sequences without
+computing the heavy gradient of multimodal representations.
+Fig. 3 and Algo. 1 summarize the procedure. Let Nd denote
+
+
+4
+Gradient Generator
+Parameter
+Update
+Sampling-Based Optimization (SBO)
+Dynamics
+Rollout
+Loss
+L(θk)
+dL
+dθk
+∂L
+∂ξ
+Trajectories and weights
+θk
+U (0)(θk)
+ξ(θk)
+x0
+y∗
+1:T
+x0
+I: Camera Images
+E: Ego Information
+N: Context Input
+Run-time Inference
+Fig. 2. CAMEO framework. The green dashed box identifies the module used for run-time inference.
+Sampling-Based Optimization at Optimization Step i
+Current control sequence
+U (i)(θ)
+Sample candidate controls
+Control saturation (13)
+Dynamics rollout (1b)
+State clipping (14)
+Multimodal objective
+Evaluate costs (7)
+Weight candidate
+controls by cost
+(8), (9)
+Compute update direction
+(10)
+Update controls
+U (i−1)(θ)
+(11)
+Candidate trajectories
+Candidate costs
+¯U(i)(θ)
+d(i)(θ)
+x0
+(I, E, N)
+U(i)(θ)
+Fig. 3. One optimization step of SBO. Candidate controls are saturated and
+rolled out with state clipping before cost evaluation. The costs determine the
+candidate weights, the update direction, and the control update from U(i)(θ)
+to U(i−1)(θ).
+the number of optimization steps. At each optimization step
+i = Nd −1, . . . , 1, the solver samples candidate controls
+with saturation, rolls them out through the dynamics with
+state clipping, and evaluates their costs with the multimodal
+objective. Based on the candidate costs, it computes the cost
+weights, the cost-weighted control sequence, and the update
+direction before updating the controls. Repeating this process
+yields the final control sequence at step 0.
+Algorithm 1. Sampling-Based Optimization
+1: Input: I, E, N, x0, θ.
+2: Parameters: Ns, Nd, λ, {αi}Nd−1
+i=1
+.
+3: Compute ¯αi ←Qi
+r=1 αr for i = 1, . . . , Nd −1.
+4: Initialize U (Nd−1).
+5: for i = Nd −1, . . . , 1 do
+6:
+Sample Ns candidate sequences using (13).
+7:
+Roll out each candidate from x0 using (1b).
+8:
+Evaluate the costs J(i)
+j (θ) using (7).
+9:
+Compute the weights w(i)
+j (θ) using (8).
+10:
+Compute the cost-weighted control ¯U
+(i)(θ) using (9).
+11:
+Compute the update direction d(i)(θ) using (10).
+12:
+Update U (i−1)(θ) using (11).
+13: end for
+14: Roll out U (0)(θ) using (1b) to obtain X(0)(θ).
+15: Construct ξ(θ) using (12).
+16: return U (0)(θ), ξ(θ).
+Let Ns be the number of candidates sampled at each step.
+At step i, define the control sequence as
+U (i)(θ) ≜col
+n
+u(i)
+0 (θ), . . . , u(i)
+T −1(θ)
+o
+,
+where u(i)
+t (θ) ∈Rm is its control input at time t. At line 4 of
+Algo. 1, the initial control sequence is sampled from a standard
+Gaussian distribution [21]. The solver then updates U (i)(θ)
+to U (i−1)(θ) for i = Nd −1, . . . , 1. The initial sequence is
+independent of θ; subsequent sequences depend on θ through
+the learned objective.
+Let a positive constant 0 < αi ≤1 denote the noise level at
+step i, and ¯αi = Qi
+r=1 αr. Details of the noise are specified
+in Appendix A. At line 6 of Algo. 1, the jth candidate control
+sequence at step i is
+˜U
+(i)
+j (θ) = col
+n
+˜u(i)
+j,0(θ), . . . , ˜u(i)
+j,T −1(θ)
+o
+,
+(5)
+for j = 1, . . . , Ns, where ˜u(i)
+j,t(θ) ∈Rm is sampled as
+˜u(i)
+j,t(θ) = u(i)
+t (θ)
+√¯αi
++ (1 −¯αi) ε(i)
+j,t,
+(6)
+with t = 0, . . . , T −1. Here, ε(i)
+j,t ∼N(0, Im) is standard
+Gaussian noise, and Im is the m × m identity matrix.
+The noise is sampled independently of θ, and the per-
+turbation scales and control bounds are fixed. Thus, each
+candidate inherits its parameter dependence through U (i)(θ).
+Each candidate is rolled out through the dynamics (1b) at line 7
+of Algo. 1, and its cost is evaluated at line 8. Let
+J(i)
+j (θ) ≜J
+ θ, ˜U
+(i)
+j (θ)
+
+.
+(7)
+This cost depends on θ both directly through the learned
+objective and indirectly through the candidate trajectory. To
+
+
+5
+guide the search toward lower-cost controls, line 9 converts
+the evaluated costs into normalized weights:
+w(i)
+j (θ) =
+exp(−J(i)
+j (θ)/λ)
+PNs
+r=1 exp(−J(i)
+r (θ)/λ)
+.
+(8)
+The fixed parameter λ controls this preference: smaller values
+concentrate the weights on lower-cost samples, while larger
+values distribute them more evenly. Line 10 computes the cost-
+weighted control sequence
+¯U
+(i)(θ) =
+Ns
+X
+j=1
+w(i)
+j (θ) ˜U
+(i)
+j (θ).
+(9)
+The sampled control candidates explore perturbations around
+the current sampling center U (i)(θ). Cost weighting gives
+greater influence to perturbations that produce lower costs.
+Consequently, the displacement from the sampling center
+U (i)(θ) to the cost-weighted control sequence ¯U
+(i)(θ) pro-
+vides the update direction computed at line 11:
+d(i)(θ) = −U (i)(θ) + √¯αi ¯U
+(i)(θ)
+1 −¯αi
+.
+(10)
+Line 12 updates the control sequence using this direction:
+U (i−1)(θ) =
+1
+√αi
+
+U (i)(θ) + (1 −¯αi)d(i)(θ)
+
+.
+(11)
+After the final update, line 14 rolls out U (0)(θ) from the fixed
+initial state x0 to obtain
+X(0)(θ) ≜col
+n
+x(0)
+0 (θ), . . . , x(0)
+T (θ)
+o
+.
+The resulting trajectory is
+ξ(θ) = col
+n
+X(0)(θ), U (0)(θ)
+o
+.
+(12)
+Remark 1. [Dynamics Feasibility and Constraint Com-
+pliance]
+The modeled dynamics are preserved through rollouts
+by applying controls via dynamics (1b). The control
+bounds are enforced by applying clipU to the control
+sampling (13):
+˜u(i)
+j,t(θ) = clipU
+ 
+u(i)
+t (θ)
+√¯αi
++ (1 −¯αi) ε(i)
+j,t
+!
+.
+(13)
+The operator clipU clips the perturbed control to the
+admissible control bounds. Since U is convex and the
+candidate weights are nonnegative and sum to one, the
+weighted update also preserves these bounds:
+˜u(i)
+j,t ∈U
+=⇒
+u(i−1)
+t
+=
+r ¯αi
+αi
+Ns
+X
+j=1
+w(i)
+j ˜u(i)
+j,t ∈U.
+The state constraints are enforced by applying clipX
+to the dynamics (1b) in the rollout:
+xt+1 = clipX
+ f(xt, ut)
+
+,
+(14)
+which clips the propagated state to the feasible set, i.e.,
+xt ∈X, t = 1, . . . , T.
+B. Gradient Generator
+Gradient-based optimization solvers that assume smooth
+functions, such as IPOPT, cannot directly accommodate the
+nonsmooth representation (e.g., ReLU and max function) in
+the multimodal objective or clipping functions under their stan-
+dard assumptions. Optimizing the parameter θ in (4) requires
+the loss gradient dL(θ)
+dθ . Since θ affects the loss through the
+generated trajectory, this requires the trajectory gradient dξ(θ)
+dθ .
+PDP [16] computes this gradient using a Riccati recursion
+involving second-order derivatives and an invertible control
+Hessian of the Hamiltonian. Deep nonsmooth representations
+in the multimodal objective make the required derivatives
+undefined at their nonsmooth points, while deep complex
+multimodal objectives make their computation costly and do
+not guarantee the required Hessian invertibility. To address
+these challenges, we propose a Gradient Generator (Algo. 2)
+that efficiently computes the gradient without Hessian compu-
+tations or the associated invertibility requirement. As indicated
+in line 4 and line 11, this algorithm contains two different ways
+to compute the required gradient: line 4 - line 10 compute the
+exact gradient; line 11 - line 13 compute the approximated
+gradient with significantly better computational efficiency.
+Algorithm 2. Gradient Generator
+1: Input: θ, y∗
+1:T , and candidate controls ˜U
+(i)
+j
+from Algo. 1.
+2: Compute ∂ℓ(θ)
+∂ξ(θ) from the loss ℓ(θ).
+3: Compute
+∂ξ(θ)
+∂U(0)(θ) from the dynamics rollout.
+4: if Compute Exact Gradient then
+5:
+Initialize dU(Nd−1)
+dθ
+←0.
+6:
+for i = Nd −1, . . . , 1 do
+7:
+Compute dU(i−1)
+dθ
+using (20).
+8:
+end for
+9:
+Compute dℓ(θ)
+dθ
+using the chain rule in (18).
+10:
+return exact gradient dℓ(θ)
+dθ .
+11: else if Compute Approximated Gradient then
+12:
+Compute [
+dℓ(θ)
+dθ
+by (24).
+13:
+return approximated gradient [
+dℓ(θ)
+dθ .
+14: end if
+For completeness, this subsection first presents Algorithm 2
+with the exact gradient. At training iteration k, the Gradient
+Generator computes dℓ(s)
+dθk
+for each scene, which can be used
+for any arbitrary gradient-based method, e.g.,
+θk+1 = θk −ηk
+dL(θ)
+dθ
+|θ=θk,
+(15)
+where ηk > 0 is the learning rate, and
+dL(θ)
+dθ
+= 1
+S
+S
+X
+s=1
+dℓ(s)(θ)
+dθ
+.
+(16)
+For simplicity, we omit the iteration index k and the scene
+index s throughout the remainder of this section.
+
+
+6
+Repeating
+the
+control
+update
+in
+Fig.
+3,
+the
+com-
+plete Sampling-Based Optimization defines a sequence of
+parameter-dependent control updates:
+U (Nd−1)(θ) = 0
+θ−→U (Nd−2)(θ)
+θ−→· · ·
+θ−→U (0)(θ) −→ξ(θ) −→ℓ(θ).
+(17)
+Accordingly, the loss gradient is obtained by the chain rule as
+dℓ(θ)
+dθ
+= ∂ℓ(θ)
+∂ξ(θ)
+∂ξ(θ)
+∂U (0)(θ)
+dU (0)(θ)
+dθ
+.
+(18)
+Line 2 in Algo. 2 computes
+∂ℓ
+∂ξ(θ) from the loss function.
+Line 3 computes
+∂ξ(θ)
+∂U (0)(θ) through dynamics rollout. The only
+unknown is the total derivative of the final control sequence
+with respect to the parameters dU (0)(θ)
+dθ
+. To compute this total
+derivative, Algo. 2 starts from the initial control sequence,
+which is independent of the objective parameters. Its total
+derivative is therefore initialized to zero at line 5:
+dU (Nd−1)(θ)
+dθ
+= 0.
+(19)
+In line 6 - line 8, the total derivative
+dU (0)(θ)
+dθ
+is through
+recursion from optimization step i = Nd −1, · · · , 1, which
+is a backward pass of (17):
+dU (i−1)(θ)
+dθ
+= ∂U (i−1)(θ)
+∂θ
+|
+{z
+}
+Term 1
++ ∂U (i−1)(θ)
+∂U (i)(θ)
+|
+{z
+}
+Term 2
+dU (i)(θ)
+dθ
+, (20)
+which combines two terms: the partial derivative with respect
+to the parameters, ∂U (i−1)
+∂θ
+, which measures the parameter de-
+pendence with U (i) held fixed, and the partial derivative with
+respect to the current control sequence ∂U (i−1)
+∂U (i)
+dU (i)
+dθ , which
+propagates the parameter dependence through the preceding
+optimization steps with θ fixed. The following remark summa-
+rizes this chain-rule decomposition. The complete derivation
+is in Appendix B.
+Remark 2. [Exact Gradient] The partial derivative
+with respect to the parameters (Term 1 in (20)) is:
+∂U (i−1)(θ)
+∂θ
+= −1
+λ
+r ¯αi
+αi
+·
+Ns
+X
+j=1
+w(i)
+j (θ)
+
+˜U
+(i)
+j (θ) −¯U
+(i)(θ)
+ ∂J(i)
+j (θ)
+∂θ
+.
+(21)
+The partial derivative with respect to the current con-
+trol sequence (Term 2 in (20)) is given by:
+∂U (i−1)(θ)
+∂U (i)(θ)
+=
+r ¯αi
+αi
+Ns
+X
+j=1
+w(i)
+j (θ)∂˜U
+(i)
+j (θ)
+∂U (i)(θ)
+−1
+λ
+r ¯αi
+αi
+Ns
+X
+j=1
+w(i)
+j (θ)
+
+˜U
+(i)
+j (θ) −¯U
+(i)(θ)
+
+×
+∂J(i)
+j (θ)
+∂˜U
+(i)
+j (θ)
+∂˜U
+(i)
+j (θ)
+∂U (i)(θ)
+.
+(22)
+At each optimization step i, (20) is computed until
+dU (0)(θ)
+dθ
+. Line 9 then compute the gradient dℓ(θ)
+dθ
+using (18).
+To reduce the computational burden for repeatedly comput-
+ing the exact gradient during training, we propose a way to
+compute an approximated gradient [
+dℓ(θ)
+dθ
+as a second approach,
+as in line 12, which is shown in Remark 3.
+Remark 3. [Approximated Gradient] The approxi-
+mated gradient [
+dℓ(θ)
+dθ
+is obtained by differentiating
+the final cost-weighted control sequence U (0) with
+respect to θ, while holding the candidate control se-
+quences ˜U
+(1)
+j
+sampled at the final optimization step
+i = 1 fixed. This omits iterating the gradient term
+∂U (i−1)(θ)
+∂U (i)(θ)
+dU (i)(θ)
+dθ
+of (20) from optimization step
+i = Nd −1 to 1. The partial derivative ∂U (i−1)(θ)
+∂θ
+is
+calculated by (21), where i = 1, without any iteration.
+The approximated gradient is computed from
+\
+dℓ(θ)
+dθ
+= ∂ℓ(θ)
+∂ξ(θ)
+∂ξ(θ)
+∂U (0)(θ)
+∂U (0)(θ)
+∂θ
+.
+(23)
+The resulting expression is therefore an approximation
+to the exact gradient. Since ¯α1 ≡α1, the approximated
+gradient is
+\
+dℓ(θ)
+dθ
+= −1
+λ
+∂ℓ
+∂ξ(θ)
+∂ξ(θ)
+∂U (0)(θ)
+·
+Ns
+X
+j=1
+w(1)
+j (θ)
+
+˜U
+(1)
+j (θ) −U (0)(θ)
+ ∂J(1)
+j
+(θ)
+∂θ
+.
+(24)
+The process of calculating the approximated gradient
+is summarized in line 12 in Algo. 2. The complete
+derivation is in Appendix C.
+To verify the effectiveness and efficiency of the approx-
+imated gradient, we compared it with exact gradient over
+1,000 training iterations in terms of loss reduction under equal-
+magnitude parameter updates, alignment of descent directions,
+and gradient computation time.
+1) Effects on loss descent: We compared the loss reductions
+produced by the exact and approximated gradients using pa-
+rameter updates with equal ℓ2 norms, ∥∆θ∥2 = ∥θk+1−θk∥2,
+to isolate the effect of the update direction from that of its
+
+
+7
+Fig. 4.
+(a) compares changes in loss for parameter updates of equal
+magnitude, measured by ∥∆θ∥2 := ∥θk+1 −θk∥2. (b) compares the
+angle between the approximated gradient (24) and the exact gradient (18).
+STD: standard deviation. (c) compares the computation time for the Gradient
+Generator using the approximated gradient and the exact gradient.
+magnitude. As shown in Fig. 4(a), the approximated gradient
+achieves loss reductions comparable to those of the exact
+gradient.
+2) Descent directions: To ensure the approximated gradient
+has a similar descent direction to the exact gradient, we
+compared their directions by measuring their angle. An angle
+below 90◦indicates the similarity of the descent direction.
+Fig. 4 (b) shows the angle differences per frame and per batch
+(average of a certain number of frames). The angle is below
+90◦for all tested batches and all tested frames. This angle
+alignment indicates that the approximated gradient is a descent
+direction for the corresponding loss.
+3) Computation time: We compared the computation time
+to generate the approximated gradient and the exact gradient.
+Fig. 4 (c) compares the computation time for the Gradient
+Generator using the approximated gradient and the exact
+gradient for a single frame or for a batch of frames. The
+approximated gradient is more computationally efficient, 38×
+faster than the exact gradient per frame and 72× faster per
+batch.
+Together, these results show that the approximated gradient
+achieves loss reductions comparable to those of the exact
+gradient while substantially reducing computation time by
+omitting differentiation through preceding optimization steps.
+The details of the test setups are provided in Appendix D.
+C. End-to-End Training
+This section introduces end-to-end training using the block
+Parameter Update described in Fig. 2. When performing the
+training for a large dataset, computing the gradient over the
+entire dataset (i.e., dL(θ)
+dθk
+in (16)) would require solving an OC
+problem for every training example at each iteration, which is
+computationally expensive. On the other hand, the gradient
+from a single scene–demonstration pair (i.e., dℓ(s)(θ)
+dθk
+) can
+vary substantially across scenes, leading to noisy parameter
+updates. We therefore use mini-batches to reduce the vari-
+ability of the gradient while keeping the computational cost
+manageable. Algo. 3 summarizes the end-to-end training by
+using the loss and gradients from the mini-batch.
+Algorithm 3. End-to-end training of CAMEO
+1: Input: D, θ0, B, Ntrain, {ηk}Ntrain−1
+k=0
+2: Parameters: Ns, Nd, λ, {αi}Nd−1
+i=1
+3: Initialization: θ0
+4: for k = 0, . . . , Ntrain −1 do
+5:
+Sample
+a
+minibatch
+Bk
+of
+B
+scene
+indices
+from
+{1, . . . , S}.
+6:
+for each s ∈Bk do
+7:
+Read (I, E, N, x0) for scene s from D.
+8:
+Solve for U (0,s)(θk) using Algo. 1.
+9:
+Roll out ξ(s)(θk) using (1b).
+10:
+Evaluate ℓ(s)(θk) using (3).
+11:
+Compute dℓ(s)(θk)
+dθk
+or
+\
+dℓ(s)(θk)
+dθk
+with the Gradient Gen-
+erator in Algo. 2.
+12:
+end for
+13:
+Aggregate the minibatch gradient
+dLBk
+dθk
+using (27).
+14:
+Update θk+1 using
+dLBk
+dθk
+and step size ηk as in (15).
+15: end for
+16: return θNtrain
+Training starts from the initial objective parameters θ0
+and performs Ntrain parameter update iterations. Let B de-
+note the mini-batch size. At training iteration k, B scene–
+demonstration pairs are sampled from the training dataset D.
+Let Bk denote the corresponding set of dataset indices, where
+Bk ⊆{1, . . . , S},
+|Bk| = B.
+(25)
+For each s ∈Bk, line 7 in Algo. 3 retrieves camera information
+I, ego information E, context input N, and initial state x0.
+Line 8 applies Algo. 1 to scene s using θk to generate the
+control sequence U (0,s)(θk) (Sampling-Based Optimization
+in Fig. 2). Line 9 rolls out the trajectory ξ(s)(θk) using
+dynamics (1b) (Dynamics Rollout in Fig. 2). Line 10 computes
+the loss of scene s by comparing the output trajectory with
+the corresponding demonstration using (3) (Loss in Fig. 2).
+Line 11 computes the gradient dℓ(s)(θk)
+dθk
+for scene s using the
+Gradient Generator. The mini-batch loss is
+LBk(θk) = 1
+B
+X
+s∈Bk
+ℓ(s)(θk).
+(26)
+As in line 13, the mini-batch gradient used for the parameter
+update is computed as follows, where dLBk(θk)
+dθk
+denotes
+
+
+8
+7 joints, angles q ∈R7
+gripper, width b
+Fig. 5. A 7-degree-of-freedom Franka Panda arm.
+either the exact gradient or its approximation,
+dLBk(θk)
+dθk
+=
+
+
+
+
+
+
+
+
+
+
+
+1
+B
+X
+s∈Bk
+dℓ(s)(θk)
+dθk
+,
+exact,
+1
+B
+X
+s∈Bk
+\
+dℓ(s)(θk)
+dθk
+,
+approximated.
+(27)
+This gradient is substituted for
+dL(θk)
+dθk
+in the the gradient
+descent (15) to obtain θk+1, as shown in line 14 (Param-
+eter Update in Fig. 2). Repeating this procedure over the
+training mini-batches jointly optimizes all components of the
+multimodal objective parameterized by θ using the trajectory
+demonstrations.
+To validate the proposed framework, Section IV and Sec-
+tion V present how to deploy CAMEO in two applications:
+language-conditioned robotic manipulation and autonomous
+driving, respectively.
+IV. ROBOTIC MANIPULATION
+This section presents the application of CAMEO to
+language-conditioned robotic manipulation on the LIBERO
+benchmark [23]. All experiments run on a workstation with
+an Intel Core i9-14900K CPU and 64 GB of memory. The
+training is on an RTX 5090 and deployments are on an RTX
+4090 GPU.
+A. Experiment Setup
+The robot is a 7-degree-of-freedom Franka Emika Panda
+arm with a parallel-jaw gripper, as shown in Fig. 5. We
+simulate the robot and its manipulation environment in ro-
+bosuite [24], using MuJoCo [25] as the physics engine. The
+camera images I are from two RGB views from a third-person
+camera and a wrist-mounted camera; the ego-information
+vector E contains the current joint angles and gripper opening
+width; and the context input vector N represents a natural-
+language instruction.
+We use the four LIBERO datasets: LIBERO-Spatial,
+LIBERO-Object, LIBERO-Goal, and LIBERO-10, each with
+10 tasks and 50 teleoperated demonstrations per task.
+• LIBERO-Spatial: focuses on spatial relationships, requir-
+ing the robot to select the correct object based on its
+location relative to other objects.
+• LIBERO-Object: focuses on object identity, requiring the
+robot to recognize and manipulate different target objects
+while performing similar pick-and-place actions.
+• LIBERO-Goal: focuses on different task goals with the
+same objects and spatial arrangement, requiring the robot
+to perform different actions according to the instruction.
+• LIBERO-10: focuses on longer manipulation tasks, re-
+quiring the robot to coordinate multiple skills and com-
+plete several stages of a task.
+Demonstrations 0–47 of every task are used for training and
+48–49 for validation.
+B. Optimal Control System Definition
+The following kinematic model is used for the robotic
+arm. Let qt ∈R7 be the joint angle and bt the gripper
+opening width. The end-effector pose relative to the robot’s
+base is described by the homogeneous transformation matrix
+T E(q) ∈SE(3), obtained through forward kinematics [26]:
+T E(q) =
+
+7
+Y
+j=1
+Aj(qj)
+
+AE =
+
+RE(q)
+pE(q)
+01×3
+1
+
+,
+(28)
+where Aj(qj) ∈SE(3) maps coordinates from link j to link
+j −1. The fixed transform AE ∈SE(3) is a translation
+along the axis of joint 7 from link 7 to the grasp point
+of the gripper, between the finger pads. The rotation matrix
+RE ∈SO(3) and position vector pE ∈R3 describe the end-
+effector orientation and position relative to the robot’s base,
+respectively. Assuming zero-order-hold is applied to control
+with time interval ∆t, the discrete-time dynamics in (1b) are
+xt = col{qt, bt}, ut = col{ ˙qt, ub,t},
+xt+1 = clipX
+ xt + But
+
+, B = diag{∆t I7, −cb},
+(29)
+where ˙qt is the joint-velocity control input, ub,t is the normal-
+ized gripper control input, and cb is a fixed gripper gain. The
+constraints (1c) and (1d) are
+−˙qmax ≤˙qt ≤˙qmax,
+−1 ≤ub,t ≤1,
+t = 0, . . . , T −1,
+qmin ≤qt ≤qmax,
+0 ≤bt ≤bmax,
+t = 1, . . . , T,
+(30)
+where ˙qmax, qmin, qmax ∈R7 are the joint-velocity, minimum
+joint-angle, and maximum joint-angle limits, respectively;
+bmax is the maximum gripper width. The vector inequalities
+hold element-wise. The first row of (30) defines U and the
+second row defines X.
+In the LIBERO benchmark, the robot performs language-
+conditioned manipulation tasks such as picking and placing
+objects, opening drawers, and turning on a stove. These tasks
+involve end-effector translation and rotation together with
+gripper control. To represent these motions in the objective, we
+define a seven-dimensional motion increment vector ζt ∈R7,
+which describes the pose difference between consecutive end-
+effector configurations T E(qt) and T E(qt+1) in SE(3), to-
+gether with the gripper control input:
+ζt =
+
+
+ pE(qt+1) −pE(qt)
+
+⊘cp
+Log
+ R⊤
+E(qt)RE(qt+1)
+
+⊘cr
+ub,t
+
+.
+(31)
+
+
+9
+Here, cp, cr ∈R3 contain fixed normalization coefficients,
+and ⊘denotes elementwise division. The first three elements
+represent normalized translational displacement, and the next
+three represent normalized rotational error. The last element
+is the normalized gripper control input ub,t, whose sign and
+magnitude specify the direction and strength of the desired
+gripper actuation. In particular, Log
+ R⊤
+E(qt)RE(qt+1)
+
+ex-
+presses the relative rotation between the two consecutive
+orientations RE(qt) and RE(qt+1) on SO(3) as a three-
+dimensional rotation vector.
+Fig. 6 shows the multimodal objective for manipulation.
+The Frozen VLM backbone uses the PaliGemma [27] vision-
+language backbone of π0.5 to encode the third-person and
+wrist-camera images I and the language instruction N. Its
+output tokens are linearly projected to width dp.
+The Ego encoder is a Multi-Layer Perceptron (MLP) that
+maps the current joint angles and gripper opening width in E
+to a d-dimensional vector. This vector is added to each query
+embedding at the plus node. The query embeddings combine
+learned vectors with positional encodings for the horizon steps.
+The Scene encoder is a Transformer [28] that takes the
+ego-conditioned embeddings as queries (Q) and the projected
+image-language tokens as keys and values (K, V ). It produces
+scene tokens z ∈RT ×d, with one d-dimensional token for
+each horizon step.
+Two decoders (i.e., Motion decoder and Joint-angle decoder
+in Fig.6) map the scene tokens to motion targets ˆζ ∈RT ×7
+and joint-angle targets ˆq ∈RT ×7 at each horizon step,
+respectively. The motion decoder consists of a multilayer
+perceptron MLPζ followed by a scaled hyperbolic tangent.
+The joint-angle decoder consists of a multilayer perceptron
+MLPq followed by a sigmoid and a mapping to the joint limits.
+The two decoders are given by:
+ˆζ = cζ · tanh
+ MLPζ(z)
+
+,
+ˆq = qmin + (qmax −qmin) ⊙sigmoid
+ MLPq(z)
+
+,
+(32)
+where cζ > 1 is a fixed scaling factor. The cost aggregation
+compares (ζt and qt) from the forward kinematics with the
+learned targets ˆζt and ˆqt, encourages smooth movement in
+joint angles. The objective is
+J(θ, U) =
+T −1
+X
+t=0
+
+ωζ
+ζt −ˆζt
+2
+2 + ωa
+qt −ˆqt
+2
+2
++ ωe
+qt+1 −qt
+2
+2
+
+,
+(33)
+where ωζ, ωa, ωe > 0 are given weights; ζt −ˆζt measures
+deviation from the learned motion increment target; qt −ˆqt
+measures deviation from the learned joint-angle target; and
+qt+1 −qt is the joint angle change in two consecutive time
+steps.
+C. Normalized Control Sampling
+To ensure comparable sampling scales across control inputs
+with different physical units and admissible ranges, we sample
+the controls in normalized coordinates. At optimization step i,
+the jth normalized candidate control is sampled as
+ˆu(i)
+j,t = clip[−1,1]8
+ 
+ˆu(i)
+t
+√¯αi
++ (1 −¯αi)ε(i)
+j,t
+!
+,
+(34)
+where ε(i)
+j,t ∼N(0, I8), j = 1, . . . , Ns, and t = 0, . . . , T −1.
+Each normalized sample is converted to the physical control:
+˜u(i)
+j,t = umax + umin
+2
++ umax −umin
+2
+⊙ˆu(i)
+j,t,
+(35)
+where umin, umax ∈R8 are the lower and upper control
+limits, respectively; ⊙is the element-wise multiplication. For
+the manipulation system, the constraints in (30) give
+umin = col{−˙qmax, −1},
+umax = col{ ˙qmax, 1}.
+D. Training Setup
+The parameter θ of objective function is trained by
+Algorithm 3 with the approximated gradient (24), using
+AdamW [29].
+The loss in (3) is defined as
+ℓ(s)(θ) = 1
+T
+T −1
+X
+t=0
+ζt −ζ∗
+t
+
+2 + νq
+qt+1 −q∗
+t+1
+
+2
+
+, (36)
+where νq > 0 is a fixed weight, q∗
+t is the demonstrated joint
+angle from dataset, and ζ∗
+t is computed from the demonstration
+by (31). ζt −ζ∗
+t and qt+1 −q∗
+t+1 measure motion increment
+error and joint-angle error relative to the demonstration, re-
+spectively. Detailed settings are listed in Appendix E.
+E. Closed-Loop Run-time Inference and Execution
+Fig. 7 shows the closed-loop execution of CAMEO. At each
+planning update, the current camera images I, ego-information
+E, and context input N are encoded into the scene tokens z,
+and the motion and joint-angle decoders give ˆζ and ˆq (Fig. 6).
+Sampling-Based Optimization in Algorithm 1 solves (1) to
+obtain joint-velocity and gripper control inputs. Fig. 8 shows
+the robot executing the first te < T control inputs in sequence
+through the controller until the next inference. After executing
+these controls, the camera images and ego information are
+refreshed, and the next trajectory optimization starts from the
+newly measured state.
+The arm is driven by the joint torques τ t
+∈
+R7.
+A proportional–integral–derivative (PID) controller generates
+these torques from the joint-velocity tracking error,
+τ t = KP,t
+  ˙qr
+t −˙qm
+t
+
++ KI
+Z t
+˜t=0
+  ˙qr
+˜t −˙qm
+˜t
+
+d˜t
++ KD
+d
+dt
+  ˙qr
+t −tqm
+t
+
++ τ g
+t ,
+(37)
+where ˙qr
+t and ˙qm
+t
+are the reference and measured joint
+velocities, KP,t, KI, and KD are diagonal positive gain
+matrices, and τ g
+t is the gravity and Coriolis compensation
+torque computed by the simulator from the measured joint
+state. The integral starts at the beginning of each episode and
+is paused while τ t is clipped to the actuator torque limits.
+The proportional gain KP,t takes a larger value near contact,
+
+
+10
+Fig. 6. Multimodal objective for the manipulation tasks.
+Fig. 7.
+Closed-loop execution. The dashed branch is activated for contact-
+aware scenarios only. The blue dashed box encloses the multimodal objective
+of Fig. 6. Sampling-Based Optimization evaluates each candidate through the
+Kinematics + Cost aggregation block.
+as described below; KI and KD are fixed. The joint-velocity
+controller used here generates tracking torque from the veloc-
+ity error. When contact blocks the gripper, the demonstrated
+joint velocities can be close to zero even though the arm is
+exerting force. Using these velocities directly as references
+yields a small velocity error and therefore insufficient torque to
+maintain contact. The kinematic model (29) captures the arm
+motion but omits this contact effort. We therefore construct the
+reference joint velocities ˙qr
+t from two components: 1) the joint
+velocities planned by the sampling-based optimizer to track the
+desired arm configuration, 2) a learned velocity correction that
+accounts for the effort needed to maintain contact, as shown
+by the dashed branch in Fig. 7.
+A contact-aware head, i.e., γ·MLPϕ, where γ > 0 is a given
+gain, is added to provide joint-velocity control corrections.
+With the objective parameters θ fixed, this decoder is trained
+by minimizing
+ℓ(s)
+ϕ
+=
+1
+|M|
+X
+t∈M
+∥MLPϕ(z)t −ϕ∗
+t ∥2
+2 ,
+(38)
+where z denotes the scene tokens from the multimodal ob-
+jective; MLPϕ(z)t predicts additional joint-velocity control;
+and M contains the demonstration. ϕ∗
+t is training target of
+the additional joint-velocity control computed from
+ϕ∗
+t = β qfree
+t+1 −q∗
+t+1
+∆t
+.
+(39)
+where ∆t is the time step; β > 0 is a fixed prescribed
+scaling coefficient; q∗
+t+1 is the joint angles at time t + 1 in
+the demonstration, with contacts present. To obtain qfree
+t+1, we
+start from the same state at time t and apply the same control
+over ∆t with contacts disabled. Their difference represents the
+additional joint angle displacement needed to generate force
+during contact.
+During execution, SBO generates the planned control ˙qt
+and ub,t. The contact-aware layer provides the correction ˆϕt.
+This raises the velocity reference so that, when contact slows
+the arm, the velocity error in (37) and hence the torque are
+larger. The controller adds the two and clips the sum to the
+joint velocity limit in Table IX, which gives the reference joint
+velocity of (37),
+˙qr
+t = clip[−˙qmax, ˙qmax]
+  ˙qt + ˆϕt
+
+,
+(40)
+converts it into the joint torques τ t by (37), with qd
+t its time
+integral from the initial joint angles, and maps the gripper
+control input:
+uexe
+t
+= col
+
+τ t, sign(ub,t)
+	
+,
+(41)
+where sign(ub,t) opens (−1) or closes (+1) the gripper. During
+contact, contact forces can resist the robot’s planned motion.
+The joint-velocity controller generates tracking torques from
+the difference between the commanded and measured joint
+velocities, scaled by its proportional gain. With a small gain,
+these torques may be insufficient to follow the planned motion
+
+
+11
+Fig. 8. Closed-loop execution. Starting from x0, Sampling-Based Optimiza-
+tion plans a control trajectory of horizon T, and the first te controls are
+executed. New observations are then collected at time te, and the measured
+state xte becomes the initial state for the next optimization.
+against contact forces, causing the gripper to deviate from the
+planned trajectory during grasping or pushing. We therefore
+activate a larger gain KP,t in (37) using two indicators of
+possible contact. The first is a change in sign(ub,t), indicating
+a switch between opening and closing the gripper. The larger
+gain is used at that step and for a fixed number of subsequent
+steps. The second is a predicted correction ˆϕt with at least one
+component whose magnitude exceeds a prescribed threshold.
+The controller gains, the number of subsequent steps, and the
+threshold are listed in Table IX.
+F. Training convergence
+Fig. 9 shows the loss and the end-effector error over the
+training. Two sets of frames are used: the mini-batch Bk of
+B = 64 training frames drawn at iteration k, and a fixed
+validation set V of 2,560 frames, 64 per task drawn once from
+the validation demonstrations 48–49.
+The training loss is the average of mini-batch loss LBk over
+the most recent 200 iterations:
+¯Lk =
+1
+mk
+k
+X
+j=k−mk+1
+LBj,
+mk = min(k, 200).
+(42)
+The validation loss is the same expression (26) with the mini-
+batch Bk replaced by V, i.e. the average of (36) over the 2,560
+validation frames, computed every 100 iterations without the
+initial-state noise used in training.
+The end-effector error is computed on the validation set V
+every 100 iterations. It compares the planned and demonstrated
+end-effector position. The end-effector error is computed as:
+LEE(θ) = 1
+|V|
+X
+s∈V
+1
+T
+T
+X
+t=1
+pE(q(s)
+t ) −pE(q∗(s)
+t
+)
+
+2.
+(43)
+G. Experiment Results
+1) Success Rate: Table I compares the results of CAMEO
+with and without the contact-aware head. It shows that adding
+the contact-aware head increases the overall success rate from
+91.10% to 96.75%. This result supports the benefit of using the
+contact-aware head to provide additional torque to maintain
+contact for manipulation tasks. For example, when opening
+Fig. 9. Training/Validation Loss and end-effector error.
+TABLE I
+EFFECT OF THE CONTACT-AWARE HEAD ON CAMEO’S
+LIBERO SUCCESS RATES
+Suite
+Without head
+With head
+Success rate (%)
+LIBERO-Spatial
+98.0
+98.4
+LIBERO-Object
+97.8
+98.4
+LIBERO-Goal
+75.8
+95.2
+LIBERO-10
+92.8
+95.0
+Overall
+91.10
+96.75
+Tunable params.†
+28.9M
+33.1M
+† Excludes the frozen backbone.
+a drawer in LIBERO-Goal, the contact-aware head helps
+maintain contact with the handle and generate the pulling force
+needed to overcome resistance. Fig. 10 shows examples from
+different LIBERO datasets.
+Table II compares the success rate of CAMEO with two
+well-known methods, π0.5 [4] and OpenVLA-OFT [5]. Each
+method runs the same 2,000 episodes across four LIBERO
+datasets. CAMEO achieves a mean success rate comparable
+to (slightly above) those of π0.5 and OpenVLA-OFT with a
+significantly smaller number of parameters (7.7% of π0.5 and
+19.7% of OpenVLA-OFT) and additional benefits, such as
+better constraint compliance, greater computational efficiency,
+and zero-shot adaptability to varying constraints, which will
+be further discussed in the following sections.
+TABLE II
+SUCCESS RATES ON THE LIBERO BENCHMARK. BOLD
+INDICATES THE BEST RESULT ON EACH ROW
+Suite
+CAMEO
+π0.5
+OpenVLA-OFT
+Success rate (%)
+LIBERO-Spatial
+98.4
+97.6
+97.0
+LIBERO-Object
+98.4
+98.2
+97.4
+LIBERO-Goal
+95.2
+98.4
+97.8
+LIBERO-10
+95.0
+90.4
+94.4
+Mean
+96.75
+96.15
+96.65
+Tunable params.†
+33.1M
+430M
+168M
+† Excludes the frozen backbone.
+
+
+12
+(a) LIBERO-Spatial
+(b) LIBERO-Object
+(c) LIBERO-Goal
+(d) LIBERO-10
+Fig. 10. Key frames of successful closed-loop episodes of CAMEO with contact-aware execution. (a) “pick up the black bowl between the plate and the
+ramekin and place it on the plate”. (b) “pick up the alphabet soup and place it in the basket”. (c) “open the top drawer and put the bowl inside”. (d) “turn
+on the stove and put the moka pot on it”.
+2) Constraint Compliance: We evaluate constraint com-
+pliance using the Franka Panda end-effector velocity and
+acceleration limits [30] in Table IX of Appendix E. π0.5 and
+OpenVLA-OFT produce end-effector pose increments, while
+CAMEO produces joint velocities. We convert them to end-
+effector velocities and accelerations before checking these
+limits. The end-effector velocity of a joint-velocity control
+input is given by the Jacobian of the forward kinematics (28).
+Let ˙pt, ωt ∈R3 denote the end-effector linear and angular
+velocities, respectively. The end-effector motion is given by
+col{ ˙pt, ωt} = J (qt) ˙qr
+t,
+(44)
+where J = col{J p, J r} ∈R6×7 is the end-effector Jaco-
+bian. J p ∈R3×7 maps joint velocities to the end-effector
+linear velocity and J r ∈R3×7 map joint velocities to the end-
+effector angular velocity. Both are computed from the forward
+kinematics in (28). π0.5 and OpenVLA-OFT produce end-
+effector pose increments, which are tracked by the operational-
+space controller in robosuite [24]. Their control inputs lie
+in [−1, 1] and are scaled to a position increment ∆pt and
+a rotation-vector increment ∆rt, where ˙pt = ∆pt/∆t and
+ωt = ∆rt/∆t. For all three methods, the accelerations are
+computed as ¨pt = ( ˙pt−˙pt−1)/∆t and ˙ωt = (ωt−ωt−1)/∆t.
+Table III reports the feasibility of the same episodes reported
+in Table II, with respect to the end-effector velocity and accel-
+TABLE III
+KINEMATIC FEASIBILITY OF INFERRED
+TRAJECTORIES (%).
+Method
+Per inference
+Per episode
+CAMEO
+100.00
+100.00
+π0.5
+96.19
+64.40
+OpenVLA-OFT
+96.64
+74.75
+eration limits, which reflects how well the planned trajectories
+consider the robot’s physical execution capability. For each
+inference (per inference), we check the end-effector velocity
+and acceleration along the inferred trajectory before controller
+execution. The inference is feasible only if both remain within
+their limits at every time step. An episode (per episode) is
+feasible when all of its time steps are feasible. CAMEO
+keeps every inferred trajectory within the limits, whereas the
+inferred trajectories of π0.5 and OpenVLA-OFT exceed them
+in 35.60% and 25.25% of the episodes, respectively. The two
+methods’ infeasible trajectories indicate that their planning
+doesn’t consider the robot’s physical capability and kinematic
+limitations. Therefore, this phenomenon leads to mismatches
+between the planned and executed trajectories, which are
+reflected in Table IV.
+
+
+13
+TABLE IV
+EXECUTED END-EFFECTOR MOTION RELATIVE TO THE PLAN PER
+CONTROL STEP (MEAN ± STD)
+Translation
+Rotation
+Method
+Difference
+(% of plan) ↓Offset (mm) ↓
+Difference
+(% of plan) ↓Offset (◦) ↓
+CAMEO
+13.7±19.3
+0.8±0.9
+21.1±22.8 0.16±0.19
+π0.5
+78.8±9.3
+24.3±11.3
+81.0±11.7
+1.99±1.60
+OpenVLA-OFT
+78.4±9.1
+24.1±11.1
+81.3±12.7
+1.77±1.50
+Fig. 11.
+Peak memory usage and computation time comparison. The error
+bars indicate the standard deviation.
+Table IV evaluates how closely the measured end-effector
+motion follows the motion predicted by CAMEO or requested
+by the baselines at each control step. Translation and rotation
+are evaluated separately using the 2-norm of the motion
+difference, normalized by the 2-norm of the predicted or
+requested motion and expressed as a percentage. CAMEO
+has mean relative errors of 13.7% in translation and 21.1%
+in rotation, compared with approximately 79% and 81%,
+respectively, for π0.5 and OpenVLA-OFT. For the baselines,
+the end-effector travels less than 25% of the requested distance
+on average, indicating that the requested motion substantially
+exceeds the motion realized during execution. These results
+show better alignment between CAMEO’s kinematic rollout
+and the measured motion, allowing its plan to provide a more
+reliable estimate of how far the end-effector will move over
+each control interval.
+3) Computation Cost:
+Fig. 11 lists the computational
+cost of one inference at deployment, tested on an NVIDIA
+RTX 4090 GPU. The memory is the peak GPU memory
+in use during inference. The inference time is the average
+over 1,000 inferences. In all 3 methods, CAMEO requires
+the least memory and the smallest inference time. CAMEO’s
+mean inference time of 36.2 ms is equivalent to an inference
+frequency of 27.6 Hz, which is 2.2 and 2.6 times faster than
+those of π0.5 and OpenVLA-OFT, and it uses 14% and 53%
+less memory.
+The existing hybrid method PDP [16] uses mixed second
+derivatives of the Hamiltonian with respect to the state or
+control and the objective parameters. Explicitly storing these
+derivatives can be costly for a multimodal objective function.
+For the multimodal objective with 28.9 million parameters, the
+TABLE V
+PLANNED TRAJECTORIES WITH DIFFERENT JOINT-VELOCITY LIMITS
+Joint-velocity limit
+0.75 rad/s
+0.6 rad/s
+0.5 rad/s
+Constraint compliance (%)
+100
+100
+100
+Success rate (%)
+96.75
+96.20
+96.55
+Fig. 12. Example of measured joint velocity under different limits. The dashed
+lines represent the limits.
+corresponding dense derivative blocks contain approximately
+7.4 billion entries and require 59.2 GB of memory per training
+frame in double precision. For training with one batch of 64
+frames, PDP would require approximately 3.79 TB of memory
+in double precision, not to mention the remaining gradient
+computations. Thus, PDP’s paradigm makes it infeasible to
+adopt a multimodal objective function in the training stage.
+CAMEO avoids forming these dense blocks through the pro-
+posed Gradient Generator, and only requires 5.75 GB of GPU
+memory. The combination of SBO and Gradient Generator
+makes offline training and online inference computationally
+efficient.
+4) Zero-shot Adaptability to Varying Constraints without
+Retraining: To verify CAMEO’s adaptability, we evaluate
+CAMEO with varying constraints, including different control
+limits and obstacle avoidance, without retraining the multi-
+modal objective function and vision-language backbone.
+Different Control Limits: We conduct the experiment with
+different joint-velocity limits ˙qmax in (30). Table V shows the
+percentage of trajectories that satisfy constraints or succeed in
+the 2,000 episodes of Table II. All three cases yield 100%
+constraint compliance, with similar success rates between
+96.20% and 96.75%, using the same trained objective function.
+Figure. 12 shows an example of measured joint velocity under
+different limits.
+Obstacle avoidance: A thin wall, which never appears
+during training, is placed as an obstacle in 50 LIBERO-Object
+scenes. The wall’s pose is given to SBO, which adds a barrier
+penalty to the candidate weights in (8). For candidate j at
+step i, let d(i)
+j,t be the smallest distance at time t between the
+wall and the arm, the gripper, and the held object, computed
+by the forward kinematics (28) from the joint angles of its
+rolled-out trajectory; d(i)
+j,t ≤0 when there is a collision. The
+
+
+14
+barrier penalty is defined as
+P (i)
+j
+=
+T
+X
+t=1
+ρ log
+
+1 + exp
+ (dm −d(i)
+j,t)/ρ
+
+.
+(45)
+Note that ρ log
+
+1+exp
+ (dm−d(i)
+j,t)/ρ
+
+is a smooth approx-
+imation of the distance indicator function max(0, dm −d(i)
+j,t).
+P (i)
+j
+increases as the robot approaches the wall, and P (i)
+j
+is
+near zero when the distance exceeds the margin dm. ρ > 0
+defines the shape of the smooth approximation. The multi-
+modal objective function J(i)
+j (θ) in (8) is replaced by a new
+cost function ˆJ(i)
+j
+with normalization and the additional barrier
+penalty:
+ˆJ(i)
+j
+≜Zj({J(i)
+j }Ns
+j=1) + Zj({P (i)
+j }Ns
+j=1),
+(46)
+where Zj({J(i)
+j }Ns
+j=1) and Zj({P (i)
+j }Ns
+j=1) denotes the normal-
+ization of candidate j’s original cost J(i)
+j
+and additional barrier
+penalty P (i)
+j
+over the distribution {J(i)
+j }Ns
+j=1 and {P (i)
+j }Ns
+j=1,
+respectively. Given an arbitrary set of sample candidates
+{J(i)
+j }Ns
+j=1 at optimization step i, the normalization for can-
+didate j is defined by
+Zj({J(i)
+j }Ns
+j=1) ≜
+J(i)
+j
+−µ(i)
+σ(i)
+,
+µ(i) ≜1
+Ns
+Ns
+X
+k=1
+J(i)
+k , σ(i) ≜
+sPNs
+k=1
+ J(i)
+k
+−µ(i)2
+Ns −1
+,
+(47)
+where µ(i) and σ(i) denote the mean and sample variance of
+the candidates {J(i)
+j }Ns
+j=1. The values of dm and ρ are listed
+in Table IX.
+Table VI summarizes the comparison of three methods on
+the same 50 scenes, where collision with the wall needs to be
+avoided. Given the proposed method but without the barrier
+penalty, the robot (or the object) hits the wall in 86.0% of
+the episodes, with a success rate of 26.0%. After applying
+the barrier penalty as part of the objective function (without
+retraining), collisions drop to 6.0%, and the success rate rises
+to 92.0%. The success rates of π0.5 and OpenVLA-OFT (both
+40.0%) are lower than CAMEO’s. Fig. 13 demonstrates an
+example of the same episode for all methods. This result indi-
+cates good adaptability of CAMEO for new task specifications
+without retraining, by applying customized analytical terms to
+the trained multimodal objective function.
+To summarize, across the four LIBERO datasets, CAMEO
+generates manipulation trajectories that satisfy the velocity
+and acceleration constraints in all 2,000 episodes. In addition,
+the robot’s measured translation and rotation at each control
+step follow CAMEO’s plan more closely than those of π0.5
+and OpenVLA-OFT. Adding the contact-aware head during
+closed-loop execution improves CAMEO’s overall success rate
+from 91.10% to 96.75%. This success rate was comparable to
+those of π0.5 and OpenVLA-OFT, while CAMEO uses fewer
+trainable parameters, runs inference faster, and requires less
+peak GPU memory. CAMEO also adapts zero-shot to new
+constraints at deployment without retraining the multimodal
+objective. It maintains a success rate above 96% under tighter
+TABLE VI
+EFFECT OF THE COLLISION PENALTY ON LIBERO-OBJECT
+Method
+Success (%) ↑Collision (%) ↓
+CAMEO w/o barrier penalty
+26.0
+86.0
+CAMEO w/ barrier penalty
+92.0
+6.0
+π0.5
+40.0
+76.0
+OpenVLA-OFT
+40.0
+82.0
+Note that success rate and collision rate are not necessarily correlated.
+joint-velocity limits. In scenes with a new obstacle that doesn’t
+exist during training, an analytical and interpretable barrier
+penalty is added to the trained multimodal objective function
+at deployment, and the robot can complete the tasks without
+colliding with the obstacle in 92% of the scenes.
+V. AUTONOMOUS DRIVING
+This section presents the application of CAMEO to au-
+tonomous driving on the Waymo Open Dataset [31]. All
+experiments run on a workstation with an Intel Core i9-
+14900K CPU and 64 GB of memory, with an RTX 5090 GPU.
+A. Experiment Setup
+We use the Waymo Open Dataset for end-to-end driving
+(WOD-E2E) [31] to train and evaluate CAMEO. The camera
+images I are three RGB views from the front-left, front, and
+front-right cameras; the ego-information vector E contains the
+past 16 states, consisting of position, velocity, and acceleration
+sampled at 4 Hz; and the context input vector N contains
+a route command (left, straight, or right) together with the
+current velocity and acceleration. Each demonstration provides
+the vehicle positions over the next T = 20 steps with a control
+period ∆t = 0.25 s, giving a 5 s horizon.
+B. Optimal Control System Definition
+The following kinematic bicycle model is used for the
+vehicle. Let (px
+t , py
+t ) be the vehicle position, ψt the heading,
+vt the longitudinal velocity, and δt the steering angle at time
+t. Assuming zero-order-hold is applied to control with time
+interval ∆t, the discrete-time dynamics in (1b) are
+xt = col{px
+t , py
+t , ψt, vt, δt},
+ut = col{at, ˙δt},
+xt+1 = xt + ∆t
+
+
+vt cos ψt
+vt sin ψt
+(vt/b) tan δt
+at
+˙δt
+
+
+,
+(48)
+where xt ∈R5 and ut ∈R2 are the state and control, respec-
+tively; at and ˙δt are the acceleration and steering-rate control
+inputs, respectively; and b is the wheelbase. All states are
+expressed in the vehicle frame at the current time. The initial
+state for OC system (1) is x0 = col{0, 0, 0, v0, δ0}, where v0
+is the initial longitudinal velocity and δ0 is estimated from the
+initial velocity and acceleration. This is an approximation of
+
+
+15
+(a) CAMEO w/o
+penalty
+(b) CAMEO w/
+penalty
+(c) π0.5
+(d) OpenVLA-OFT
+Fig. 13. Key frames of the same closed-loop episode for all methods on “pick up the salad dressing and place it in the basket” with a wall across the carry
+path. (a) Without the obstacle penalty, the bottle hits the top of the wall and fails. (b) With the penalty, the arm lifts the bottle over the wall and places it in
+the basket. (c) π0.5, the bottle hits the wall and fails. (d) OpenVLA-OFT, the bottle hits the wall and fails behind the wall.
+the vehicle model since the wheelbase b and the initial steering
+angle δ0 are estimated values. The constraints in (1c) are
+amin ≤at ≤amax,
+−˙δmax ≤˙δt ≤˙δmax,
+t = 0, . . . , T −1,
+(49)
+where amin, amax are the minimum and maximum acceleration
+limits, respectively; and ˙δmax is the steering-rate limit. These
+limits define U, and their values are listed in Appendix F.
+The similar normalized control sampling as in Section IV-C
+is applied, with (49) gives
+umin = col{amin, −˙δmax},
+umax = col{amax, ˙δmax}.
+Fig. 14 shows the multimodal objective for autonomous
+driving. The frozen DINOv2 [32] backbone encodes the
+stitched front-left, front, and front-right camera images I into
+image tokens. These tokens are linearly projected to width
+dI and supplied to the Intention decoder as keys and values
+(K, V ).
+The Ego encoder is an MLP that maps the past positions,
+velocities, and accelerations in E to T query tokens of width
+dE, one for each future horizon step. Positional encodings
+are added to these tokens. The Context encoder is another
+MLP that maps the route command and current velocity and
+acceleration in N to a dN -dimensional context embedding,
+shared across the horizon.
+The Ego-history encoder uses residual cross-attention
+blocks [28], with the ego-information tokens as queries (Q)
+and the context embedding as keys and values (K, V ). The
+Intention decoder uses the same type of blocks, taking the
+Ego-history encoder outputs as queries and the projected
+image tokens as keys and values. It produces scene tokens
+z ∈RT ×dscene, where dscene is the width of each scene token.
+To make the objective reflect the driving task, we com-
+pare the candidate trajectory with the scene information in a
+learned feature space. We define ξt = col{xt+1, ut} ∈R7.
+The Trajectory encoder MLPξ and Cost decoder MLPz are
+each followed by layer normalization. Their outputs are the
+trajectory and scene embeddings eξ
+t, ez
+t ∈Rdz, respectively:
+eξ
+t = LayerNorm
+ MLPξ(ξ0:T −1)
+
+t,
+ez
+t = LayerNorm
+ MLPz(zt)
+
+.
+Both embeddings are normalized before comparison. The Cost
+aggregation block computes the cost
+J(θ, U) =
+T −1
+X
+t=0
+eξ
+t −ez
+t
+2
+2.
+(50)
+Here, eξ
+t −ez
+t measures the difference between the trajectory
+and scene embeddings at step t. Detailed settings are listed in
+Appendix F.
+
+
+16
+Fig. 14. Multimodal objective for autonomous driving.
+C. Training Setup
+The objective is trained by Algorithm 3 with the approx-
+imated gradient (24), using Adam [33]. The loss in (3) is
+defined as
+ℓ(s)(θ) = 1
+T
+T
+X
+t=1
+pt −p∗
+t
+
+2,
+(51)
+where pt = col{px
+t , py
+t } ∈R2 is the position generated by
+the OC system and p∗
+t is the ground truth. Their difference
+measures the position error relative to the ground truth. This
+loss is the average displacement error (ADE) over the T
+horizon. Training uses mini-batches of B = 64 frames, with
+left-turn and right-turn frames oversampled to balance the
+route commands. All settings are listed in Appendix F.
+D. Run-time Inference and Trajectory Generation
+At each evaluated frame, the camera images I, ego-
+information vector E, and context input vector N are encoded
+into the scene tokens z in Fig. 14. Sampling-Based Optimiza-
+tion in Algorithm 1 solves (1) from the initial vehicle state x0.
+Each candidate control sequence is rolled out through (48), and
+the multimodal objective (50) returns its cost J. The resulting
+control sequence is then rolled out through the same model to
+obtain the future vehicle positions p1:T . These positions are
+compared with the ground truth using (51).
+E. Experiment Results
+Fig. 15 shows the loss over the training. The training loss
+(200-iteration mean) is the average of the mini-batch loss LBk
+over the most recent 200 iterations, as in (42), using the loss
+(51). The validation loss is computed by (26) with the mini-
+batch Bk of B = 64 validation frames. Both training loss and
+validation loss converge.
+Table VII reports the trajectory prediction results. Over the
+full 5 s horizon, CAMEO achieves a training ADE of 1.139 m
+and a validation ADE of 1.554 m. In practice, when receding-
+horizon planning is adopted for run-time deployment, short-
+horizon prediction accuracy is particularly important, rather
+Fig. 15. Training and validation loss of the autonomous driving tasks.
+TABLE VII
+TRAJECTORY PREDICTION ERROR AND CONSTRAINT
+COMPLIANCE FOR CAMEO ON WOD-E2E.
+Training
+ADE (m)
+Validation ADE (m)
+Constraint
+satisfaction
+5 s
+1 s
+2 s
+3 s
+4 s
+5 s
+(%)
+1.139
+0.174 0.370 0.643 1.038 1.554
+100
+than long-horizon prediction. Because when the inference is
+running at a certain frequency (e.g., 10 Hz), only the initial
+portion of each planned trajectory will be executed before the
+next inference is ready. CAMEO achieves a validation ADE of
+0.174 m at 1 s, indicating reasonable prediction for run-time
+deployment.
+The acceleration and steering-rate limits in (49) are enforced
+during SBO. All CAMEO trajectories satisfy these limits in
+Table VII. Fig. 16 shows generated trajectories for the straight,
+left, and right commands.
+The multimodal objective has 4.38 million trainable param-
+eters, excluding the frozen DINOv2 backbone. Fig. 17 reports
+its computation time and peak GPU memory. One training
+iteration with B = 64 frames takes 90.9 ± 6.2 ms. Single-
+frame inference takes 4.52 ± 0.11 ms, corresponding to an
+
+
+17
+Fig. 16.
+Examples of CAMEO trajectories for (a) straight, (b) left, and (c) right route commands. Each shows camera images on the left, and the past,
+ground-truth, and CAMEO trajectories on the right. The black square represents the current position.
+Fig. 17. Peak GPU memory and computation time of one training iteration
+and of one inference. The error bars indicate the standard deviation.
+inference frequency of 221.2 Hz. The settings are listed in
+Appendix F.
+Table VIII shows the ADE and constraint compliance of
+CAMEO under different constraints. CAMEO was trained
+using the limits in the first column (Baseline), and the
+evaluation demonstrates 100% constraint compliance. In the
+second column (Tighter control limits), tighter control limits
+are applied to the same trained CAMEO for evaluation, which
+leads to 100% constraint compliance. In the third column
+(Nonnegative velocity), a different constraint is applied to
+the previously trained model for evaluation, yielding 100%
+constraint compliance. Without retraining the model, all three
+cases achieve similar performance with 100% constraint com-
+pliance. This indicates the adaptability of the proposed method
+to varying constraints that may appear during deployment.
+Fig. 18 compares the trajectory generated by a new learned
+policy without the kinematic constraints used for CAMEO.
+Similarly to the existing literature on vision-language-action
+(VLA), the new policy adopts a trained MLP decoder to map
+the scene token z directly to trajectory waypoints. Thus, this
+decoder cannot consider kinematic constraints during waypoint
+generation, unlike CAMEO’s trajectory rollout with kinematic
+constraints.
+Even though the new policy reaches a similar performance
+of ADE compared to CAMEO. However, as shown in Fig. 18,
+the new policy generates a nonsmooth trajectory with zigzag
+behaviors, leading to physically infeasible trajectories to be
+executed at runtime. In contrast, with a similar number of
+parameters, CAMEO generates smooth trajectories that are
+kinematically feasible.
+To summarize, the driving experiments demonstrate that
+CAMEO can use context information (camera images, vehicle
+
+
+18
+TABLE VIII
+CAMEO DRIVING PERFORMANCE AND CONSTRAINT COMPLIANCE
+UNDER THREE CONSTRAINT SETTINGS WITH THE SAME LEARNED
+OBJECTIVE.
+Metric
+Baseline
+Tighter
+control limits
+Nonnegative
+velocity
+amax (m/s2)
+10
+7.5
+10
+˙δmax (rad/s)
+0.524
+0.393
+0.524
+vmin (m/s)a
+—
+—
+0
+ADE at 1 s (m)
+0.174
+0.213
+0.173
+ADE at 5 s (m)
+1.554
+1.815
+1.613
+constr. compliance (%)
+100
+100
+100
+a A dash indicates that no additional lower bound on velocity was imposed.
+All settings use amin = −amax.
+Fig. 18. Comparison between the trajectories generated by CAMEO and a
+new policy without kinematics constraints.
+information, and route commands) to generate trajectories
+that satisfy vehicle kinematics and specified constraints. The
+same learned objective also accommodates tighter accelera-
+tion and steering-rate limits and an additional nonnegative-
+velocity constraint without retraining, achieving full constraint
+compliance in all tested settings. Together with its short-
+horizon prediction accuracy and measured inference frequency
+of 221.2 Hz, these results support CAMEO as an efficient and
+scalable approach to receding-horizon planning that can adapt
+to changing constraints.
+VI. CONCLUSION
+This paper presents Context-Aware Multimodal End-to-
+End Optimal Control (CAMEO), a framework that learns
+multimodal objectives from demonstrations while preserving
+analytical system dynamics and explicit constraints. CAMEO
+contains two core components: a Sampling-Based Optimiza-
+tion module and a Gradient Generator. The former generates
+trajectories via forward rollouts and objective evaluations,
+avoiding repeated differentiation of the multimodal objective
+during online optimization. The latter enables end-to-end
+objective learning without costly Hessian computations or
+control-Hessian invertibility requirements.
+Experiments on LIBERO and the Waymo Open Dataset
+validate CAMEO’s effectiveness and efficiency across robotic
+manipulation and autonomous driving. In manipulation tasks,
+CAMEO matches the success rates of baseline policies while
+requiring fewer trainable parameters, lower inference latency,
+and reduced peak GPU memory. Furthermore, incorporating
+a learned contact-aware head yields closer alignment between
+planned and executed motion during contact-rich interactions.
+In autonomous driving, CAMEO achieves low short-horizon
+prediction error and fast inference while ensuring kinematic
+feasibility and constraint compliance. Finally, because analyt-
+ical terms can be appended directly to the learned multimodal
+objective, CAMEO adapts zero-shot to new constraints without
+retraining.
+REFERENCES
+[1] K. Black, N. Brown, D. Driess, A. Esmail, M. R. Equi, C. Finn, N. Fusai,
+L. Groom, K. Hausman, B. Ichter, S. Jakubczak, T. Jones, L. Ke,
+S. Levine, A. Li-Bell, M. Mothukuri, S. Nair, K. Pertsch, L. X. Shi,
+L. Smith, J. Tanner, Q. Vuong, A. Walling, H. Wang, and U. Zhilinsky,
+“π0: A vision-language-action flow model for general robot control,”
+arXiv preprint arXiv:2410.24164, 2024.
+[2] M. J. Kim, K. Pertsch, S. Karamcheti, T. Xiao, A. Balakrishna, S. Nair,
+R. Rafailov, E. Foster, G. Lam, P. Sanketi et al., “Openvla: An open-
+source vision-language-action model,” arXiv preprint arXiv:2406.09246,
+2024.
+[3] C. Chi, Z. Xu, S. Feng, E. Cousineau, Y. Du, B. Burchfiel, R. Tedrake,
+and S. Song, “Diffusion policy: Visuomotor policy learning via action
+diffusion,” The International Journal of Robotics Research, vol. 44, no.
+10-11, pp. 1684–1704, 2025.
+[4] Physical Intelligence, K. Black, N. Brown et al., “π0.5: a vision-
+language-action model with open-world generalization,” arXiv preprint
+arXiv:2504.16054, 2025.
+[5] M. J. Kim, C. Finn, and P. Liang, “Fine-tuning vision-language-
+action
+models:
+Optimizing
+speed
+and
+success,”
+arXiv
+preprint
+arXiv:2502.19645, 2025.
+[6] S. Ye, Y. Ge, K. Zheng, S. Gao, S. Yu, G. Kurian, S. Indupuru, Y. L.
+Tan, C. Zhu, J. Xiang, A. Malik, K. Lee, W. Liang, N. Ranawaka, J. Gu,
+Y. Xu, G. Wang, F. Hu, A. Narayan, J. Bjorck, J. Wang, G. Kim, D. Niu,
+R. Zheng, Y. Xie, J. Wu, Q. Wang, R. Julian, D. Xu, Y. Du, Y. Chebotar,
+S. Reed, J. Kautz, Y. Zhu, L. J. Fan, and J. Jang, “World action models
+are zero-shot policies,” arXiv preprint arXiv:2602.15922, 2026.
+[7] R. Römer, A. von Rohr, and A. P. Schoellig, “Diffusion predictive
+control with constraints,” arXiv preprint arXiv:2412.09342, 2024.
+[8] B. Zhang, J. Li, J. Shen, Y. Zhang, Y. Cai, L. Liu, H. Ji, Y. Chen, J. Dai,
+J. Ji et al., “Vla-arena: An open-source framework for benchmarking
+vision-language-action models,” arXiv preprint arXiv:2512.22539, 2025.
+[9] D. Q. Mayne, J. B. Rawlings, C. V. Rao, and P. O. Scokaert, “Con-
+strained model predictive control: Stability and optimality,” Automatica,
+vol. 36, no. 6, pp. 789–814, 2000.
+[10] Y. Tassa, N. Mansard, and E. Todorov, “Control-limited differential
+dynamic programming,” in 2014 IEEE International Conference on
+Robotics and Automation (ICRA).
+IEEE, 2014, pp. 1168–1175.
+[11] D. Mellinger and V. Kumar, “Minimum snap trajectory generation and
+control for quadrotors,” in 2011 IEEE International Conference on
+Robotics and Automation.
+Ieee, 2011, pp. 2520–2525.
+[12] M. Posa, C. Cantu, and R. Tedrake, “A direct method for trajectory
+optimization of rigid bodies through contact,” The International Journal
+of Robotics Research, vol. 33, no. 1, pp. 69–81, 2014.
+[13] L. Hewing, K. P. Wabersich, M. Menner, and M. N. Zeilinger, “Learning-
+based model predictive control: Toward safe learning in control,” Annual
+Review of Control, Robotics, and Autonomous Systems, vol. 3, no. 1, pp.
+269–296, 2020.
+[14] C. Finn, S. Levine, and P. Abbeel, “Guided cost learning: Deep inverse
+optimal control via policy optimization,” in International Conference on
+Machine Learning.
+PMLR, 2016, pp. 49–58.
+[15] H. Ravichandar, A. S. Polydoros, S. Chernova, and A. Billard, “Recent
+advances in robot learning from demonstration,” Annual Review of
+Control, Robotics, and Autonomous Systems, vol. 3, no. 1, pp. 297–330,
+2020.
+[16] W. Jin, Z. Wang, Z. Yang, and S. Mou, “Pontryagin differentiable pro-
+gramming: An end-to-end learning and control framework,” Advances in
+Neural Information Processing Systems, vol. 33, pp. 7979–7992, 2020.
+[17] W. Jin, S. Mou, and G. J. Pappas, “Safe pontryagin differentiable
+programming,” Advances in Neural Information Processing Systems,
+vol. 34, pp. 16 034–16 050, 2021.
+
+
+19
+[18] Z. Liang, T. Zhou, Z. Lu, and S. Mou, “Online control-informed
+learning,” arXiv preprint arXiv:2410.03924, 2024.
+[19] T. Zhou, Z. Liang, Z. Lu, and S. Mou, “Safe online control-informed
+learning,” IEEE Control Systems Letters, vol. 9, pp. 3083–3088, 2025.
+[20] A. Wächter and L. T. Biegler, “On the implementation of an interior-
+point filter line-search algorithm for large-scale nonlinear programming,”
+Mathematical Programming, vol. 106, no. 1, pp. 25–57, 2006.
+[21] C. Pan, Z. Yi, G. Shi, and G. Qu, “Model-based diffusion for trajectory
+optimization,” in Advances in Neural Information Processing Systems,
+vol. 37, 2024, pp. 57 914–57 943.
+[22] H. Xue, C. Pan, Z. Yi, G. Qu, and G. Shi, “Full-order sampling-based
+mpc for torque-level locomotion control via diffusion-style annealing,”
+in 2025 IEEE International Conference on Robotics and Automation
+(ICRA).
+IEEE, 2025, pp. 4974–4981.
+[23] B. Liu, Y. Zhu, C. Gao, Y. Feng, Q. Liu, Y. Zhu, and P. Stone,
+“LIBERO: Benchmarking knowledge transfer for lifelong robot learn-
+ing,” in Advances in Neural Information Processing Systems, Datasets
+and Benchmarks Track, vol. 36, 2023, pp. 44 776–44 791.
+[24] Y. Zhu, J. Wong, A. Mandlekar, R. Martín-Martín, A. Joshi, K. Lin,
+A. Maddukuri, S. Nasiriany, and Y. Zhu, “robosuite: A modular sim-
+ulation framework and benchmark for robot learning,” arXiv preprint
+arXiv:2009.12293, 2020.
+[25] E. Todorov, T. Erez, and Y. Tassa, “Mujoco: A physics engine for
+model-based control,” in 2012 IEEE/RSJ International Conference on
+Intelligent Robots and Systems.
+IEEE, 2012, pp. 5026–5033.
+[26] M. W. Spong, S. Hutchinson, and M. Vidyasagar, Robot modeling and
+control.
+Wiley New York, 2020, vol. 2.
+[27] L. Beyer, A. Steiner, A. S. Pinto, A. Kolesnikov, X. Wang, D. Salz,
+M.
+Neumann,
+I.
+Alabdulmohsin,
+M.
+Tschannen,
+E.
+Bugliarello
+et al., “Paligemma: A versatile 3b vlm for transfer,” arXiv preprint
+arXiv:2407.07726, 2024.
+[28] A. Vaswani, N. Shazeer, N. Parmar, J. Uszkoreit, L. Jones, A. N. Gomez,
+Ł. Kaiser, and I. Polosukhin, “Attention is all you need,” Advances in
+Neural Information Processing Systems, vol. 30, 2017.
+[29] I. Loshchilov and F. Hutter, “Decoupled weight decay regularization,”
+in International Conference on Learning Representations, 2019.
+[30] Franka Robotics GmbH, “Control interface specification and robot
+limits, Franka control interface documentation,” 2026, accessed: Oct.
+22,
+2026.
+[Online].
+Available:
+https://frankarobotics.github.io/docs/
+robot_specifications.html#limits-for-franka-emika-robot-fer
+[31] R. Xu, H. Lin, W. Jeon, H. Feng, Y. Zou, L. Sun, J. Gorman, K. Tolstaya,
+S. Tang, B. White, B. Sapp, M. Tan, J.-J. Hwang, and D. Anguelov,
+“Wod-e2e: Waymo open dataset for end-to-end driving in challenging
+long-tail scenarios,” in Proceedings of the IEEE/CVF Conference on
+Computer Vision and Pattern Recognition (CVPR), June 2026, pp. 3709–
+3718.
+[32] M. Oquab, T. Darcet, T. Moutakanni, H. V. Vo, M. Szafraniec, V. Khali-
+dov, P. Fernandez, D. HAZIZA, F. Massa, A. El-Nouby, M. Assran,
+N. Ballas, W. Galuba, R. Howes, P.-Y. Huang, S.-W. Li, I. Misra,
+M. Rabbat, V. Sharma, G. Synnaeve, H. Xu, H. Jegou, J. Mairal,
+P. Labatut, A. Joulin, and P. Bojanowski, “DINOv2: Learning robust
+visual features without supervision,” Transactions on Machine Learning
+Research, 2024.
+[33] D. P. Kingma and J. Ba, “Adam: A method for stochastic optimization,”
+arXiv preprint arXiv:1412.6980, 2014.
+APPENDIX
+A. Noise Schedule
+The coefficients αi and ¯αi determine the sampling-noise
+schedule in (6). We use a prescribed coefficient 0 < κ < 1,
+with ¯α0 = 1 and αi = ¯αi/¯αi−1:
+α1 = (1 −κ)2,
+αi = 1 −κ,
+i = 2, . . . , Nd −1,
+¯αi = (1 −κ)i+1,
+i = 1, . . . , Nd −1.
+(52)
+The additive Gaussian perturbation in (6) has scale 1 −¯αi.
+As the optimization proceeds from i = Nd −1 to i = 1,
+this scale decreases, allowing larger perturbations initially and
+smaller refinements near the final step. At a given step i, a
+larger κ produces larger perturbations. The values of κ and
+Nd are specified in the corresponding experiment setups in
+this appendix.
+B. Derivation of Remark 2
+This section derives (21) and (22) in Remark 2, respectively.
+The following derivations hold the initial state, multimodal in-
+puts, dynamics, sampled noise, control bounds, noise schedule,
+and temperature λ fixed.
+a) Parameter gradient (21): For the partial derivative
+with respect to θ, the current control sequence U (i)(θ) is
+also held fixed. The sampled controls and their dynamics
+rollouts are therefore fixed, while the objective values and
+their weights depend on θ. Substituting (10) into (11) gives
+U (i−1) =
+p
+¯αi/αi ¯U
+(i). Differentiating this weighted update
+gives
+∂U (i−1)(θ)
+∂θ
+=
+r ¯αi
+αi
+Ns
+X
+j=1
+˜U
+(i)
+j (θ)
+∂w(i)
+j (θ)
+∂θ
+.
+(53)
+The normalized exponential weights in (8) satisfy
+∂w(i)
+j (θ)
+∂J(i)
+r (θ)
+= −
+w(i)
+j (θ)
+λ
+ δj,r −w(i)
+r (θ)
+
+,
+(54)
+where δj,r is the Kronecker delta. Applying the chain rule over
+the sample costs yields
+∂w(i)
+j (θ)
+∂θ
+=
+Ns
+X
+r=1
+∂w(i)
+j (θ)
+∂J(i)
+r (θ)
+∂J(i)
+r (θ)
+∂θ
+= −
+w(i)
+j (θ)
+λ
+ 
+∂J(i)
+j (θ)
+∂θ
+−
+Ns
+X
+r=1
+w(i)
+r (θ)∂J(i)
+r (θ)
+∂θ
+!
+.
+(55)
+Substituting (55) into (53) gives
+∂U (i−1)(θ)
+∂θ
+= −1
+λ
+r ¯αi
+αi
+Ns
+X
+j=1
+w(i)
+j (θ) ˜U
+(i)
+j (θ)
+∂J(i)
+j (θ)
+∂θ
++ 1
+λ
+r ¯αi
+αi
+¯U
+(i)(θ)
+Ns
+X
+r=1
+w(i)
+r (θ)∂J(i)
+r (θ)
+∂θ
+.
+Renaming the summation index in the second term and col-
+lecting terms gives
+∂U (i−1)(θ)
+∂θ
+= −1
+λ
+r ¯αi
+αi
+·
+Ns
+X
+j=1
+w(i)
+j (θ)
+  ˜U
+(i)
+j (θ) −¯U
+(i)(θ)
+∂J(i)
+j (θ)
+∂θ
+,
+(56)
+which is (21). Here,
+∂J(i)
+j
+(θ)
+∂θ
+differentiates all trainable com-
+ponents of the objective with the sampled trajectory held fixed.
+b) Control gradient (22): For the partial derivative with
+respect to U (i)(θ), the objective parameters are held fixed.
+Varying the current control sequence U (i)(θ) changes both
+the sampled controls and their weights. Applying the product
+rule to the weighted form of (11) gives
+∂U (i−1)(θ)
+∂U (i)(θ)
+=
+r ¯αi
+αi
+Ns
+X
+j=1
+w(i)
+j (θ)∂˜U
+(i)
+j (θ)
+∂U (i)(θ)
++
+r ¯αi
+αi
+Ns
+X
+j=1
+˜U
+(i)
+j (θ)
+∂w(i)
+j (θ)
+∂U (i)(θ)
+.
+(57)
+
+
+20
+The objective depends on the current control sequence through
+the sampled controls and their corresponding dynamics roll-
+outs. Hence,
+∂J(i)
+j (θ)
+∂U (i)(θ)
+=
+∂J(i)
+j (θ)
+∂˜U
+(i)
+j (θ)
+∂˜U
+(i)
+j (θ)
+∂U (i)(θ)
+.
+(58)
+Here, the derivative with respect to ˜U
+(i)
+j (θ) includes the
+change in the rollout states as well as any direct dependence of
+the objective on the controls. The sampled-control derivative
+∂˜U
+(i)
+j
+(θ)
+∂U (i)(θ) is obtained directly from (13). With the sampled
+noise fixed, differentiating the unclipped control in (6) gives
+Im/√¯αi at each time step. Clipping acts independently on
+every control component and time step, so the stacked deriva-
+tive is diagonal. Its entries are 1/√¯αi when the corresponding
+unclipped control lies strictly inside its bounds, and zero when
+it lies outside. At a clipping boundary, the ordinary derivative
+does not exist; we use a backward value of 1 for the clipping
+operation, giving 1/√¯αi for the corresponding diagonal entry.
+Using (54) and (58), the weight derivative becomes
+∂w(i)
+j (θ)
+∂U (i)(θ)
+= −
+w(i)
+j (θ)
+λ
+ 
+∂J(i)
+j (θ)
+∂˜U
+(i)
+j (θ)
+∂˜U
+(i)
+j (θ)
+∂U (i)(θ)
+−
+Ns
+X
+r=1
+w(i)
+r (θ) ∂J(i)
+r (θ)
+∂˜U
+(i)
+r (θ)
+∂˜U
+(i)
+r (θ)
+∂U (i)(θ)
+!
+.
+(59)
+Inserting this expression into (57) and collecting the weight-
+derivative terms using (9) gives
+∂U (i−1)(θ)
+∂U (i)(θ)
+=
+r ¯αi
+αi
+Ns
+X
+j=1
+w(i)
+j (θ)∂˜U
+(i)
+j (θ)
+∂U (i)(θ)
+−1
+λ
+r ¯αi
+αi
+Ns
+X
+j=1
+w(i)
+j (θ)
+  ˜U
+(i)
+j (θ) −¯U
+(i)(θ)
+
+×
+∂J(i)
+j (θ)
+∂˜U
+(i)
+j (θ)
+∂˜U
+(i)
+j (θ)
+∂U (i)(θ)
+,
+(60)
+which is (22).
+C. Approximated Gradient in (24)
+This section derives the approximated gradient [
+dℓ(θ)
+dθ
+in (24).
+At the final optimization step, ¯α1 = α1, so (11) reduces to
+U (0)(θ) = ¯U
+(1)(θ) =
+Ns
+X
+j=1
+w(1)
+j (θ) ˜U
+(1)
+j (θ).
+(61)
+The exact gradient recursion (20) at this step is
+dU (0)(θ)
+dθ
+= ∂U (0)(θ)
+∂θ
++ ∂U (0)(θ)
+∂U (1)(θ)
+dU (1)(θ)
+dθ
+.
+(62)
+The approximated gradient omits the second term. It holds
+U (1)(θ) and the final sampled candidates fixed when differ-
+entiating with respect to the objective parameters. The final
+output U (0)(θ) still depends on θ through the candidate
+weights. Setting i = 1 in (21) gives
+∂U (0)(θ)
+∂θ
+= −1
+λ
+Ns
+X
+j=1
+w(1)
+j (θ)
+  ˜U
+(1)
+j (θ) −U (0)(θ)
+∂J(1)
+j
+(θ)
+∂θ
+.
+(63)
+Using this partial gradient in the loss chain rule defines the
+approximated gradient:
+\
+dℓ(θ)
+dθ
+= −1
+λ
+∂ℓ(θ)
+∂ξ(θ)
+∂ξ(θ)
+∂U (0)(θ)
+·
+Ns
+X
+j=1
+w(1)
+j (θ)
+  ˜U
+(1)
+j (θ) −U (0)(θ)
+∂J(1)
+j
+(θ)
+∂θ
+,
+(64)
+which is (24). Its difference from the exact gradient is the
+omitted gradient propagated through U (1)(θ) in (62). The
+loss derivative and the final rollout derivative are retained. In
+particular, (63) is the partial derivative of U (0), with U (1) held
+fixed.
+D. Gradient Comparison Setup
+The tests use the manipulation setup in Appendix E with
+Ns = 1,024 and κ = 2.5 × 10−4. The parameters are trained
+for 1,000 iterations by (15) with the exact gradient and ηk =
+3.16 × 10−3. 64 frames are used for each mini-batch. The
+Gradient Generator in Algorithm 2 is computed on an RTX
+5090 GPU.
+E. Manipulation Settings
+Table IX lists the settings of the manipulation application in
+Section IV. The training by Algorithm 3 runs for 40,000 iter-
+ations and saves θk every 100 iterations. The 101 checkpoints
+from iteration 30,000 to 40,000 are averaged to obtain the final
+checkpoint. The optimization in Algorithm 1 either starts from
+zero (cold start) or uses the previous solution, shifted by te,
+as a warm start. A cold start uses the full optimization steps,
+while a warm start uses fewer optimization steps.
+F. Autonomous Driving Setup
+Table X lists the settings of the driving application in
+Section V.
+
+
+21
+TABLE IX
+MANIPULATION EXPERIMENT SETUP
+Component
+Setting
+Value
+Kinematic model
+Planning horizon T, control interval ∆t
+16 steps, 0.05 s
+Joint-velocity limit ˙qmax
+0.75 · 17 rad/s
+Maximum gripper width bmax, gripper motion gain cb
+0.08 m, 7.64 × 10−4 m
+Offset from link 7 to the grasp point
+0.2035 m
+Objective network
+Token projection width dp, scene encoder width d
+dp = d = 512
+Objective and loss
+Translation normalization gains cp
+col{10.6, 13.1, 12.0} mm
+Rotation normalization gains cr
+col{0.109, 0.05, 0.05} rad
+Motion-target scale cζ
+1.1
+Cost weights (ωζ, ωa, ωe)
+(5.0, 0.72, 340.3)
+Joint-angle error weight νq in the training loss
+2.58
+Sampling-Based Optimization
+Candidates per step Ns, optimization steps Nd
+1,024, 160
+Optimization steps with a warm start
+80
+Cost-weighting temperature λ, noise-schedule coefficient κ
+0.5, 1.25 × 10−3
+Objective training
+Learning rate ηk, weight decay
+10−4, 10−3
+Training time and GPU
+5.6 h, one RTX 5090
+Joint-velocity controllera
+Proportional gain KP,t away from contact
+(480, 72) N·m·s/rad
+Proportional gain KP,t near contact
+(1600, 240) N·m·s/rad
+Integral gain KI
+(1200, 180) N·m/rad
+Derivative gain KD
+(9.6 × 10−4, 1.44 × 10−4) N·m·s2/rad
+Contact-aware head
+Training-target scale β, execution correction gain γ
+0.2, 2
+Learning rate, weight decay
+3 × 10−4, 10−4
+Training time and GPU
+30 min, one RTX 5090
+End-effector motion limits
+Maximum linear and angular velocities
+1.7 m/s, 2.5 rad/s
+Maximum linear and angular accelerations
+13 m/s2, 25 rad/s2
+Obstacle avoidance
+Distance margin dm in (45)
+3 cm
+Obstacle penalty smoothness ρ
+Half the standard deviation of d(i)
+j,t across all candi-
+dates and time steps at optimization step i
+a In each pair of controller gains, the first value applies to joints 1–5 and the second to joints 6–7.
+TABLE X
+AUTONOMOUS DRIVING SETUP
+Component
+Setting
+Value
+Kinematic model
+Planning horizon T, control interval ∆t
+20 steps, 0.25 s
+Wheelbase b
+2.8 m
+Acceleration limits (amin, amax)
+(−10, 10) m/s2
+Maximum steering rate ˙δmax
+0.524 rad/s
+Objective network
+Token widths dI, dE, dN , dscene
+256 each
+Trajectory and scene embedding width dz
+64
+Sampling-Based Optimization
+Candidates per step Ns, optimization steps Nd
+1,024, 40
+Cost-weighting temperature λ, noise-schedule coefficient κ
+0.5, 0.025
+Objective training
+Learning rate η, weight decay
+10−5, 10−3
+Training time and GPU
+0.83 h, one RTX 5090
