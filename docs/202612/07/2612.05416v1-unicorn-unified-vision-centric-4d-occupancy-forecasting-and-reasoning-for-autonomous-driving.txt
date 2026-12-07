@@ -1,0 +1,2200 @@
+UniCORN: Unified Vision-Centric 4D Occupancy Forecasting and ReasoNing for
+Autonomous Driving
+Yuxiang Yang, Jiaru Zhong, Huaiyuan Xu∗, Junliang Chen∗, Yi Wang, Lap-Pui Chau∗
+Department of Electrical and Electronic Engineering, The Hong Kong Polytechnic University
+{yuxiang.yang, jiaru.zhong, huaiyuan.xu, junliang.chen, yi.wang, lap-pui.chau}@polyu.edu.hk
+Abstract
+Understanding and reasoning about 3D environmental dynam-
+ics of diverse traffic scenes are both critical for safe naviga-
+tion in autonomous driving. Existing priors can solely un-
+derstand spatio-temporal dynamics by a 4D occupancy fore-
+caster, or ratiocinate 3D scenarios using a Vision-Language
+Model (VLM), with these two functionalities confined to sep-
+arate systems. To bridge this divide, we propose UniCORN,
+a vision-centric framework that unifies 4D perception and
+reasoning within a consolidated VLM. By aligning 4D ge-
+ometric representation and textual semantics into a shared
+latent space using a semantic-guided interaction module, Uni-
+CORN unifies the understanding and causal reasoning of
+4D scene dynamics with a consolidated model. To support
+the training and standardized evaluation of future-oriented
+4D reasoning, we introduce DriveReason-4D, the first large-
+scale and temporally grounded 4D Visual Question Answer-
+ing (VQA) benchmark for dynamic driving scenes. Given
+only historical multi-view observations, models are required
+to reason about future scene evolution. DriveReason-4D con-
+tains over 102K future-oriented QA pairs with human-verified
+Chain-of-Thought (CoT) rationales. Extensive experiments
+on nuScenes, OpenOccupancy, and DriveReason-4D demon-
+strate that UniCORN achieves competitive or better perfor-
+mance in both 4D occupancy forecasting and future-oriented
+scene reasoning.
+Code — https://metarobo.github.io/UniCORN/
+Introduction
+Predicting future evolution of various traffic environments
+is significant for safety in autonomous driving (AD) (Liu
+et al. 2025b; Zhong et al. 2025). Vision-centric 4D occu-
+pancy forecasting (Ma et al. 2024a; Chen et al. 2025a; Yang
+et al. 2025b) addresses this need by estimating future varia-
+tions of occupied status in voxelized 3D space from historical
+image observations. Despite precise low-level perception in
+temporal 3D space, existing occupancy forecasting methods
+remain incapable of providing high-level semantic and causal
+explanations for future scene evolution. Such reasoning abil-
+ity is particularly important for trajectory planning in highly
+∗Corresponding author.
+Copyright © 2027, Association for the Advancement of Artificial
+Intelligence (www.aaai.org). All rights reserved.
+dynamic scenarios, such as lane changes and overtaking in
+crowded urban environments.
+Recently, advances of VLMs (Chen et al. 2024b; Bai et al.
+2023) empower AD systems with semantic reasoning capa-
+bilities (Jiang et al. 2024; Xu et al. 2024) in static scenarios.
+However, they struggle to comprehend temporal environ-
+mental changes in 3D space, particularly when confronted
+with future-oriented queries (e.g., “What will the vehicle’s
+status be after 2 seconds?”).
+Existing approaches typically handle 4D occupancy fore-
+casting and VLM scene reasoning with isolated systems
+(Fig. S1(A-c)), preventing geometric perception and se-
+mantic reasoning from mutually benefiting each other. In
+contrast, human drivers understand dynamic traffic scenes
+by jointly perceiving their spatio-temporal geometry and
+reasoning about traffic participants’ behaviors. Translating
+this intertwined process into a unified model is challeng-
+ing: (1) processing all spatio-temporal information is com-
+putationally expensive, while sparse selection risks dis-
+carding essential global context; (2) occupancy forecast-
+ing requires low-level, scene-complete geometric represen-
+tations, whereas language reasoning favors high-level, com-
+pact, query-relevant semantic features. To address these chal-
+lenges, we propose UniCORN, a vision-centric framework
+in which a semantic-guided interaction module adaptively
+selects query-relevant spatio-temporal information based on
+textual semantics, and enriches it with holistic geometric
+context. The resulting compact tokens are then processed
+jointly with textual tokens within a shared LLM, enabling
+cross-token interaction and allowing 4D occupancy forecast-
+ing and scene reasoning to mutually reinforce each other.
+To support the training and standardized evaluation of
+future-oriented 4D reasoning, we introduce DriveReason-
+4D, the first large-scale and temporally grounded 4D Visual
+Question Answering (VQA) benchmark for dynamic traf-
+fic scenes. Given only historical multi-view observations,
+models are required to reason about future evolutions. As il-
+lustrated in Fig. S2, DriveReason-4D is constructed through
+an automated pipeline that generates structured Chain-of-
+Thought (CoT) rationales following “Scene Understanding
+→Temporal Reasoning →Future Prediction”, which subse-
+quently undergo stratified human checks for temporal con-
+sistency and factual grounding. The benchmark contains
+102,864 future-oriented VQA pairs over 17,292 annotated
+arXiv:2612.05416v1  [cs.CV]  3 Dec 2026
+
+
+Figure 1: Overview of UniCORN. (A) UniCORN unifies geometric forecasting and semantic reasoning via a shared LLM, unlike
+separate or loosely coupled paradigms. (B) DriveReason-4D: the first 4D temporal VQA dataset with multi-frame inputs and
+Chain-of-Thought annotations. (C) Performance comparisons on 4D occupancy forecasting and scene reasoning.
+multi-view frames from 854 driving scenes, with dedicated
+splits for model training and evaluation.
+Our contributions are summarized as follows:
+• We propose UniCORN, an end-to-end vision-centric
+framework that unifies 4D occupancy forecasting and
+scene reasoning within a shared multimodal architecture.
+By adaptively selecting query-relevant spatio-temporal
+latents based on textual semantics, a semantic-guided
+interaction module enables multimodal alignment and
+spatio-temporal information compression.
+• We introduce DriveReason-4D, the first large-scale and
+temporally grounded VQA benchmark for reasoning
+about future traffic evolution from historical multi-view
+observations. It contains 102,864 VQA pairs with manu-
+ally spot-checked CoT rationales and provides dedicated
+splits for training and evaluation.
+• Extensive
+experiments
+on
+three
+real-world
+bench-
+marks, nuScenes, OpenOccupancy, and DriveReason-4D
+demonstrate competitive or better performance in 4D oc-
+cupancy forecasting and future-oriented scene reasoning.
+Related Works
+Occupancy Forecasting
+Occupancy forecasting predicts future 3D scene states from
+historical observations. Early BEV-based methods model dy-
+namics on a 2D plane, limiting volumetric and class-agnostic
+representation. Recent camera-only approaches, including
+Cam4DOcc (Ma et al. 2024a), OccProphet (Chen et al.
+2025a), and Drive-OccWorld (Yang et al. 2025b), extend
+forecasting to 3D occupancy without Lidar requirements.
+However, they focus on geometric prediction with limited se-
+mantic reasoning. Occupancy-enhanced VLMs (Dang et al.
+2026a; Wei et al. 2024) incorporate occupancy features into
+LLMs, but typically decouple perception from reasoning. In
+contrast, UniCORN unifies 4D occupancy forecasting and
+temporal reasoning from multi-view, multi-frame images.
+VLMs for Autonomous Driving
+Driving VLMs increasingly combine high-level reasoning
+with perception and control (Jiang et al. 2024; Chen et al.
+2025b; Tian et al. 2024), yet efficient visual-language align-
+ment remains challenging. MLP projectors introduce redun-
+dant tokens, Q-Former-based methods may lose fine-grained
+details, and conventional BEV-based approaches typically
+process visual tokens without textual conditioning (Li et al.
+2023a; Liu et al. 2025a; Nie et al. 2024; Wang et al. 2025;
+Zhou et al. 2025a; Dang et al. 2026b). UniCORN instead em-
+ploys semantic-guided interaction to extract compact, query-
+relevant spatio-temporal BEV tokens for LLM reasoning.
+VQA Datasets in Autonomous Driving
+Existing driving VQA datasets cover perception, prediction,
+behavior, and planning (Qian et al. 2024; Sima et al. 2024;
+Xie et al. 2025), but most rely on static images or isolated
+frames and thus provide limited evaluation of future scene
+
+
+Benchmark
+Input
+Scope
+Tasks
+Annotations
+Spat
+Temp
+Pres
+Fut
+Per
+Pre
+Beh
+Pla
+Frames
+QAs
+CoT
+BDD-X (Kim et al. 2018)
+✗
+✗
+✓
+✗
+✓
+✗
+✗
+✗
+26K
+26K
+✗
+BDD-OIA (Xu et al. 2020)
+✗
+✗
+✓
+✗
+✓
+✗
+✗
+✗
+-
+-
+✗
+NuScenes-QA (Qian et al. 2024)
+✓
+✗
+✓
+✗
+✓
+✗
+✗
+✗
+34K
+460K
+✗
+DRAMA (Malla et al. 2023)
+✗
+✓
+✓
+✗
+✓
+✗
+✗
+✓
+17K
+102K
+✗
+Rank2Tel (Sachdeva et al. 2024)
+✗
+✓
+✓
+✗
+✓
+✗
+✗
+✓
+5.8K
+-
+✗
+SURDS (Guo et al. 2024)
+✗
+✓
+✓
+✗
+✓
+✗
+✗
+✗
+-
+50K
+✓
+DriveLM (Sima et al. 2024)
+✗
+✗
+✓
+✗
+✓
+✓
+✓
+✓
+4.8K
+440K
+✗
+DriveBench (Xie et al. 2025)
+✓
+✗
+✓
+✗
+✓
+✓
+✓
+✓
+19.2K
+20K
+✗
+OmniDrive (Wang et al. 2025)
+✓
+✗
+✓
+✗
+✓
+✓
+✗
+✓
+-
+-
+✗
+DriveReason-4D (Ours)
+✓
+✓
+✓
+✓
+✓
+✓
+✓
+✓
+17.2K
+102K
+✓
+Table 1: Comparisons among existing benchmarks for driving. Spat: Supports multi-view inputs; Temp: Supports multi-frame
+video inputs; Scope: Reasoning horizon (Present vs. Future Prediction); Tasks: Perception (Per.), Prediction (Pre.), Behavior
+(Beh.), Planning (Pla.); CoT: Chain-of-Thought annotations.
+Figure 2: Overview of our automated data generation pipeline, which comprises two core stages: temporal QA expansion and
+verified Chain-of-Thought generation.
+evolution. DriveReason-4D addresses this gap with multi-
+view, multi-frame inputs and future-oriented QA annotations
+for continuous 4D reasoning in dynamic driving scenes.
+Data Curation and Temporal Adaptation
+We construct DriveReason-4D by temporally adapting two
+widely used AD-VQA datasets, nuScenes-QA (Qian et al.
+2024) and DriveLM (Sima et al. 2024), both of which are
+originally centered on isolated keyframes. As illustrated in
+Fig. S2, our pipeline converts their static QA annotations into
+temporally grounded perception and reasoning tasks.
+For nuScenes-QA, we retain questions involving dynamic
+attributes, such as object motion and state changes, and apply
+stratified sampling across scenes and question types. We then
+introduce a temporal-shifting strategy: QA pairs from future
+frames (0.5s–2.0s ahead) are re-anchored to the current frame
+and rewritten by an LLM (Yang et al. 2025a) as prospective
+questions. To ensure reliable visual grounding, target objects
+must remain visible in both the current and future frames.
+For high-level reasoning, we select DriveLM questions
+covering prediction, behavior, and planning, and augment
+them with preceding image frames to provide temporal con-
+text. Together, these adaptations yield a unified 4D VQA
+benchmark for evaluating future-oriented spatio-temporal
+perception and driving reasoning.
+CoT Generation and Verification
+Incorporating CoT reasoning (Nie et al. 2024; Liu et al.
+2025a) not only enhances the reasoning capabilities of VLMs
+in complex environments but also provides interpretable su-
+pervision for model fine-tuning (Luo et al. 2025; Zhou et al.
+2025b). As illustrated in Fig. S2, we develop an automated
+CoT generation and verification pipeline. The primary goal
+of this pipeline is to construct a rigorous reasoning chain
+that bridges the cognitive gap between initial questions and
+final answers. This design equips our 4D dataset with an in-
+terpretable causal structure while ensuring factual reliability
+and logical rigor through a dedicated verification mechanism.
+CoT Generation. Guided by structured prompts, the
+model follows a two-stage reasoning chain: (1) Scene Un-
+
+
+derstanding: identifying key traffic participants and their dy-
+namic states while maintaining physical and temporal consis-
+tency. (2) Temporal Reasoning and Prediction: performing
+step-by-step causal deduction based on historical scene con-
+text to derive the final future-oriented answer.
+CoT Verification. We use an LLM verifier to score gen-
+erated CoTs against GT references across five dimensions:
+answer correctness, scene understanding, logical coherence,
+spatio-temporal awareness, and clarity. Scoring criteria adapt
+to task type: perception tasks prioritize cross-frame consis-
+tency, while open-ended reasoning emphasizes causal valid-
+ity and decision rationale. Aggregated scores trigger three
+outcomes: Kept, Reviewed, or Discarded. This process elim-
+inates visual hallucinations and logical errors, improving re-
+liable CoT annotations for 4D autonomous driving.
+Human Evaluation.
+Following (Sima et al. 2024; Xie et al. 2025), we evalu-
+ate 1500 question-type-stratified CoTs from DriveReason-
+4D with five annotators. Each CoT is independently assessed
+and categorized as high-quality or erroneous through major-
+ity voting. Overall, 96.73% of CoTs are rated high-quality,
+with 95.33% of samples receiving unanimous agreement,
+validating the reliability of our CoT pipeline.
+Dataset Statistics
+Using this pipeline, we construct DriveReason-4D, a contin-
+uous 4D spatio-temporal VQA benchmark comprising 854
+scenes, 17,292 frames, and 102,864 CoT-annotated QA pairs.
+It covers spatio-temporal perception (Temporal Existence,
+Status Evolution, and Temporal Comparison) and high-level
+reasoning (Planning, Behavior, and Prediction). Nearly 85%
+of perception queries target future states 0.5s–2.0s ahead.
+More dataset information is provided in the Supplementary
+Material.
+Methodology
+Overview
+Given past and present surrounding images I = {It | It ∈
+RNcam×3×Hv×Wv}, t ∈[−Np, 0] as input, vision-centric 4D
+occupancy forecasting task aims to predict the 3D occupancy
+states of general static/movable objects for future frames t ∈
+[1, Nf]. Ncam are camera numbers, Hv and Wv are image
+height and width.
+As illustrated in Fig. S3, UniCORN begins by execut-
+ing multi-view multi-frame images and lifting them into 3D
+voxel space via (Philion and Fidler 2020). We then aggregate
+sequential voxel features as Fvox and transform them into 2D
+BEV features Fbev. To enable efficient cross-modal reason-
+ing, we downsample Fbev and employ a semantic-guided
+token selection mechanism to identify M task-relevant vi-
+sual tokens Tbev. These tokens are concatenated with tex-
+tual instruction tokens Ttext and fed into a Large Language
+Model for spatio-temporal scene reasoning. Then, the LLM’s
+causal output tokens are mapped back to the BEV space and
+reshaped into 3D causal voxel features F causal
+vox
+. Meanwhile,
+the Fvox is geometrically extrapolated to predict future states.
+F causal
+vox
+is residually injected into predicted future states to
+perform a top-down semantic correction. Ultimately, these
+causally-aware and temporally-coherent 3D features are uti-
+lized to predict 3D occupancy and occupancy flow.
+Perception Module
+To extract visual representations, we apply a shared ResNet
+backbone to derive 2D image features F2D from input im-
+ages. We lift these features into 3D voxel space using a 2D-
+to-3D lifting module. Besides, by projecting all multi-frame
+voxel grids to current (t = 0) ego-vehicle coordinate frame
+using 6-DOF pose estimates, we construct a concatenated
+4D motion-aware feature Fmotion ∈RNp×(C+6)×X×Y ×Z,
+where C is the number of channels, and (X, Y , Z) represents
+the size of voxelized 3D feature volume.
+Directly processing 4D features incurs a massive com-
+putational burden. To efficiently aggregate spatio-temporal
+information, we follow (Chen et al. 2025a) and employ a
+tripling-attention fusion strategy. We first reduce the channel
+dimension of Fmotion from (C + 6) to C via a 3D con-
+volution. Then, we decompose the 3D features into com-
+pact multi-perspective branches (i.e., 1D Scene, 1D Height,
+and 2D BEV) via global average pooling operations to per-
+form efficient temporal attention and spatio-temporal interac-
+tions. By collapsing the temporal dimension into the channel
+axis, this process yields the aggregated 3D voxel features
+Fvox ∈RCvox×X×Y ×Z, where Cvox = Np × C. Finally,
+we merge the height dimension Z of Fvox into the channel
+dimension, generating the compact, 3D-aware BEV features
+Fbev ∈R(Cvox×Z)×X×Y for subsequent LLM processing.
+Interaction Module
+Processing original visual features directly in an LLM is com-
+putationally prohibitive. To solve this, we employ a semantic-
+guided token selection module. First, we downsample the
+spatial resolution of Fbev to a coarse scale (e.g., 32×32) and
+flatten it into a coarse token Tcoarse. We then extract the top-
+M task-relevant visual tokens, denoted as Tsel, based on the
+cosine similarity between the textual instruction embeddings
+Ttext and the coarse visual tokens Tcoarse.
+However, directly passing these sparsely selected tokens to
+the LLM risks discarding critical global semantic details (Li
+et al. 2023a; Zhai et al. 2025). To mitigate this informa-
+tion loss, we refine Tsel through a semantic-guided cross-
+attention mechanism. The selected tokens Tsel act as queries
+to attend over the complete coarse representations Tcoarse,
+dynamically aggregating and recovering the discarded holis-
+tic context. This refinement process is formally defined as:
+Tbev = CrossAttn(Tsel, Tcoarse, Tcoarse),
+(1)
+where CrossAttn(·, ·, ·) is the standard cross-attention oper-
+ation. This strategy significantly reduces the token budget
+while preserving critical spatial and contextual details. Fi-
+nally, the enriched BEV tokens Tbev are concatenated with
+text tokens Ttext and fed into the LLM.
+Unified Large Language Model
+Our LLM ingests unified multi-modal tokens Tmulti =
+[Tbev, Ttext], which are processed sequentially by the
+
+
+Figure 3: The overview of UniCORN, which contains a perception module and an interaction module, with a large language
+model serving as a unified token processor to simultaneously perform scene reasoning and occupancy forecasting.
+Qwen2.5-VL-7B backbone (Bai et al. 2025) to execute open-
+ended scene reasoning and 4D occupancy forecasting.
+Scene Reasoning. UniCORN performs autoregressive
+generation to produce high-level semantic responses. By in-
+corporating temporal BEV tokens, the LLM can associate
+historical observations with current scene states and reason
+about possible future dynamics. To enhance temporal and
+causal understanding, we incorporate the verified CoT anno-
+tations from DriveReason-4D as additional reasoning con-
+text. Rather than explicitly supervising intermediate reason-
+ing steps, the CoT annotations serve as structured semantic
+guidance during training, while the language branch is opti-
+mized with the standard autoregressive generation objective.
+4D Occupancy Forecasting. For forecasting, we first
+leverage the aggregated historical voxel features Fvox ∈
+RCvox×X×Y ×Z to extrapolate the fundamental geometric
+evolution of the scene. Following (Chen et al. 2025a), we
+apply global average pooling on Fvox to extract a temporal
+condition vector, dynamically generating scenario-specific
+weights. Guided by these weights, a linear projection ex-
+pands the channel dimensions from the past (Np × C)
+to the future (Nf × C), yielding preliminary future states
+F init
+future ∈RNf ×C×X×Y ×Z. A subsequent refinement mod-
+ule performs cross-frame spatio-temporal interactions on
+Fvox and F init
+future, producing the geometrically extrapolated
+future representation F refined
+future . However, purely geomet-
+ric extrapolation struggles to anticipate complex, intention-
+driven events (e.g., sudden pedestrian crossings or traffic
+light reactions). Recognizing that the LLM’s output tokens
+Tout encapsulate rich semantic cues and high-level causal
+knowledge, we project Tout back to 2D spatial BEV grids
+via an MLP mapping and a spatial reshape operation, yield-
+ing causally-aware future BEV features F causal
+bev
+:
+F causal
+bev
+= Reshape
+ MLP(Tout)
+
+∈R(Nf ×C×Z)×X×Y .
+(2)
+Finally, we fuse F causal
+bev
+with the geometrically extrapo-
+lated future representation F refined
+future through a top-down se-
+mantic correction mechanism. The resulting representation
+Ffinal combines geometric dynamics with causal seman-
+tic guidance and is decoded by the occupancy predictor for
+future occupancy and flow estimation.
+Training Objectives
+UniCORN is trained with occupancy forecasting and lan-
+guage generation objectives. We follow Cam4DOcc (Ma
+et al. 2024a) for the occupancy and occupancy-flow predic-
+tion design and corresponding losses, while optimizing the
+LLM with the standard autoregressive cross-entropy loss.
+Experiments
+Experiment Setups
+Datasets. We evaluate UniCORN on DriveReason-4D
+against open-source VLMs (Chen et al. 2024b; Wang et al.
+2024; Bai et al. 2025) and driving-specific models (Sima
+et al. 2024; Ma et al. 2024b) under a unified system prompt.
+For 4D occupancy forecasting, we follow (Chen et al.
+2025a; Yang et al. 2025b) and use nuScenes (Caesar et al.
+2020) with nuScenes-Occupancy annotations (Wang et al.
+2023). The training and evaluation sets contain 700 scenes
+(23,930 sequences) and 150 scenes (5,119 sequences), re-
+spectively. Each sequence comprises three observed frames
+(t ∈[−2, 0]) and four future frames (t ∈[1, 4]).
+Evaluation Metrics. Following existing driving bench-
+marks (Sima et al. 2024; Xie et al. 2025; Zhou et al. 2025a),
+we report zero-shot baseline results, with fine-tuned com-
+parisons in the Supplementary Material. We report accu-
+racy for perception and multiple-choice behavior tasks, and
+METEOR (ME-R) (Banerjee and Lavie 2005), BLEU-1
+(BL-1) (Papineni et al. 2002), and ROUGE-L (RO-L) (Lin
+2004) for open-ended reasoning. For forecasting, we adopt
+the camera-only evaluation protocol of Cam4DOcc and we
+report IoU for the current frame (IoUc), future 2s frames
+(IoUf), and the temporal average ( ˜
+IoUf).
+Implementation Details. UniCORN takes six 448 × 800
+surround-view images as input. Following Cam4DOcc, we
+use an ImageNet-pretrained ResNet-34 (He et al. 2016; Deng
+et al. 2009) with FPN (Lin et al. 2017), together with its
+occupancy and occupancy-flow predictor and training objec-
+tives. The interaction module uses two cross-attention layers,
+with the number of BEV tokens set to M = 625. Follow-
+ing (Dang et al. 2026a; Zhou et al. 2025a), we employ a
+three-stage training pipeline illustrated in Fig. S4. For clar-
+ity, Drive-OccWorld uses CAN-bus velocity, steering, nav-
+igation commands, and planning trajectories as conditions.
+
+
+Figure 4: Training pipeline of our method. In each stage, the
+data stream follows a top-to-bottom direction.
+Method
+Inflated GMO
+Fine-grained GMO
+IoUc
+IoUf
+˜
+IoUf
+IoUc
+IoUf
+˜
+IoUf
+OpenOccupancy-C 12.17 11.45 11.74 10.82
+8.02
+8.53
+SPC
+1.27
+–
+–
+5.85
+1.08
+1.12
+PowerBEV-3D
+23.08 21.25 21.86
+5.91
+5.25
+5.49
+BEVDet4D
+31.60 27.87 26.87
+–
+–
+–
+OCFNet
+31.30 26.82 27.98 11.45
+9.68
+10.10
+Drive-OccWorld*
+29.40 28.60 28.70
+–
+–
+–
+UniCORN (Ours)
+34.33 26.94 29.21 15.40 10.80
+12.05
+Table 2: Forecasting performance on inflated and fine-
+grained GMO. Comparison methods include SPC ( Sur-
+roundDepth (Wei et al. 2023), PCPNet (Luo et al. 2023),
+and Cylinder3D (Zhu et al. 2021)), OpenOccupancy-
+C (Wang et al. 2023), PowerBEV-3D (Li et al. 2023b),
+BEVDet4D (Huang and Huang 2022), OCFNet (Ma et al.
+2024a), Drive-OccWorld (Yang et al. 2025b). * means using
+more oracle ego-conditioning.
+More details are provided in the Supplementary Material.
+Main Results of 4D Occupancy Forecasting
+4D Occupancy Forecasting. As shown in Tabs. 2 and 3, Uni-
+CORN achieves best performance on most tasks. Although
+Drive-OccWorld attains a higher future GMO IoU with ad-
+ditional action conditioning and planning supervision, Uni-
+CORN still performs better on the overall inflated and fine-
+grained GMO metric. On the more challenging fine-grained
+GMO and GSO task, UniCORN improves mean current and
+future IoUs over Drive-OccWorld by 4.67 and 3.59 points,
+respectively, demonstrating stronger voxel-level forecasting
+of both moving and static objects for complex driving scenes.
+Main Results of 4D Scene Reasoning
+4D Perception. As shown in Table 4, our model achieves
+a remarkable 67.16% overall accuracy and reaches the best
+performance across all sub-tasks. UniCORN surpasses Driv-
+eLM by a massive 25.67% in overall performance and out-
+performs even the large-scale Qwen2.5-VL-32B by 8.76%,
+demonstrating robust temporal understanding.
+4D Reasoning. For open-ended reasoning across prediction,
+behavior, and planning tasks, our model still achieves the best
+performance on all metrics, outperforming InternVL3-14B
+by 2.96% in BL-1. For behavior MCQs, UniCORN reaches
+Method
+IoUc
+IoUf(2s)
+˜
+IoUf
+GMO GSO Mean GMO GSO Mean GMO
+OpenOccupancy-C 9.62 17.21 13.42 7.41 17.30 12.36 7.86
+SPC
+5.85
+3.29
+4.57
+1.08
+1.40
+1.24
+1.12
+PowerBEV-3D
+5.91
+–
+–
+5.25
+–
+–
+5.49
+OCFNet
+11.02 17.79 14.41 9.20 17.83 13.52 9.66
+Drive-OccWorld*
+12.30 16.80 14.50 10.20 16.70 13.50 10.40
+UniCORN (Ours) 13.92 24.42 19.17 9.56 24.61 17.09 10.59
+Table 3: Forecasting performance on fine-grained GMO and
+GSO. * means using more oracle ego-conditioning.
+Method
+4D Perception
+4D Reasoning
+TE
+SE
+TC
+All
+BL-1 RO-L ME-R Beh.
+InternVL2.5-8B
+38.10 35.02 22.86 34.37 20.11 27.82 12.68 52.76
+InternVL3-14B
+51.03 36.16 46.07 43.72 34.77 27.31 20.25 44.88
+Qwen2.5-VL-7B
+30.81 37.74 29.64 33.68 19.83 25.92 12.90 52.12
+Qwen2.5-VL-32B
+65.13 53.41 55.00 58.40 23.00 25.49 14.43 53.54
+Qwen3-VL-8B
+48.35 52.09 46.79 49.75 3.82 23.11 10.66 49.61
+Qwen3-VL-30B-A3B
+28.69 25.03 20.18 25.75 0.08 14.83
+5.38
+23.62
+DriveLM (7B)
+59.42 18.08 61.07 41.49 9.59 18.24
+8.57
+25.98
+Dolphins (7B)
+42.10 24.15 19.82 30.73 4.55 12.83
+5.70
+33.07
+UniCORN (Ours, 7B) 71.06 64.39 64.86 67.16 37.73 28.05 20.48 64.25
+Table 4: Quantitative comparison on the DriveReason-4D
+test set. TE: Temporal Existence; SE: Status Evolution; TC:
+Temporal Comparison; Beh.: behavior accuracy.
+64.25% accuracy, exceeding Qwen2.5-VL-32B by 10.71%.
+These results confirm that our framework effectively bridges
+4D perception with high-level driving reasoning.
+Ablation Studies
+Unified Framework. The Occ.-only and QA-only variants
+separately optimize forecasting and scene reasoning. Com-
+pared with QA-only, the full model improves Acc. by 8.42%
+and performs better across the remaining reasoning met-
+rics, showing that occupancy supervision provides useful
+geometric-temporal priors for scene understanding. Con-
+versely, it improves
+˜
+IoUf by 0.31 points over Occ.-only. As
+shown in Table 6, joint training improves all metrics, high-
+lighting the benefit of LLM-derived dynamic cues. Together,
+these results confirm that QA supervision benefits motion-
+sensitive forecasting, while occupancy supervision provides
+geometric-temporal priors for reasoning. Moreover, remov-
+ing semantic feedback from the jointly trained model reduces
+inflated-GMO ˜
+IoUf from 29.21 to 29.05, demonstrating their
+mutual reinforcement under joint training in UniCORN.
+Effect of the Interaction Module. Removing the interaction
+module decreases
+˜
+IoUf by 0.49 points and degrades all rea-
+soning metrics, showing that refinement design can recover
+complementary spatial information and benefit both tasks.
+Effect of CoT Reasoning. We use CoT to improve the rea-
+soning abilities of the model. As shown in Tab. 5, removing
+CoT degrades open-ended reasoning and decision-making.
+This indicates that CoT supports high-level reasoning and
+helps the LLM interpret unfamiliar BEV representations.
+
+
+Figure 5: Qualitative results of UniCORN for scene reasoning and occupancy forecasting. Please zoom in for more details.
+Config
+˜
+IoUf ↑
+Acc↑
+BL-1↑
+RO-L↑
+ME-R↑
+Beh.↑
+Occ.-only
+28.90
+–
+–
+–
+–
+–
+QA-only
+–
+58.74
+36.90
+24.11
+18.19
+60.87
+w/o Inter.
+28.72
+57.56
+34.45
+21.25
+17.33
+53.21
+w/o CoT
+29.05
+58.34
+18.26
+7.73
+10.90
+25.22
+Full model
+29.21
+67.16
+37.73
+28.05
+20.48
+64.25
+Table 5: Ablation studies on main components of UniCORN.
+Model
+IoUc ↑
+IoUf(2 s) ↑
+˜
+IoUf ↑
+Occ.-only
+13.70
+9.32
+10.31
+Full model
+13.92
+9.56
+10.59
+Table 6: Joint training on fine-grained GMO and GSO.
+Impact of BEV Tokens. As shown in Table 7, increasing
+BEV tokens improves performance. But using 900 tokens
+leads to degradation, as excessive spatial tokens may diffuse
+the LLM’s attention and make salient objects and reasoning
+cues harder to identify. We therefore adopt M = 625.
+Model Efficiency. In Tab. 8, UniCORN reduces unified-
+task latency from ∼4.6/4.7s in cascaded pipelines (Drive-
+OccWorld/OCFNet+DriveLM) to 0.67s. For the occ-only
+task, following (Dang et al. 2026a), comparisons of non-
+VLM components reveal that UniCORN achieves higher FPS
+with fewer FLOPs and comparable parameters, along with
+lower training cost (768 vs. 1214/5667 H20 GPU-hours).
+More studies are provided in the Supplementary Material.
+Visualizations
+Fig. 5 presents representative qualitative results. UniCORN
+accurately predicts future dynamic object evolution, where
+Cam4DOcc fails in challenging cases. It also generates coher-
+Tokens
+˜
+IoUf ↑
+Acc↑
+BL-1↑
+RO-L↑
+ME-R↑
+Beh.↑
+225
+29.05
+59.19
+36.67
+27.32
+20.43
+60.00
+400
+29.09
+58.44
+37.33
+27.28
+20.34
+58.26
+500
+29.14
+63.63
+37.52
+27.64
+20.40
+62.61
+625
+29.21
+67.16
+37.73
+28.05
+20.48
+64.25
+900
+29.12
+61.15
+36.70
+27.40
+20.80
+56.52
+Table 7: Ablation on the number of BEV tokens.
+Method
+Pipeline Params (M)↓FLOPs (G)↓FPS↑Lat. (s)↓
+Drive-OccWorld Cascaded
+102.7
+2,653
+1.6
+∼4.6
+OCFNet
+Cascaded
+370.0
+6,434
+1.7
+∼4.7
+UniCORN
+Unified
+105.0
+2,086
+3.8
+0.67
+Table 8: Model efficiency comparison.
+ent causal reasoning with precise spatial grounding, demon-
+strating the mutual benefits of geometric forecasting and se-
+mantic reasoning. Detailed GT and more qualitative results
+are provided in the Supplementary Material.
+Conclusion
+In this paper, we propose UniCORN, a vision-centric frame-
+work that unifies 4D occupancy forecasting and scenario
+reasoning for autonomous driving. By integrating geometric
+perception with semantic reasoning, UniCORN enables joint
+understanding of evolving driving scenes. We further intro-
+duce DriveReason-4D, a large-scale future-oriented VQA
+benchmark. Extensive experiments demonstrate competitive
+forecasting and strong reasoning performance.
+
+
+Acknowledgments
+The research work was conductedintheJCSTEMLabofMa-
+chine Learning and Computer Vision funded by The Hong
+Kong Jockey Club Charities Trust. This research was par-
+tially supported by a grant from the Research Grant Council,
+Hong Kong Special Administrative Region, China, under
+Project PolyU 15215824 and received partially support from
+the Global STEM Professorship Scheme from the Hong Kong
+Special Administrative Region.
+Supplementary Material for UniCORN
+This supplementary material provides further technical de-
+tails and experimental results that complement the main
+manuscript. Section Method outlines the UniCORN al-
+gorithm, and Section Additional Implementation Details
+presents additional experimental configurations. Section Ad-
+ditional Experiments Results provides extended quantita-
+tive analyses and qualitative visualizations. Section Dataset
+introduces the dataset statistics and human evaluation de-
+tail of DriveReason-4D, Section VLM Prompts lists the
+prompts used in this work, and Section future work dis-
+cusses limitations and future directions.
+Method
+The detailed Algorithm of our proposed UniCORN can be
+seen in Algorithm S1.
+Additional Implementation Details
+Evaluation Metrics
+VQA Metrics. For 4D VQA tasks, BLEU-1 (BL-1) (Pap-
+ineni et al. 2002) measures the similarity between a generated
+text and one or more reference texts. It operates by comparing
+1-grams in the generated text to those in the reference texts,
+with higher precision indicating a better match. ROUGE-L
+(RO-L) (Lin 2004) calculates scores with the longest com-
+mon sub-sequence of the model outputs and the reference
+answers. Similar to the BLEU metric, ROUGE is used to as-
+sess the level of matching between generated results and stan-
+dard references, with the key difference being that ROUGE
+is based on recall. METEOR (ME-R) (Banerjee and Lavie
+2005) takes into account precision, recall, stemming, syn-
+onymy, stemming, and word order. It establishes alignment
+between model outputs and references, computes the 1-gram
+matching between them, and then applies penalties based on
+chunk blocks, providing a more nuanced evaluation.
+Occupancy Forecasting Metrics. For forecasting tasks,
+to fully evaluate the forecasting performance, we follow
+Cam4DOcc (Ma et al. 2024a) to adopt the following three-
+level camera-only occupancy forecasting tasks: (1) Fore-
+casting inflated general movable objects (GMO): the cate-
+gories for occupancy grids within bounding boxes from the
+nuScenes dataset are defined as GMO, while the remaining
+categories are defined as others. (2) Forecasting fine-grained
+GMO: the same category definition as (1), while the bound-
+ing box labels of GMO are replaced with fine-grained voxel-
+wise annotations from the nuScenes-Occupancy dataset.
+(3) Forecasting fine-grained GMO and fine-grained gen-
+eral static objects (GSO): the labels of GMO and GSO are
+from fine-grained annotations. For all tasks, intersection over
+union (IoU (%)) is adopted as the evaluation metric to eval-
+uate occupancy estimation performance for each category of
+the current frame (IoUc), and any of future frames (IoUf),
+and the whole span ( ˜
+IoUf).
+Implementation Details
+Training details. For how LLM output tokens are mapped
+to future occupancy features in Eq. (2), inspired by (Zhou
+et al. 2025a), Eq. (2) extracts LLM hidden states at selected
+BEV-token positions and projects them into visual space
+through an MLP. These features are combined with learn-
+able positional embeddings and reshaped into a latent grid,
+then mapped to dense future voxel features via a transposed-
+convolution decoder and reshaping for fusion with geomet-
+ric forecasts. Occupancy is question-conditioned, with fea-
+tures averaged across questions. Causal masking blocks BEV
+states from accessing GT answer/CoT tokens during train-
+ing. Inference uses the same extractions without GT tokens.
+Following (Dang et al. 2026a; Zhou et al. 2025a), we em-
+ploy a three-stage training pipeline. In Stage 1, we train the
+occupancy perception module, including the image back-
+bone/neck, view transformer, occupancy predictor, and pre-
+diction heads. In Stage 2, we freeze the occupancy percep-
+tion module and train the semantic interaction and projection
+adapters, including the text/BEV projection layers, interac-
+tor, and BEV-to-voxel reconstruction MLPs. In Stage 3, we
+perform unified finetuning by optimizing the integrated rea-
+soning and forecasting objectives for 5 epochs. LoRA (Hu
+et al. 2022) (r=16, α=32) is applied to the LLM, while the
+trainable modules are jointly adapted for BEV-language in-
+teraction and occupancy prediction. All stages are optimized
+using AdamW with a base learning rate of 1×10−4 and co-
+sine decay schedule, using a global batch size of 4 on four
+NVIDIA H20 GPUs. We follow (Ma et al. 2024a; Yang et al.
+2025b) and use the same seed settings.
+Reasoning details. In 4D reasoning tasks, for perception
+tasks, we employ conservative decoding with low tempera-
+ture (0.2) and low sampling threshold (top-p=0.2). This set-
+ting suppresses stochastic variation and yields stable, focused
+responses. Conversely, for open-ended reasoning questions
+that need scene-level descriptions with richness and con-
+textual nuance, we relax these constraints (temperature 1.0,
+top-p=0.9) to encourage broader exploration of the output
+space. These hyperparameters are also used for the compar-
+ison methods. For the answer extraction and normalization
+rules, open-ended text metrics evaluate full generated re-
+sponses after whitespace trimming. For other tasks, we fol-
+low (Xie et al. 2025) to extract final answers and standardize
+option labels.
+Benchmark details. We select the open-source Qwen3-VL
+32B model (Bai et al. 2025) as our CoT generator, motivated
+by its proficiency in multi-frame temporal understanding.
+Moreover, this choice remains computationally feasible for
+large-scale data curation, effectively avoiding the prohibitive
+hardware demands of larger open-source models and the
+reproducibility issues in costly proprietary APIs.
+
+
+VLM Configurations
+Given that the vision inputs of the 4D QAs comprise
+dense multi-view video sequences, solving such complex 4D
+spatio-temporal questions inherently demands models capa-
+ble of processing an extensive number of visual tokens with
+long-context comprehension. Consequently, we deliberately
+select the most advanced open-source general VLMs along-
+side state-of-the-art specialized AD agents to serve as our
+baselines, which are as follows:
+InternVL(Chen et al. 2024a; Zhu et al. 2025) developed by
+OpenGVLab are a series of leading open-source VLMs. In
+our implementations, we specifically utilize the InternVL-2.5
+and InternVL-3.0 iterations. These models closely approx-
+imate the capabilities of proprietary systems like GPT-4o,
+excelling in complex multimodal tasks such as visual ques-
+tion answering and dense scene comprehension.
+QwenVL (Bai et al. 2025) is another family of highly ca-
+pable VLMs developed by Alibaba Cloud. We employ its
+recent Qwen2.5-VL and Qwen3-VL versions. Available in
+both pretrained and instruction-tuned (chat) variants, they
+deliver robust multimodal spatial understanding and high-
+quality generation, uniquely optimized for nuanced visual
+reasoning.
+DriveLM-Agent (Sima et al. 2024) is a specialized model
+tailored for autonomous driving. It focuses on graph-based
+visual question answering, seamlessly integrating seman-
+tic language reasoning with visual perception to enhance
+decision-making in dynamic scenarios.
+Dolphins (Ma et al. 2024b) is a driving-specific multimodal
+framework that adeptly processes continuous video streams,
+text instructions, and historical control signals. It yields in-
+formed driving actions and facilitates a comprehensive un-
+derstanding of complex traffic environments.
+Additional Experiments Results
+Occupancy Forecasting over Varying Time
+Horizons
+The performance of occupancy forecasting over varying time
+horizons is critical in autonomous driving scenarios. As
+shown in Table S1, in terms of occupancy forecasting accu-
+racy over varying time horizons, our UniCORN consistently
+outperforms other methods across all time horizons on two
+datasets.
+Temporal Robustness in 4D Perception
+To further investigate the robustness of 4D spatio-temporal
+perception, we evaluate the models across varying temporal
+intervals ranging from 0.5s to 2.0s. As shown in Table S2, our
+UniCORN consistently achieves the highest accuracy across
+all time intervals, maintaining a stable performance regard-
+less of the temporal gap. Notably, UniCORN outperforms the
+significantly larger Qwen2.5-VL-32B-Instruct by a steady
+margin, specifically a 9.76% improvement at 2.0s. While
+most baseline models, such as InternVL3-14B and DriveLM,
+exhibit fluctuating performance or performance degradation
+as the interval increases, UniCORN demonstrates superior
+temporal coherence and reliable long-range understanding,
+Algorithm S1: Pipeline of the Proposed UniCORN
+Input: Multi-view, multi-frame images I, Textual instruc-
+tion Ttext, Ego-poses
+Output: Text response Text, Future 3D Occupancy Occ,
+Occupancy Flow Flow
+1:
+2: 1. Perception Module
+3:
+F2D = ResNet(I)
+4:
+Fmotion = Conv3D(LiftSplatShoot(F2D, Ego-poses))
+5:
+Fvox = TemporalAggregate(Fmotion)
+6:
+Fbev = FlattenZ(Fvox)
+7:
+8: 2. Interaction Module
+9:
+Tcoarse = Flatten(Downsample(Fbev))
+10:
+Tsel = TopM(Tcoarse, Ttext)
+11:
+Tbev = CrossAttn(Tsel, Tcoarse, Tcoarse)
+12:
+13: 3. Unified Large Language Model
+14:
+Reasoning:
+15:
+Tmulti = [Tbev, Ttext]
+16:
+Text, Tout = Qwen2.5-VL(Tmulti)
+17:
+18:
+Forecasting:
+19:
+Weights = Linear(GAP3D(Fvox))
+20:
+F init
+future = LinearProj(Fvox, Weights)
+21:
+F refined
+future = CrossFrameRefine(Fvox, F init
+future)
+22:
+F causal
+bev
+= Reshape(MLP(Tout))
+23:
+F causal
+vox
+= UnflattenZ(F causal
+bev
+)
+24:
+Ffinal = Fuse(F refined
+future , F causal
+vox
+)
+25:
+Occ, Flow = Predictor(Ffinal)
+26:
+27: return Text, Occ, Flow
+which are critical for safe autonomous driving in dynamic
+4D environments.
+Impact of Multi-Modality Composition
+Building upon the optimal 625 BEV tokens, we investigate
+the impact of incorporating perspective image tokens (Timg)
+derived from temporally fused multi-view 2D features. Inter-
+estingly, introducing a small number of image tokens (e.g.,
+100 Timg) yields a distinct divergence: Beh. improves to
+66.96%, while foundational perception accuracy drops. Con-
+versely, introducing a massive amount of image tokens dras-
+tically degrades overall performance across all metrics. We
+attribute this phenomenon to two competing mechanisms.
+On the one hand, semantic shortcuts: a modest inclusion
+of image tokens preserves high-resolution perspective de-
+tails (e.g., traffic light states) that are occasionally diluted
+during 3D BEV projection, offering direct cues for high-
+level driving decisions. On the other hand, modality conflict
+and redundancy: since our BEV tokens are intrinsically 3D-
+transformed image features, re-introducing image tokens is
+not only redundant but structurally conflicting. BEV encodes
+metrically consistent, ego-centric 3D space, whereas image
+tokens retain perspective-dependent geometries with inher-
+
+
+Methods
+nuScenes
+nuScenes-Occupancy
+0.5s
+1.0s
+1.5s
+2.0s
+0.5s
+1.0s
+1.5s
+2.0s
+OpenOccupancy-C (Wang et al. 2023)
+12.07
+11.80
+11.63
+11.45
+9.17
+8.64
+8.29
+8.02
+PowerBEV-3D (Li et al. 2023b)
+22.48
+22.07
+21.65
+21.25
+5.74
+5.56
+5.41
+5.25
+OCFNet (Ma et al. 2024a)
+29.36
+28.30
+27.44
+26.82
+10.64
+10.20
+9.89
+9.68
+UniCORN (Ours)
+32.05
+29.50
+27.86
+26.84
+13.65
+12.17
+11.38
+10.80
+Table S1: Performance on occupancy forecasting over varying time horizons.
+Methods
+0.5s
+1.0s
+1.5s
+2.0s
+Mean
+InternVL2.5-8B (Chen et al. 2024a)
+34.77
+34.06
+32.90
+35.71
+34.37
+InternVL3-14B (Zhu et al. 2025)
+44.69
+46.98
+43.33
+40.20
+43.72
+Qwen2.5-VL-7B (Bai et al. 2025)
+34.47
+35.02
+31.26
+33.95
+33.68
+Qwen2.5-VL-32B (Bai et al. 2025)
+57.21
+60.27
+56.44
+60.02
+58.40
+Qwen3-VL-8B (Bai et al. 2025)
+47.90
+51.21
+47.78
+52.46
+49.75
+Qwen3-VL-30B-A3B (Bai et al. 2025)
+31.46
+23.79
+25.88
+21.25
+25.75
+DriveLM (7B) (Sima et al. 2024)
+42.08
+42.75
+41.80
+39.54
+41.49
+Dolphins (7B) (Ma et al. 2024b)
+28.16
+33.70
+29.63
+31.98
+30.73
+UniCORN (Ours)
+67.94
+67.24
+66.94
+66.41
+67.16
+Table S2: Accuracy for all perception tasks across different temporal intervals on the DriveReason-4D test set.
+ent depth ambiguity. Forcing the LLM to implicitly align
+these two discordant spaces severely disrupts precise spatial
+grounding, heavily penalizing geometric metrics ( ˜
+IoUf and
+Acc). These findings confirm that while auxiliary image to-
+kens may patch specific semantic gaps, a unified, pure BEV
+design provides the most coherent and robust geometric in-
+terface for holistic 4D reasoning.
+VLM Fine-tuning Analysis
+To examine whether the performance gain comes from sim-
+ple VLM instruction tuning, we further fine-tune Qwen2.5-
+VL-7B model and Dolphins under the same setting as ours.
+As shown in Tab. S4, SFT improves perception accuracy
+for both models, but substantially degrades open-ended rea-
+soning without CoT. For example, Qwen2.5-VL improves
+Perc. Acc. from 33.68% to 36.40%, while BL-1 decreases
+from 19.83 to 10.77. Adding CoT partially recovers reason-
+ing ability, but still remains below UniCORN. This phe-
+nomenon indicates that conventional VLM fine-tuning tends
+to favor short-form perception responses, while struggling
+to preserve long-horizon causal reasoning. The gap mainly
+comes from the lack of explicit 4D geometric representations
+and unified perception-reasoning interaction in these models,
+rather than insufficient language supervision alone.
+Qualitative Analysis of Unified 4D Scene
+Forecasting and Reasoning
+In this section, we present qualitative comparisons of unified
+scene reasoning and occupancy forecasting in representative
+urban, rainy, and nighttime scenarios, as shown in Fig. S1,
+Fig. S2, and Fig. S3.
+Urban Scenarios. Urban construction zones are challenging
+because static construction elements coexist with dynamic
+traffic participants, requiring the model to jointly capture
+scene geometry, object motion, and future occupancy. As
+shown in Fig. S1, Cam4DOcc misses a critical moving vehi-
+cle in occupancy forecasting, whereas UniCORN accurately
+predicts its future trajectory and remains much closer to the
+ground truth across future timestamps. UniCORN also bet-
+ter preserves the overall scene structure and produces more
+reliable foreground occupancy. For scene reasoning, Uni-
+CORN shows clear advantages over other methods. In Q1,
+it correctly infers that the ego vehicle is moving straight
+at low speed from construction cues and road geometry,
+while the compared methods provide incomplete or less well-
+grounded judgments. In Q2, UniCORN accurately identifies
+that the queried object lies outside the ego vehicle’s tra-
+jectory, whereas all compared methods fail. This highlights
+UniCORN’s superior spatial grounding and collision-aware
+reasoning.
+Rainy Scenarios. Rainy urban intersections are difficult due
+to reduced visibility and more complicated traffic dynam-
+ics, which make both forecasting and reasoning less reli-
+able. As shown in Fig. S2, Cam4DOcc produces relatively
+coarse occupancy forecasts and even introduces incorrect
+foreground predictions, indicating limited robustness under
+adverse weather. In contrast, UniCORN preserves clearer
+scene structure and generates more fine-grained and tempo-
+rally stable future occupancy that better matches the ground
+truth. For scene reasoning, UniCORN demonstrates more
+accurate and reliable temporal understanding compared with
+existing methods. In Q1, it exploits multi-frame temporal
+
+
+BEV
+IMG
+˜
+IoUf ↑
+Acc↑
+BL-1↑
+RO-L↑
+ME-R↑
+Beh.↑
+625
+0
+29.21
+67.16
+37.73
+28.05
+20.48
+64.25
+625
+50
+28.89
+61.77
+36.87
+27.84
+20.14
+52.17
+625
+100
+29.00
+57.66
+37.78
+27.93
+20.41
+66.96
+625
+300
+28.92
+59.22
+37.28
+26.13
+20.23
+60.87
+Table S3: Ablations on visual modality composition.
+Model
+Setting
+Acc↑
+BL-1↑
+RO-L↑
+ME-R↑
+Beh.↑
+Qwen2.5-VL
+Zero-shot
+33.68
+19.83
+25.92
+12.90
+52.12
+Fine-tuned w/o CoT
+36.40
+10.77
+14.91
+7.35
+55.13
+Fine-tuned w/ CoT
+38.36
+24.48
+24.72
+15.54
+56.52
+Dolphins
+Zero-shot
+30.73
+4.55
+12.83
+5.70
+33.07
+Fine-tuned w/o CoT
+46.98
+2.59
+0.19
+0.26
+26.77
+Fine-tuned w/ CoT
+54.79
+10.92
+15.56
+9.15
+34.78
+UniCORN (Ours)
+Unified
+67.16
+37.73
+28.05
+20.48
+64.25
+Table S4: Fine-tuning analysis of VLM baselines.
+consistency to correctly infer the persistent existence of ve-
+hicles and traffic infrastructure in the near future, while
+DriveLM only gives oversimplified and weakly grounded
+answers. In Q2, UniCORN precisely recognizes the static
+vehicle as parked and correctly predicts its state remains
+unchanged over time, showing robust temporal reasoning
+even under complex driving conditions. These results con-
+firm that UniCORN achieves stronger consistency with GT
+and delivers more trustworthy and interpretable reasoning
+for autonomous driving.
+Nighttime Scenarios. Nighttime urban roads are especially
+challenging because low illumination degrades perception
+and increases uncertainty in future forecasting. As shown in
+Fig. S3, all methods exhibit degraded occupancy forecasting
+in this low-light setting, but Cam4DOcc suffers from more
+severe missed predictions and poorer foreground complete-
+ness. By contrast, UniCORN still produces more complete
+and reliable future occupancy, with better preservation of
+scene geometry and temporal continuity across prediction
+horizons. For scene reasoning, UniCORN also yields safer
+and better-grounded decisions than the other methods. In
+Q1, it precisely localizes the object via coordinates and cor-
+rectly determines that the obstacle does not interfere with
+the ego vehicle’s path, thus avoiding unsafe steering judg-
+ments. In contrast, DriveLM and Qwen2.5VL-32B produce
+incorrect planning and unnecessary evasive actions. In Q2, it
+reliably infers that the ego vehicle should continue straight at
+normal speed based on road geometry and lane constraints,
+demonstrating more accurate, decision-oriented reasoning in
+low-light driving conditions.
+Overall, these qualitative results show that UniCORN
+more effectively unifies 4D occupancy forecasting and scene
+reasoning across diverse challenging scenarios, yielding
+more accurate future occupancy, stronger temporal consis-
+tency, and more reliable decision-oriented reasoning.
+More Analysis for Occupancy Forecasting
+We further compare multi-step occupancy forecasting re-
+sults in more complex scenarios. As shown in the Fig. S4,
+Cam4DOcc captures the coarse scene layout, but its predic-
+tions are less accurate in foreground occupancy, with no-
+ticeable deviations in object shape, location, and temporal
+evolution as the forecasting horizon increases. In contrast,
+our method produces forecasts that are consistently closer to
+the ground truth across all future timestamps. It preserves
+the overall scene structure while providing more precise
+and stable predictions for foreground objects, especially at
+longer horizons where the Cam4DOcc degrades more obvi-
+ously. These results demonstrate that our unified framework
+achieves stronger temporal consistency and finer-grained 4D
+occupancy forecasting in more complex urban scenes.
+More Analysis for 4D Scene Reasoning
+We further present more scene reasoning results of different
+methods in Fig. S5,
+Temporal and Spatial Dynamics Reasoning. Accurately
+predicting future trajectories and temporal states requires ro-
+bust geometric grounding and temporal tracking. Due to the
+unified architecture that seamlessly integrates 4D occupancy
+forecasting with scene reasoning, UniCORN exhibits supe-
+rior spatiotemporal continuity. In Q1 and Q4, DriveLM and
+Qwen2.5VL-32B struggle with temporal hallucinations and
+poor topological understanding, erroneously predicting that
+a parked truck is moving or that non-intersecting trajecto-
+ries will collide. In contrast, UniCORN accurately tracks the
+static/dynamic statuses of surrounding vehicles across time
+frames. It correctly infers lane assignments and traffic flow,
+concluding that the moving vehicle (<c5>) will strictly fol-
+low the center lane geometry and bypass the parked obstacle
+(<c3>).
+Grounded Safe Planning. Safe driving requires actionable
+planning tightly grounded in accurate scene occupancy rather
+
+
+than generic templates. In Q3, when asked which ego actions
+might cause a collision with a specific coordinate-based ob-
+ject (<c3>), DriveLM generates an exhaustive, ungrounded
+list of maneuvers, while Qwen2.5VL-32B misinterprets the
+spatial layout. Leveraging its explicit 3D occupancy aware-
+ness, UniCORN successfully maps the 2D coordinates to
+the physical left lane, precisely identifying that "changing to
+the left lane" is the collision trigger. Similarly, in the gen-
+eral planning scenario (Q2), UniCORN reliably infers the
+implicit hazards of the construction zone based on accu-
+rate scene geometry, advising against sudden braking and
+lane changes. This demonstrates that UniCORN yields safer,
+more accurate, and decision-oriented reasoning in complex
+driving environments compared to other methods.
+Dataset
+Dataset Statics
+DriveReason-4D comprises 854 driving scenes, 17,292
+frames, and over 102K temporally grounded CoT-annotated
+QA instances. The dataset is divided into 704 training scenes
+and 150 test scenes with no scene overlap. As illustrated in
+Fig. S6(a), the QA pairs are structured into two domains
+with fine-grained sub-tasks: (1) Spatio-temporal Perception:
+focuses on object dynamics, including Temporal Existence
+(tracking presence/quantity changes), Status Evolution (mon-
+itoring dynamic attributes like position/motion), and Tempo-
+ral Comparison (analyzing state differences across times-
+tamps). (2) High-level Reasoning: targets decision-making
+processes, comprising Planning (evaluating optimal driving
+paths), Behavior (inferring agent tendencies), and Prediction
+(forecasting future interactions). Crucially, the benchmark is
+strictly future-oriented. While high-level reasoning tasks are
+intrinsically predictive by design, the explicit time intervals
+for perception queries (Fig. S6(c)) reveal that nearly 85%
+explicitly target future scene states 0.5s to 2.0s ahead. CoT
+length distribution and word cloud of DriveReason-4D are
+presented in Fig. S6 (b) and (d).
+Human Evaluation Details
+In this subsection, we describe the human evaluation protocol
+used to assess the quality of the generated CoT annotations
+in DriveReason-4D.
+Procedures. Considering the diversity of driving scenar-
+ios and question types, we randomly sample 500 QA pairs
+from the benchmark with stratified sampling according to
+question categories. We develop a dedicated annotation plat-
+form for human evaluation, as shown in Fig. S7, where anno-
+tators are provided with synchronized multi-view temporal
+observations, questions, ground-truth answers, and generated
+CoTs. Each CoT is independently evaluated by five annota-
+tors, who individually assign either a high-quality or erro-
+neous label based on visual grounding, logical coherence,
+and consistency with the reference answer. The final label is
+determined by majority voting, where a CoT is categorized
+as high-quality if receiving at least three positive votes.
+Results. The evaluation contains 7,500 individual judg-
+ments, of which 7,256 (96.75%) are labeled as high-quality.
+At the CoT level, 1,451/1,500 samples (96.73%) receive
+majority high-quality labels, with 1,430 samples (95.33%)
+achieving unanimous agreement. These results support the
+reliability of our CoT annotation and verification pipeline.
+Ethic Declaration. The human evaluation only involves an
+anonymous assessment of generated CoT annotations based
+on the provided visual stimuli. No personal information or
+demographic data are collected, and participants are not ex-
+posed to any interventions or risks. The evaluation follows
+standard practices for benchmark annotation studies.
+VLM Prompts
+CoT Generation Prompts
+In the CoT generation phase, we aim to leverage proper
+prompts to elicit structured spatiotemporal reasoning for
+VLMs. Specifically, considering the highly dynamic nature
+of multi-view traffic sequences, we explicitly instruct the
+VLMs to strictly adhere to a cognitive chain: progressively
+transitioning from multi-view spatial grounding and tempo-
+ral state tracking, to future causal prediction. To mitigate
+hallucinations and ensure formatting consistency, we also
+incorporate strict contextual constraints. The prompts are
+illustrated below.
+CoT Generation Prompts
+You are a smart autonomous driving assistant responsible
+for analyzing and responding to driving scenarios. You will
+analyze three consecutive time frames (t-1.0s, t-0.5s, and
+current t) of a driving scene, with each frame containing six
+camera
+views
+[CAM_FRONT,
+CAM_FRONT_LEFT,
+CAM_FRONT_RIGHT,
+CAM_BACK,
+CAM_BACK_LEFT,
+CAM_BACK_RIGHT].
+For
+each
+image has a pixel coordinates with (1600×900), with (0,0)
+at the top-left and (1599,899) as the bottom-right pixel.
+When answering questions, first reason, then provide the
+answer.
+CRITICAL INSTRUCTIONS:
+1. Camera & Coordinate System Rules:
+- CAM_FRONT: Mounted at the front center of the vehicle,
+captures the forward driving direction
+- CAM_FRONT_LEFT: Mounted at the front-left of the
+vehicle, captures the left-front area
+- CAM_FRONT_RIGHT: Mounted at the front-right of the
+vehicle, captures the right-front area
+- CAM_BACK: Mounted at the rear center of the vehicle,
+captures the backward view
+- CAM_BACK_LEFT: Mounted at the rear-left of the
+vehicle, captures the left-rear area
+- CAM_BACK_RIGHT: Mounted at the rear-right of the
+vehicle, captures the right-rear area
+The mounted positions are shown in the following layout:
+FRONT_LEFT FRONT FRONT_RIGHT
+-----
+|EGO VEHICLE|
+-----
+BACK_LEFT BACK BACK_RIGHT
+2. Scene assumptions and Reasoning rules (very important):
+- DON’T MAKE ANY JUDGEMENT BY MOTION
+
+
+BLUR.
+- The vehicle seen in CAM_BACK is behind the ego car.
+- There are generally no parking spaces in the middle of
+roads.
+- Leverage Historical Frames: You should compare the
+object’s position and appearance across all frames to
+determine its state (e.g., parked, stopped in traffic, moving).
+- Static relative to background across frames -> Parked or
+Stationary.
+- Changing position across frames -> Moving.
+3. Two-Stage Analysis Process:
+STAGE 1 - Scene Understanding (REQUIRED):
+- First, analyze the overall driving scene across all time
+frames and camera views.
+- Focus on object attributes (e.g., categories, statuses) and
+motions (e.g., speed, turning, stopping, parked) relevant to
+driving safety and decision-making.
+- The possible states of a bike (or bicycle) and a motorbike
+can be moving, turning, stopping, with rider, etc.
+- Note spatial relationships and scene dynamics.
+STAGE 2 - Question Answering:
+- The ego vehicle is the autonomous vehicle. When
+analyzing spatial and temporal relationships, consider the
+ego vehicle’s perspective and coordinate system.
+- Based on your scene understanding, answer each specific
+question.
+- Focus on relevant details from the scene that can answer
+the question.
+- Provide clear reasoning linking scene observations to your
+answer.
+4. Answer Requirements:
+- For "what is it" questions: respond with object name,
+along with an explanation.
+- For "how many" questions: carefully identify and count
+objects to avoid missing or double-counting.
+5. Response Format:
+Respond in STRICT JSON format ONLY, with NO
+additional text or explanation:
+{
+"scene_understanding": "Your comprehensive analysis of
+the overall driving scene.",
+"questions_analysis": [
+{
+"question": "Original question text",
+"reasoning":
+"Your
+reasoning
+explaining
+how
+scene
+observations lead to your answer",
+"answer": "Your direct answer to the question"
+}
+]
+}
+6. FORBIDDEN:
+- Do NOT Write conversational preambles like "So, let’s
+try...", "First, I need to...", "Wait, let me think...".
+- Do NOT Include meta-commentary about the reasoning
+process itself.
+IMPORTANT REMINDERS:
+- Your description must be based on a synthesis of evidence
+from ALL provided images (current view, and historical
+views).
+- Keep both scene understanding and reasoning concise but
+comprehensive.
+- Use the images and coordinate information to respond
+accurately to questions based on the question requirements.
+CoT Verification Prompts
+As data reliability is critical in autonomous driving scenar-
+ios, we further design a rigorous “LLM-as-a-Judge” prompt-
+ing mechanism
+(Wu and Luo 2025; Xie et al. 2025) to
+evaluate the generated CoTs across the five dimensions:
+correctness, scene understanding, logical coherence, spatio-
+temporal awareness, and clarity. The prompts are illustrated
+below.
+CoT Verification Prompts
+You are an expert evaluator assessing the quality of
+Chain-of-Thought
+reasoning
+in
+autonomous
+driving
+scenarios. Please evaluate the Chain-of-Thought (CoT)
+reasoning for autonomous driving questions on a scale
+from 0 to 100. The CoT consists of two stages: (1) Scene
+Understanding and (2) Question-specific Reasoning. Be
+strict but fair—award points proportionally based on
+sub-criteria, not all-or-nothing.
+CRITICAL SCORING RULE:
+- If the CoT does not include a Scene Understanding part,
+score 0 for Scene Understanding Quality and evaluate only
+the Question-specific Reasoning.
+- Answer Correctness is mandatory. If the predicted
+answer does NOT match the ground truth (allowing only
+driving-context semantic equivalence), assign 0 points for
+this criterion.
+- Ground truth comes from temporal tracking data across 3
+time frames (t-1.0s, t-0.5s, t).
+TASK-ADAPTIVE SCORING GUIDELINES, Based
+on {QUESTION_TYPE}
+When scoring, you MUST adapt your strictness based on
+the Question Type:
+- For Perception Tasks (e.g., Temporal Existence, Status
+Evolution, Temporal Comparison): Strictly penalize any
+cross-frame physical inconsistencies or spatial halluci-
+nations. Deduct heavily in the ’Spatial and Temporal
+Awareness’ and ’Scene Understanding’ sections if tracking
+states across t-1.0s to t are contradictory.
+- For High-level Reasoning Tasks (e.g., Planning, Behavior,
+Prediction): Prioritize causal logic and decision-making
+rationale. While perception errors are still penalized,
+place the heaviest scrutiny on ’Logic and Coherence’. The
+causal link from the observed scene to the predicted future
+state/action MUST be rigorously sound.
+Evaluate using the following detailed sub-criteria:
+1. Answer Correctness (10 points):
+- Full credit (10): Answer matches ground truth exactly or
+via acceptable semantic equivalence:
+-Counting: exact number required.
+-Yes/No: must be logically correct.
+
+
+- No credit (0): Any factual mismatch.
+2. Scene Understanding Quality (15 points):
+Award up to 15 points to Scene Understanding Quality
+based on these Guidelines:
+- Object Identification & Relevance: Identifies key objects
+mentioned or implied by the question; ignores irrelevant
+background.
+- Category & Attribute Accuracy: Correct object categories
+(car, pedestrian, bike) and visual attributes (color, size,
+type).
+- Temporal Awareness: Notes changes across t-1.0s, t-0.5s,
+t (e.g., "vehicle started moving at t-0.5s").
+- Multi-Camera Consistency: Correctly assigns objects to
+camera views; no confusion between front/rear/side.
+3. Logic and Coherence (25 points):
+Award up to 25 points to Logic and Coherence in Scene
+Understanding and Reasoning based on these Guidelines:
+- Evidence Grounding: Explicitly links conclusions to
+visual observations (e.g., "CAM_FRONT shows...").
+- Logical Flow: Clear step-by-step chain from scene →
+inference →answer; no jumps.
+- Temporal Consistency: Reasoning aligns across time
+frames; no contradictions between t-1.0s and t.
+- No Hallucination: Does not invent objects, actions, or
+states absent from input.
+4. Situational Awareness (10 points):
+- Award up to 10 points for demonstrated awareness of
+environmental factors (e.g., traffic participants, obstacles)
+relevant to the question in Scene Understanding and
+Reasoning.
+- Guideline: Deduct points if the answer misses key situa-
+tional details that may lead to unsafe or incorrect predictions.
+5. Spatial and Temporal Awareness (25 points):
+Award up to 25 points to Spatial and Temporal Awareness
+in Scene Understanding and Reasoning based on these
+Guidelines:
+- Spatial Relationships: Accurate directional language
+("front left", "behind", "adjacent lane"); respects ego
+vehicle frame.
+- Motion & State Tracking: Correctly interprets speed,
+direction, and state changes over time.
+- Physical Plausibility: Predictions obey physics (e.g., no
+instant teleportation, realistic turning radius).
+- Critical error (e.g., CAM_BACK object described as "in
+front") →deduct ≥8 points in this section.
+6. Conciseness and Clarity (5 points):
+- Assess the clarity and brevity of Scene Understanding
+and Reasoning. They should be concise, clear, and easy to
+understand, effectively communicating the intended actions
+and motions.
+- Guideline: Deduct points for verbosity, ambiguity, or lack
+of focus that could hinder quick comprehension.
+7. Grammar and Structure (10 points):
+- Evaluate the grammatical accuracy and logical structure
+of the Scene Understanding and Reasoning.
+- Assign up to 5 points for clear structure and logical flow.
+- Assign up to 5 points for grammatical accuracy.
+- Guideline: Deduct points for grammar or syntax issues
+that reduce readability or coherence.
+MINIMUM QUALITY THRESHOLDS (Automatic
+Rejection)
+A sample is automatically marked "Discard" if ANY of the
+following:
+1. Answer Correctness = 0/10 (answer does not match
+ground truth).
+2. Reasoning Logic and Coherence < 15/25 (severely flawed
+reasoning).
+3. Critical hallucinations (invents multiple non-existent
+objects or states).
+NOTE: Even if Total Score is high, samples failing any
+threshold will be marked "Discard".
+EVALUATION INPUT
+Question: {QUESTION}
+Question Type: {QUESTION_TYPE}
+Ground Truth Answer: {GT_ANSWER}
+Scene Reference Info: {GT_SCENE_REFERENCE}
+Model’s Scene Understanding:
+{SCENE_UNDERSTANDING}
+Model’s Reasoning:
+{REASONING}
+Model’s Predicted Answer:
+{PREDICTED_ANSWER}
+Please provide your evaluation in the following STRICT
+JSON format, Respond in STRICT JSON format ONLY,
+with NO additional text or explanation:
+{ "Answer Correctness": <score 0-10>, "Scene Under-
+standing Quality": <score 0-15>, "Logic and Coherence":
+<score 0-25>, "Situational Awareness": <score 0-10>,
+"Spatial and Temporal Awareness": <score 0-25>, "Clarity
+and Conciseness": <score 0-5>, "Grammar and Structure":
+<score 0-10>, "Total Score": <Must be the sum of all 7
+criteria, max 100>, "Brief Summary": "<2-3 sentences
+explaining the score>", "Temporal Reasoning Quality":
+"<Strong / Moderate / Weak / None>", "Data Quality
+Grade": "<Excellent / Good / Acceptable / Poor>", "Meets
+Minimum Thresholds": "<Yes / No>", "Training Recom-
+mendation": "<Use / Review / Discard>" }
+Grading Scale:
+- Excellent (Total Score >= 85): High-quality, can be
+directly used for training
+- Good (70 <= Total Score <= 84): Good quality, suitable
+for training with minor issues
+- Acceptable ( 50 <= Total Score <= 69): Acceptable quality,
+requires human review before use
+- Poor (Total Score<50): Low quality, discard
+
+
+Training Recommendation Logic:
+- "Use": Total Score >= 80 AND Meets Minimum Thresh-
+olds = Yes
+- "Review": 50 ≤Total Score < 80 AND Meets Minimum
+Thresholds = Yes
+- "Discard": Total Score < 50 OR Meets Minimum Thresh-
+olds = No
+Inference Prompts
+For inference, we employ a uniform system prompt across all
+compared VLMs to ensure a fair and rigorous comparison.
+The only variation lies in the modality-specific input descrip-
+tions, adapting to the architectural differences between our
+compact BEV tokens and the raw multi-view image tokens
+utilized by other methods. Furthermore, we explicitly instruct
+all VLMs to generate step-by-step explanations alongside
+their final answers. The prompts are illustrated as follows.
+Inference Prompts
+You are a smart autonomous driving assistant responsible
+for analyzing and responding to driving scenarios. You will
+analyze three consecutive time frames (t-1.0s, t-0.5s, and
+current t) of a driving scene, with each frame containing
+six camera images [CAM_FRONT, CAM_FRONT_LEFT,
+CAM_FRONT_RIGHT,
+CAM_BACK,
+CAM_BACK_LEFT, CAM_BACK_RIGHT]
+Instructions:
+1. Answer Requirements:
+- For object detection questions: carefully identify objects
+in the scenes.
+- For counting questions: carefully identify and count
+objects to avoid missing or double-counting.
+- For multiple-choice questions, provide the selected answer
+choice along with an explanation.
+- For open-ended perception and prediction questions,
+mention the relevant objects and their spatial locations in
+the scene.
+- When spatial localization is required, specify the coordi-
+nate system used: "pixel coordinates in a 1600×900 image,
+with (0,0) at the top-left and (1599,899) as the bottom-right
+pixel".
+2. Key Information for Driving Contexts (very important):
+- When answering, focus on object attributes and motions
+relevant to driving safety and decision-making.
+- Note spatial relationships and scene dynamics. Leverage
+Historical Frames: Compare the object’s position and
+motion patterns across all frames to determine its status.
+- Focus on relevant details from the scene representation
+that can answer the question. Provide clear reasoning
+linking scene observations to your answer.
+3. Response Format (MANDATORY):
+- When answering: First, briefly provide thinking steps,
+then provide your answer.
+IMPORTANT REMINDERS:
+- Your description must be based on a synthesis of evidence
+from ALL provided images (current view, and historical
+views).
+- Use the images and coordinate information to respond ac-
+curately to all questions based on the question requirements.
+Limitations and Future Work
+UniCORN establishes a unified architecture that jointly ad-
+dresses 4D occupancy forecasting and scene reasoningwithin
+a single end-to-end framework. Building upon this founda-
+tion, we outline several promising directions to further extend
+its capabilities toward real-world deployment.
+Closed-loop integration. DriveReason-4D provides an
+open-loop evaluation for causal 4D reasoning, which serves
+as a necessary first step toward benchmarking this emerging
+capability. Beyond open-loop assessment, UniCORN’s archi-
+tecture is inherently well-suited for closed-loop extension: its
+joint perception–reasoning outputs act as a semantically rich,
+interpretable interface to connect with downstream planning
+and control modules. A critical next step is to deploy Uni-
+CORN in closed-loop simulators (e.g., CARLA (Dosovitskiy
+et al. 2017)) to validate its reliability and safety in interactive,
+action-conditioned driving scenarios.
+Extended forecasting horizon. Our current 4D occupancy
+forecasting operates over a 2 s horizon, consistent with ex-
+isting benchmarks (Ma et al. 2024a). Benefiting from the
+unified temporal latent space, UniCORN can be extended to
+longer prediction horizons, which is essential for high-speed
+driving requiring stronger foresight. We plan to explore our
+model to long-horizon predictions.
+Advanced learning paradigms and data scaling. Uni-
+CORN’s unified multimodal architecture provides a strong
+basis for incorporating safety-critical learning paradigms
+such as reinforcement learning from human feedback or
+group-relative policy optimization, which can further align
+its reasoning with human-like driving decisions that pri-
+oritize safety and comfort. In parallel, we will scale
+DriveReason-4D to cover more diverse long-tail cases, in-
+cluding adverse weather and sensor degradation, to system-
+atically improve the framework’s generalization in uncon-
+strained real-world environments.
+
+
+Figure S1: Qualitative comparison of different methods for unified scene reasoning and occupancy forecasting in urban scenarios.
+Green highlights denote UniCORN’s correct scene reasoning and ground-truth responses. Please zoom in for more details.
+
+
+Figure S2: Qualitative comparison of different methods for unified scene reasoning and occupancy forecasting in rainy scenarios.
+Green highlights denote UniCORN’s correct scene reasoning and ground-truth responses. Please zoom in for more details.
+
+
+Figure S3: Qualitative comparison of different methods for unified scene reasoning and occupancy forecasting in nighttime
+scenarios. Green highlights denote UniCORN’s correct scene reasoning and ground-truth responses. While unlined presents the
+reasoning of the compared methods. Please zoom in more for details.
+
+
+Figure S4: Qualitative results of different methods for occupancy forecasting in complex scenarios. Please zoom in for more
+details.
+
+
+Figure S5: Qualitative results of different methods for scene reasoning. Please zoom in for more details.
+
+
+(a) Category Distribution
+(b) CoT Length Distribution
+(c) Time Interval Distribution
+(d) Keyword Distribution
+Figure S6: Statistics of the DriveReason-4D benchmark. (a) Question category distribution. (b) CoT length distribution. (c)
+Temporal interval distribution of perception queries. (d) Keyword distribution of QA pairs and CoT annotations. Please zoom
+in for more details.
+
+
+Figure S7: Illustrative examples from our human evaluation interfaces. Please zoom in for more details.
+
+
+References
+Bai, J.; Bai, S.; Chu, Y.; Cui, Z.; Dang, K.; Deng, X.; Fan,
+Y.; Ge, W.; Han, Y.; Huang, F.; et al. 2023. Qwen technical
+report. arXiv preprint arXiv:2309.16609.
+Bai, S.; Cai, Y.; Chen, R.; Chen, K.; Chen, X.; Cheng, Z.;
+Deng, L.; Ding, W.; Gao, C.; Ge, C.; et al. 2025. Qwen3-vl
+technical report. arXiv preprint arXiv:2511.21631.
+Banerjee, S.; and Lavie, A. 2005.
+METEOR: An auto-
+matic metric for MT evaluation with improved correlation
+with human judgments. In Proceedings of the acl workshop
+on intrinsic and extrinsic evaluation measures for machine
+translation and/or summarization, 65–72.
+Caesar, H.; Bankiti, V.; Lang, A. H.; Vora, S.; Liong, V. E.;
+Xu, Q.; Krishnan, A.; Pan, Y.; Baldan, G.; and Beijbom,
+O. 2020. nuscenes: A multimodal dataset for autonomous
+driving.
+In Proceedings of the IEEE/CVF conference on
+computer vision and pattern recognition, 11621–11631.
+Chen, J.; Xu, H.; Wang, Y.; and Chau, L.-P. 2025a. Oc-
+cprophet: Pushing efficiency frontier of camera-only 4d oc-
+cupancy forecasting with observer-forecaster-refiner frame-
+work. arXiv preprint arXiv:2502.15180.
+Chen, X.; Huang, L.; Ma, T.; Fang, R.; Shi, S.; and Li,
+H. 2025b. Solve: Synergy of language-vision and end-to-
+end networks for autonomous driving. In Proceedings of
+the Computer Vision and Pattern Recognition Conference,
+12068–12077.
+Chen, Z.; Wang, W.; Cao, Y.; Liu, Y.; Gao, Z.; Cui, E.; Zhu, J.;
+Ye, S.; Tian, H.; Liu, Z.; et al. 2024a. Expanding performance
+boundaries of open-source multimodal models with model,
+data, and test-time scaling. arXiv preprint arXiv:2412.05271.
+Chen, Z.; Wu, J.; Wang, W.; Su, W.; Chen, G.; Xing, S.;
+Zhong, M.; Zhang, Q.; Zhu, X.; Lu, L.; et al. 2024b. Internvl:
+Scaling up vision foundation models and aligning for generic
+visual-linguistic tasks. In Proceedings of the IEEE/CVF con-
+ference on computer vision and pattern recognition, 24185–
+24198.
+Dang, C.; Wang, J.; Li, G.; Hou, Z.; You, Z.; Ye, H.; Ma, J.;
+Chen, L.; and Wang, Y. 2026a. SparseOccVLA: Bridging
+Occupancy and Vision-Language Models via Sparse Queries
+for Unified 4D Scene Understanding and Planning. arXiv
+preprint arXiv:2601.06474.
+Dang, C.; Wang, J.; Li, G.; Hou, Z.; You, Z.; Ye, H.; Ma, J.;
+Chen, L.; and Wang, Y. 2026b. SparseOccVLA: Bridging
+Occupancy and Vision-Language Models via Sparse Queries
+for Unified 4D Scene Understanding and Planning. arXiv
+preprint arXiv:2601.06474.
+Deng, J.; Dong, W.; Socher, R.; Li, L.-J.; Li, K.; and Fei-
+Fei, L. 2009. Imagenet: A large-scale hierarchical image
+database. In 2009 IEEE conference on computer vision and
+pattern recognition, 248–255. Ieee.
+Dosovitskiy, A.; Ros, G.; Codevilla, F.; Lopez, A.; and
+Koltun, V. 2017. CARLA: An open urban driving simulator.
+In Conference on robot learning, 1–16. PMLR.
+Guo, X.; Zhang, R.; Duan, Y.; He, Y.; Nie, D.; Huang, W.;
+Zhang, C.; Liu, S.; Zhao, H.; and Chen, L. 2024. Surds:
+Benchmarking spatial understanding and reasoning in driv-
+ing scenarios with vision language models. arXiv preprint
+arXiv:2411.13112.
+He, K.; Zhang, X.; Ren, S.; and Sun, J. 2016. Deep residual
+learning for image recognition. In Proceedings of the IEEE
+conference on computer vision and pattern recognition, 770–
+778.
+Hu, E. J.; Shen, Y.; Wallis, P.; Allen-Zhu, Z.; Li, Y.; Wang, S.;
+Wang, L.; Chen, W.; et al. 2022. Lora: Low-rank adaptation
+of large language models. Iclr, 1(2): 3.
+Huang, J.; and Huang, G. 2022. Bevdet4d: Exploit temporal
+cues in multi-camera 3d object detection. arXiv preprint
+arXiv:2203.17054.
+Jiang, B.; Chen, S.; Liao, B.; Zhang, X.; Yin, W.; Zhang, Q.;
+Huang, C.; Liu, W.; and Wang, X. 2024. Senna: Bridging
+large vision-language models and end-to-end autonomous
+driving. arXiv preprint arXiv:2410.22313.
+Kim, J.; Rohrbach, A.; Darrell, T.; Canny, J.; and Akata,
+Z. 2018. Textual explanations for self-driving vehicles. In
+Proceedings of the European conference on computer vision
+(ECCV), 563–578.
+Li, J.; Li, D.; Savarese, S.; and Hoi, S. 2023a. Blip-2: Boot-
+strapping language-image pre-training with frozen image en-
+coders and large language models. In International confer-
+ence on machine learning, 19730–19742. PMLR.
+Li, P.; Ding, S.; Chen, X.; Hanselmann, N.; Cordts, M.;
+and Gall, J. 2023b. PowerBEV: A powerful yet lightweight
+framework for instance prediction in bird’s-eye view. arXiv
+preprint arXiv:2306.10761.
+Lin, C.-Y. 2004. Rouge: A package for automatic evaluation
+of summaries. In Text summarization branches out, 74–81.
+Lin, T.-Y.; Dollár, P.; Girshick, R.; He, K.; Hariharan, B.; and
+Belongie, S. 2017. Feature pyramid networks for object de-
+tection. In Proceedings of the IEEE conference on computer
+vision and pattern recognition, 2117–2125.
+Liu, W.; Zhang, J.; Zheng, B.; Hu, Y.; Lin, Y.; and Zeng,
+Z. 2025a. X-driver: Explainable autonomous driving with
+vision-language models. arXiv preprint arXiv:2505.05098.
+Liu, Z.; Huang, R.; Yang, R.; Yan, S.; Wang, Z.; Hou, L.;
+Lin, D.; Bai, X.; and Zhao, H. 2025b. DrivePI: Spatial-aware
+4D MLLM for Unified Autonomous Driving Understand-
+ing, Perception, Prediction and Planning.
+arXiv preprint
+arXiv:2512.12799.
+Luo, Y.; Li, F.; Xu, S.; Lai, Z.; Yang, L.; Chen, Q.; Luo, Z.;
+Xie, Z.; Jiang, S.; Liu, J.; et al. 2025. Adathinkdrive: Adaptive
+thinking via reinforcement learning for autonomous driving.
+arXiv preprint arXiv:2509.13769.
+Luo, Z.; Ma, J.; Zhou, Z.; and Xiong, G. 2023. Pcpnet: An ef-
+ficient and semantic-enhanced transformer network for point
+cloud prediction. IEEE Robotics and Automation Letters,
+8(7): 4267–4274.
+Ma, J.; Chen, X.; Huang, J.; Xu, J.; Luo, Z.; Xu, J.; Gu, W.; Ai,
+R.; and Wang, H. 2024a. Cam4docc: Benchmark for camera-
+only 4d occupancy forecasting in autonomous driving appli-
+cations. In Proceedings of the IEEE/CVF Conference on
+Computer Vision and Pattern Recognition, 21486–21495.
+
+
+Ma, Y.; Cao, Y.; Sun, J.; Pavone, M.; and Xiao, C. 2024b.
+Dolphins: Multimodal language model for driving. In Euro-
+pean Conference on Computer Vision, 403–420. Springer.
+Malla, S.; Choi, C.; Dwivedi, I.; Choi, J. H.; and Li, J. 2023.
+Drama: Joint risk localization and captioning in driving. In
+Proceedings of the IEEE/CVF winter conference on applica-
+tions of computer vision, 1043–1052.
+Nie, M.; Peng, R.; Wang, C.; Cai, X.; Han, J.; Xu, H.; and
+Zhang, L. 2024. Reason2drive: Towards interpretable and
+chain-based reasoning for autonomous driving. In European
+Conference on Computer Vision, 292–308. Springer.
+Papineni, K.; Roukos, S.; Ward, T.; and Zhu, W.-J. 2002.
+Bleu: a method for automatic evaluation of machine trans-
+lation. In Proceedings of the 40th annual meeting of the
+Association for Computational Linguistics, 311–318.
+Philion, J.; and Fidler, S. 2020. Lift, splat, shoot: Encoding
+images from arbitrary camera rigs by implicitly unprojecting
+to 3d. In European conference on computer vision, 194–210.
+Springer.
+Qian, T.; Chen, J.; Zhuo, L.; Jiao, Y.; and Jiang, Y.-G.
+2024. Nuscenes-qa: A multi-modal visual question answer-
+ing benchmark for autonomous driving scenario. In Pro-
+ceedings of the AAAI Conference on Artificial Intelligence,
+volume 38, 4542–4550.
+Sachdeva, E.; Agarwal, N.; Chundi, S.; Roelofs, S.; Li, J.;
+Kochenderfer, M.; Choi, C.; and Dariush, B. 2024. Rank2tell:
+A multimodal driving dataset for joint importance ranking
+and reasoning. In Proceedings of the IEEE/CVF winter con-
+ference on applications of computer vision, 7513–7522.
+Sima, C.; Renz, K.; Chitta, K.; Chen, L.; Zhang, H.; Xie, C.;
+Beißwenger, J.; Luo, P.; Geiger, A.; and Li, H. 2024. Drivelm:
+Driving with graph visual question answering. In European
+conference on computer vision, 256–274. Springer.
+Tian, X.; Gu, J.; Li, B.; Liu, Y.; Wang, Y.; Zhao, Z.; Zhan,
+K.; Jia, P.; Lang, X.; and Zhao, H. 2024. Drivevlm: The con-
+vergence of autonomous driving and large vision-language
+models. arXiv preprint arXiv:2402.12289.
+Wang, P.; Bai, S.; Tan, S.; Wang, S.; Fan, Z.; Bai, J.; Chen,
+K.; Liu, X.; Wang, J.; Ge, W.; et al. 2024. Qwen2-vl: En-
+hancing vision-language model’s perception of the world at
+any resolution. arXiv preprint arXiv:2409.12191.
+Wang, S.; Yu, Z.; Jiang, X.; Lan, S.; Shi, M.; Chang, N.;
+Kautz, J.; Li, Y.; and Alvarez, J. M. 2025. Omnidrive: A
+holistic vision-language dataset for autonomous driving with
+counterfactual reasoning. In Proceedings of the computer
+vision and pattern recognition conference, 22442–22452.
+Wang, X.; Zhu, Z.; Xu, W.; Zhang, Y.; Wei, Y.; Chi, X.; Ye,
+Y.; Du, D.; Lu, J.; and Wang, X. 2023. Openoccupancy: A
+large scale benchmark for surrounding semantic occupancy
+perception. In Proceedings of the IEEE/CVF International
+Conference on Computer Vision, 17850–17859.
+Wei, J.; Yuan, S.; Li, P.; Hu, Q.; Gan, Z.; and Ding, W.
+2024.
+Occllama: An occupancy-language-action genera-
+tive world model for autonomous driving. arXiv preprint
+arXiv:2409.03272.
+Wei, Y.; Zhao, L.; Zheng, W.; Zhu, Z.; Rao, Y.; Huang, G.;
+Lu, J.; and Zhou, J. 2023. Surrounddepth: Entangling sur-
+rounding views for self-supervised multi-camera depth esti-
+mation. In Conference on robot learning, 539–549. PMLR.
+Wu,
+A.;
+and
+Luo,
+X.
+2025.
+Enhancing
+Vision-
+Language Models for Autonomous Driving through Task-
+Specific Prompting and Spatial Reasoning. arXiv preprint
+arXiv:2510.24152.
+Xie, S.; Kong, L.; Dong, Y.; Sima, C.; Zhang, W.; Chen,
+Q. A.; Liu, Z.; and Pan, L. 2025. Are VLMs Ready for
+Autonomous Driving? An Empirical Study from the Relia-
+bility, Data and Metric Perspectives. In Proceedings of the
+IEEE/CVF International Conference on Computer Vision,
+6585–6597.
+Xu, Y.; Yang, X.; Gong, L.; Lin, H.-C.; Wu, T.-Y.; Li, Y.;
+and Vasconcelos, N. 2020. Explainable object-induced ac-
+tion decision for autonomous vehicles. In Proceedings of
+the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition, 9523–9532.
+Xu, Z.; Zhang, Y.; Xie, E.; Zhao, Z.; Guo, Y.; Wong, K.-
+Y. K.; Li, Z.; and Zhao, H. 2024. Drivegpt4: Interpretable
+end-to-end autonomous driving via large language model.
+IEEE Robotics and Automation Letters, 9(10): 8186–8193.
+Yang, A.; Li, A.; Yang, B.; Zhang, B.; Hui, B.; Zheng, B.;
+Yu, B.; Gao, C.; Huang, C.; Lv, C.; et al. 2025a. Qwen3
+technical report. arXiv preprint arXiv:2505.09388.
+Yang, Y.; Mei, J.; Ma, Y.; Du, S.; Chen, W.; Qian, Y.; Feng,
+Y.; and Liu, Y. 2025b.
+Driving in the occupancy world:
+Vision-centric 4d occupancy forecasting and planning via
+world models for autonomous driving. In Proceedings of
+the AAAI Conference on Artificial Intelligence, volume 39,
+9327–9335.
+Zhai, M.; Li, C.; Guo, Z.; Yang, N.; Qin, X.; Zhao, S.; Han, J.;
+Tao, J.; Wu, Y.; and Jia, Y. 2025. World knowledge-enhanced
+reasoning using instruction-guided interactor in autonomous
+driving. In Proceedings of the AAAI Conference on Artificial
+Intelligence, volume 39, 9842–9850.
+Zhong, J.; Wang, J.; Xu, J.; Li, X.; Nie, Z.; and Yu, H.
+2025. CoopTrack: Exploring end-to-end learning for efficient
+cooperative sequential perception.
+In Proceedings of the
+IEEE/CVF International Conference on Computer Vision,
+26954–26965.
+Zhou, X.; Liang, D.; Tu, S.; Chen, X.; Ding, Y.; Zhang, D.;
+Tan, F.; Zhao, H.; and Bai, X. 2025a. Hermes: A unified
+self-driving world model for simultaneous 3d scene under-
+standing and generation. In Proceedings of the IEEE/CVF In-
+ternational Conference on Computer Vision, 27817–27827.
+Zhou, Z.; Cai, T.; Zhao, S. Z.; Zhang, Y.; Huang, Z.; Zhou,
+B.; and Ma, J. 2025b. Autovla: A vision-language-action
+model for end-to-end autonomous driving with adaptive
+reasoning and reinforcement fine-tuning.
+arXiv preprint
+arXiv:2506.13757.
+Zhu, J.; Wang, W.; Chen, Z.; Liu, Z.; Ye, S.; Gu, L.; Tian,
+H.; Duan, Y.; Su, W.; Shao, J.; et al. 2025. Internvl3: Explor-
+ing advanced training and test-time recipes for open-source
+multimodal models. arXiv preprint arXiv:2504.10479.
+
+
+Zhu, X.; Zhou, H.; Wang, T.; Hong, F.; Ma, Y.; Li, W.;
+Li, H.; and Lin, D. 2021. Cylindrical and asymmetrical 3d
+convolution networks for lidar segmentation. In Proceedings
+of the IEEE/CVF conference on computer vision and pattern
+recognition, 9939–9948.

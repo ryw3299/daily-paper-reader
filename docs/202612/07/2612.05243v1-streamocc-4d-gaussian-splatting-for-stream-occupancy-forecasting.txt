@@ -1,0 +1,1125 @@
+StreamOcc: 4D Gaussian Splatting for Stream Occupancy Forecasting
+Ye Wu1,3, Ruiqi Song2,3, Nanxin Zeng1, Junjie Cheng1, Ximiao Li1, Yunfeng Ai1,3∗
+1School of Artificial Intelligence, University of Chinese Academy of Sciences
+2Institute of Automation, Chinese Academy of Sciences
+3Waytous Inc.
+{wuye23, zengnanxin24, chengjunjie25, liximiao26}@mails.ucas.ac.cn, aiyunfeng@ucas.ac.cn,
+ruiqi.song@ia.ac.cn
+Abstract
+Vision-based 4D occupancy forecasting provides future scene
+states for autonomous-driving planning. Existing methods
+typically predict discrete future frames through latent tran-
+sition or motion propagation, making them sensitive to ac-
+cumulated errors and fixed output timestamps. We propose
+StreamOcc, a direct 4D field modeling framework that rep-
+resents the forecasting interval using structured 4D Gaussian
+primitives. Historical multi-view image features and the cur-
+rent ego state are used to iteratively refine Gaussian queries
+and anchors, forming a unified spatio-temporal field. Semantic
+occupancy at multiple target timestamps can then be sampled
+independently and in parallel without autoregressive rollout.
+The refined ego-state representation also supports future tra-
+jectory prediction. Experiments on Occ3D-nuScenes show
+that StreamOcc achieves the best average semantic mIoU
+among the compared methods, strong motion planning per-
+formance, and an inference speed of 8.0 FPS.
+Code — https://github.com/jupwalker/StreamOcc
+Introduction
+4D occupancy forecasting aims to predict the temporal evo-
+lution of 3D scenes from historical observations. This capa-
+bility is important for autonomous driving because it pro-
+vides future scene states for motion planning and decision-
+making. Although occupancy supervision is typically pro-
+vided as voxel grids at discrete timestamps, the physical
+world evolves continuously in space and time. A suitable
+representation should therefore capture the future scene as
+a unified spatio-temporal process rather than a collection of
+isolated predictions.
+Existing approaches mainly follow two forecasting
+paradigms. Latent-transition methods (Zheng et al. 2024a;
+Yan et al. 2025; Wei et al. 2024; Xu et al. 2025a; Liao
+et al. 2025; Feng, Wang, and Yang 2025) encode historical
+observations into latent representations and propagate them
+over time before decoding future occupancy, as illustrated
+in Fig. 1(a). While effective at modeling temporal depen-
+dencies, iterative state transitions can accumulate prediction
+∗Corresponding author.
+Copyright © 2027, Association for the Advancement of Artificial
+Intelligence (www.aaai.org). All rights reserved.
+(a) Latent Transition
+(c) Direct 4D Field Modeling(Ours)
+Perception
+Motion Prediction
+Encoder
+Decoder
+4D Gaussians
+Encoder
+Perception
+parallel sampling
+(b) Motion Propagation
+Historical Observation
+...
+Latent
+Space
+Figure 1: Comparison of occupancy forecasting paradigms:
+(a) latent transition, (b) motion propagation, and (c) our direct
+4D field modeling, which enables parallel sampling from a
+unified 4D Gaussian representation.
+errors, weaken long-horizon consistency, and increase infer-
+ence cost. Motion-propagation methods (Zhang et al. 2024;
+Zheng et al. 2024b) instead predict deformation or motion
+fields to transform the current scene into future states, as
+shown in Fig. 1(b). These methods establish explicit tem-
+poral correspondences, but estimating accurate frame-to-
+frame transformations remains difficult without direct mo-
+tion supervision (Yang et al. 2023). More importantly, both
+paradigms generally produce occupancy at a predefined set
+of discrete timestamps.
+Gaussian representations provide a promising alternative
+because they model scenes using sparse and spatially contin-
+uous primitives. Their effectiveness has been demonstrated
+in 3D occupancy prediction (Huang et al. 2024, 2025; Zuo
+et al. 2025b; Hayes et al. 2025). However, existing Gaussian-
+based forecasting methods still represent future scenes as
+sequences of 3D Gaussian states. GaussianAD (Zheng et al.
+2024b) obtains future occupancy by warping the current pre-
+diction, whereas GWM (Feng, Wang, and Yang 2025) au-
+toregressively predicts future 3D Gaussians. Consequently,
+the temporal modeling capability of Gaussian primitives has
+not been fully exploited for occupancy forecasting. To ad-
+dress this limitation, we propose StreamOcc, a direct 4D field
+modeling framework based on 4D Gaussians, as illustrated in
+Fig. 1(c). Instead of transitioning a latent state or propagating
+the current 3D scene, StreamOcc directly constructs a uni-
+arXiv:2612.05243v1  [cs.CV]  3 Dec 2026
+
+
+fied Gaussian field over the entire forecasting interval. Each
+primitive is defined by spatial and temporal attributes that
+determine its contribution at different locations and times-
+tamps. Historical multi-view image features and the current
+ego state are used to iteratively refine the Gaussian queries
+and anchors, producing an explicit representation of future
+scene evolution.
+Once the future Gaussian field is constructed, semantic
+occupancy at any target timestamp can be obtained directly
+through Gaussian-to-voxel sampling. This design separates
+future-scene modeling from occupancy output generation, al-
+lowing multiple timestamps to be queried in parallel without
+autoregressive rollout or changes to the prediction network.
+The ego-state representation is further decoded to predict
+the future trajectory of the ego vehicle, enabling occupancy
+forecasting and motion planning within the same framework.
+Our main contributions are summarized as follows:
+• We introduce a structured 4D Gaussian representation for
+occupancy forecasting, modeling future scene evolution
+within a unified spatio-temporal field.
+• We develop StreamOcc, an end-to-end framework that
+constructs the future Gaussian field from historical multi-
+view images and supports parallel occupancy sampling at
+flexible target timestamps.
+• Experiments on Occ3D-nuScenes show that StreamOcc
+achieves the best average semantic mIoU among the com-
+pared methods, with strong long-horizon forecasting and
+motion planning performance at 8.0 FPS.
+Related Work
+Gaussian-based 3D Occupancy Prediction
+Gaussian representations have emerged as effective sparse
+primitives for 3D occupancy prediction. GaussianFormer
+(Huang et al. 2024) introduces Gaussian queries for occu-
+pancy modeling, while subsequent works improve primitive
+allocation and geometric expressiveness through probabilis-
+tic superposition, graph modeling, and superquadric param-
+eterizations (Huang et al. 2025; Song et al. 2026; Hayes et al.
+2025; Zuo et al. 2025a; Yu et al. 2026). Temporal extensions
+associate 3D Gaussians across observations or improve their
+initialization (Zuo et al. 2025b; Park et al. 2025), and dif-
+ferentiable rendering enables additional semantic and depth
+supervision (Sun et al. 2024; Chambon et al. 2025; Gan et al.
+2025; Boeder, Gigengack, and Risse 2025; Shi et al. 2025b).
+Despite these advances, the primitives remain spatial 3D rep-
+resentations for individual scene states and do not directly
+describe continuous future evolution.
+4D Occupancy Forecasting
+Existing 4D occupancy forecasting methods commonly en-
+code scenes into compact latent representations and predict
+future states through token generation or frame-wise transi-
+tions (Zheng et al. 2024a; Wei et al. 2024; Xu et al. 2025b;
+Yan et al. 2025; Gu et al. 2024; Shi et al. 2025a; Liao et al.
+2025; Xu et al. 2025a). These representations range from dis-
+crete VQ-VAE tokens (Van Den Oord, Vinyals et al. 2017)
+and language-model-based dynamics (Touvron et al. 2023)
+to continuous occupancy encodings and triplanes. Although
+effective, their encode–transition–decode pipelines produce
+predefined future states and can be sensitive to detail loss or
+accumulated transition errors.
+Other methods propagate current representations through
+sparse queries, temporal compensation, or explicit deforma-
+tion (Dang et al. 2026; Du et al. 2025; Zhang et al. 2024).
+They improve efficiency and short-term consistency, but still
+rely on predefined output timestamps or learned transforma-
+tions between scene states.
+GaussianAD (Zheng et al. 2024b) and GWM (Feng, Wang,
+and Yang 2025) introduce Gaussian representations into this
+task through occupancy-flow warping and autoregressive 3D
+Gaussian prediction, respectively. Both retain frame-wise 3D
+Gaussian states. In contrast, StreamOcc represents the entire
+future interval with a continuous 4D Gaussian field, separat-
+ing future-scene modeling from occupancy sampling.
+Method
+Overview
+As shown in Fig. 2, StreamOcc constructs a 4D Gaussian field
+from historical multi-view images and the current ego state.
+An image backbone extracts multi-frame, multi-view, and
+multi-scale features. Learnable Gaussian queries aggregate
+image and ego-state information and iteratively refine their
+associated anchors to form the future scene representation.
+The model samples the resulting field at target timestamps
+to predict semantic occupancy and decodes a scene-aware
+planning embedding to predict the future ego trajectory.
+4D Gaussian Primitives
+StreamOcc represents the future scene using Gaussian primi-
+tives with explicit spatial and temporal attributes. Each prim-
+itive contains seven learnable parameters: spatial center µi,
+temporal center µt,i, duration si, velocity vi, scale Si, orien-
+tation Ri, and opacity oi. The spatial center µi specifies the
+position of the Gaussian at its temporal center µt,i, while the
+duration si determines its effective temporal range.
+We adopt a moving ego-centric coordinate system, where
+the ego vehicle remains stationary and all Gaussian positions
+and motions are relative, requiring no explicit ego-motion
+compensation. Consequently, physical staticness does not
+determine relative motion, so we make no explicit static–
+dynamic distinction.
+Considering the motion characteristics of autonomous-
+driving scenes, we constrain both velocity and rotation to the
+ground plane. Specifically, the velocity is parameterized as
+vi = (vx,i, vy,i, 0), and the orientation is represented by a
+yaw rotation around the vertical axis. This planar parame-
+terization removes unnecessary degrees of freedom because
+most traffic participants move approximately parallel to the
+ground.
+At a target time t0, the spatial center of Gaussian i is
+calculated as
+µi(t0) = µi + vi(t0 −µt,i).
+(1)
+This motion function uses µt,i as the temporal reference
+and translates the Gaussian according to its temporal offset.
+
+
+Past Multi-view Images
+Current Ego State
+t-2
+t-1
+t
+Image Backbone + FPN
+4D Anchors
+Gaussian Queries
+Images Features
+Image Feature Sampling
+Plan Cross Attention
+Spatio-temporal MHSA
+Semantic & Anchor Heads
+Updated Queries & Anchors
+t
+Gaussian 1
+Gaussian 2
+Gaussian 3
+4D Gaussian Scene for Future
+Gaussian 2(t-1)
+Gaussian 2
+Gaussian 1
+Gaussian 3
+t
+x
+y
+z
+Gaussian 2(t+1)
+{
+{
+t+T
+t+1
+t
+Parallel Sampling
+Motion MLP
+Future Trajectory
+Historical Observation Encoding
+4D Gaussian Scene Generation
+Future Outputs
+...
+Figure 2: Overview of StreamOcc. Historical image features and the current ego state refine Gaussian queries and anchors into
+a 4D future-scene representation for occupancy sampling and ego-trajectory prediction.
+Although each primitive follows a linear displacement, it is
+not required to represent the complete physical trajectory of
+an individual object. Complex scene evolution can instead be
+modeled through the combined responses of multiple primi-
+tives.
+The spatial shape of each Gaussian is determined by its
+scale and orientation. Its covariance is factorized as Σi =
+RiSiS⊤
+i R⊤
+i , where Si is a diagonal scaling matrix and Ri is
+the yaw rotation matrix. Based on the time-dependent center,
+the spatial response at location x0 is
+Gi(x0 | t0) = N
+ x0; µi(t0), Σi
+
+.
+(2)
+The scale and orientation remain fixed over time, while
+the center changes according to Equation (1). This design
+separates spatial geometry from temporal motion and avoids
+coupling the scale or orientation with the velocity parameter.
+In addition to spatial motion, each Gaussian has a temporal
+response that controls when it contributes to the future scene:
+σi(t0) = exp
+"
+−1
+2
+t0 −µt,i
+si
+2#
+.
+(3)
+The response reaches its maximum at µt,i and gradually
+decreases as the temporal distance increases. Consequently,
+the model can adjust both the active time and temporal extent
+of each primitive through µt,i and si.
+Finally, the spatial response and temporal response are
+combined with the learned opacity:
+wi(x0, t0) = oiGi(x0 | t0)σi(t0).
+(4)
+The resulting contribution is determined jointly by the
+spatial and temporal coordinates. We therefore refer to this
+representation as a 4D Gaussian primitive. The velocity vi
+controls its spatio-temporal support rather than serving as an
+explicitly supervised physical velocity. By combining multi-
+ple such primitives, StreamOcc can represent complex scene
+changes without establishing one-to-one correspondence be-
+tween Gaussians and physical objects.
+4D Gaussian Scene Generation
+We iteratively optimize the initial Gaussian queries and an-
+chors using image features and an ego-state-derived planning
+embedding, gradually forming an expressive representation
+of the future scene. In our formulation, a Gaussian query is
+a latent feature token used to aggregate image and planning-
+related information, while a Gaussian anchor stores the ex-
+plicit attributes of a 4D Gaussian primitive. Each query con-
+trols a group of anchors. Its feature is refined through feature
+sampling and attention and then decoded into parameter off-
+sets that update the associated anchors. Therefore, queries
+serve as context carriers, whereas anchors constitute the ex-
+plicit 4D Gaussian field used for occupancy sampling.
+Specifically, each Gaussian query is defined as a learnable
+256-dimensional feature vector, and each query is associated
+with several Gaussian anchors. Following a coarse-to-fine
+strategy, the number of Gaussians associated with each query
+increases across layers, allowing the model to progressively
+refine the future scene representation.
+At each update, a Gaussian query first samples informa-
+tion from multi-frame, multi-view, and multi-scale image
+features, followed by an adaptive mixing module that fuses
+
+
+the sampled features into the query representation.
+Subsequently, the planning embedding attends to the
+Gaussian queries through cross-attention, where the plan-
+ning embedding serves as the query and the Gaussian queries
+serve as the keys and values. The resulting scene-aware
+planning embedding aggregates information relevant to ego-
+motion planning. It is then broadcast and added to each Gaus-
+sian query, allowing planning-related context to further con-
+dition Gaussian refinement.
+Then, spatio-temporal multi-head self-attention (MHSA)
+is applied among queries. The attention score between
+queries qi and qj accounts for both feature similarity and
+spatio-temporal distance:
+sij = ⟨qi, qj⟩−λ d4D(pi, pj),
+(5)
+where qi and qj denote query features, pi and pj are their
+4D spatio-temporal coordinates computed by averaging the
+coordinates of the Gaussians associated with each query,
+d4D(·, ·) is the normalized 4D coordinate distance, and λ is a
+learnable scaling factor controlling the spatio-temporal bias,
+inspired by SparseBEV (Liu et al. 2023).
+After obtaining the updated query representation, we pre-
+dict parameter offsets for the Gaussians associated with each
+query and refine them in a residual manner. Let Kl denote the
+number of Gaussians associated with a query at layer l, and
+let θl
+k denote the parameters of the k-th Gaussian at this layer.
+The coarse-to-fine design increases Kl across layers, so later
+layers can represent the future scene with finer granularity.
+Since multiple Gaussians per query are generated at each
+layer, we first compute the mean parameters of the Gaussians
+from the previous layer:
+¯θ l−1 =
+1
+Kl−1
+Kl−1
+X
+j=1
+θ l−1
+j
+.
+(6)
+The current query then predicts an offset for each Gaus-
+sian, and the parameters of the Gaussians at layer l are up-
+dated as
+θl
+k = ¯θ l−1 + fk(ql
+i).
+(7)
+where fk(·) is the prediction head forthe k-th Gaussian. Here,
+θ represents the Gaussian attributes, including position, time,
+duration, velocity, scale, orientation, and opacity.
+After L refinement layers, the updated anchors constitute
+the Gaussian field used for occupancy sampling.
+Continuous Spatio-Temporal Scene Sampling
+Each refined query is passed through a linear semantic head
+to generate semantic logits. All Gaussian anchors associated
+with the same query share these logits, encouraging semantic
+consistency within each query group.
+For a target time t0, we evaluate the contribution of ev-
+ery Gaussian according to Equation (4). The semantic logit
+at spatial location x0 is then obtained by aggregating the
+Gaussian contributions:
+α(x0, t0) =
+X
+i,j
+wi,j(x0, t0)αi,
+(8)
+where wi,j is the contribution of the j-th Gaussian as-
+sociated with query i, and αi denotes the semantic logits
+predicted from that query. Because this operation depends
+only on the target time and the predicted Gaussian attributes,
+multiple timestamps can be evaluated independently and in
+parallel.
+At a target time t0, a Gaussian center may move outside the
+valid perception range. We clamp its time-dependent center
+to the perception bounds:
+˜µi(t0) = clip (µi(t0), bmin, bmax) ,
+(9)
+where bmin and bmax denote the lower and upper bounds of
+the perception range. The clipped center ˜µi(t0) is used for
+Gaussian-to-voxel sampling during both training and infer-
+ence. Thus, an out-of-range Gaussian is placed at the nearest
+valid boundary, while its other attributes remain unchanged.
+Meanwhile, the scene-aware planning embedding ob-
+tained after L refinement layers is decoded by an MLP to
+predict the future ego trajectory for motion planning.
+Training Objectives
+The overall training objective of StreamOcc consists of the
+occupancy loss and the ego-trajectory loss:
+Ltotal = λCELCE + LLovász + λtrajLego-traj,
+(10)
+where the loss weights are set to λCE = 10 and λtraj = 1.
+Occupancy Loss. The occupancy loss combines the standard
+voxel-wise multi-class cross-entropy loss with the Lovász-
+Softmax loss (Berman, Triki, and Blaschko 2018). The “oth-
+ers” class is excluded when computing the Lovász loss.
+Ego-Trajectory Loss. The ego-trajectory loss Lego-traj en-
+forces consistency of the predicted ego-vehicle trajectory
+and is formulated as an L2 loss:
+Lego-traj = 1
+T
+T
+X
+t=1
+∥ˆpt −pt∥2
+2,
+(11)
+where ˆpt and pt denote the predicted and ground-truth ego-
+vehicle positions at time step t, and T denotes the number of
+future trajectory steps.
+Experiments
+Dataset and Metrics
+Experiments are conducted on the Occ3D-nuScenes (Tian
+et al. 2023) dataset, following the setup of previous 4D oc-
+cupancy forecasting methods. The dataset comprises 700
+training scenes and 150 validation scenes, sampled at 2 Hz.
+For each prediction, StreamOcc takes five multi-view frames
+spanning 2 s as input: the current frame and four preceding
+frames sampled at 0.5 s intervals. Each annotated frame is
+represented as a voxel grid of size 200 × 200 × 16, with
+a voxel resolution of 0.4m × 0.4m × 0.4m. Occupancy an-
+notations cover 18 classes, including one class representing
+empty space.
+Following the standard evaluation protocol of prior 4D
+occupancy forecasting studies (Zheng et al. 2024a; Yan et al.
+2025; Liao et al. 2025; Gu et al. 2024), we report occupancy
+IoU and semantic mIoU at future horizons of 1 s, 2 s, and
+
+
+Table 1: 4D occupancy forecasting performance on Occ3D-nuScenes. “3D” denotes 3D occupancy supervision, and our method
+is denoted as StreamOcc (Ours). For the forecasting metrics, the best results are highlighted in bold, and the second-best ones
+are underlined. Previously published baseline results are taken from the original papers.
+Method
+Aux. Sup.
+mIoU ↑
+IoU ↑
+FPS ↑
+1s
+2s
+3s
+Avg
+1s
+2s
+3s
+Avg
+OccWorld-T
+Sem. LiDAR
+4.68
+3.36
+2.63
+3.56
+9.32
+8.23
+7.47
+8.34
+2.8
+OccWorld-D
+3D
+11.55
+8.10
+6.22
+8.62
+18.90
+16.26
+14.43
+16.53
+2.8
+OccLLaMA-F
+3D
+10.34
+8.66
+6.98
+8.66
+25.81
+23.19
+19.97
+22.99
+-
+PreWorld
+2D+3D
+12.27
+9.24
+7.15
+9.55
+23.62
+21.62
+19.63
+21.62
+1.0
+DFIT-OccWorld
+3D
+13.38
+10.16
+7.96
+10.50
+19.18
+16.85
+15.02
+17.02
+-
+GaussianAD
+3D
+6.29
+5.36
+4.58
+5.41
+14.13
+14.09
+14.04
+14.09
+-
+SparseWorld
+3D
+14.93
+13.15
+11.51
+13.20
+22.96
+22.10
+21.05
+22.03
+8.0
+Discrete 3D Gaussian
+3D
+14.43
+13.02
+11.70
+13.05
+22.98
+22.08
+21.12
+22.06
+-
+StreamOcc (Ours)
+3D
+15.28
+13.76
+12.10
+13.71
+23.76
+22.67
+21.23
+22.55
+8.0
+3 s, together with their averages. For ego-vehicle trajectory
+prediction, StreamOcc predicts six future trajectory points
+at 2 Hz over a 3 s horizon. We report the L2 displacement
+error and collision rate at 1 s, 2 s, and 3 s, together with their
+averages.
+Implementation Details
+The model is trained for 48 epochs on 8 NVIDIA L20 GPUs
+with a total batch size of 16. The inference speed of 8.0 FPS
+is measured on a single NVIDIA GeForce RTX 4090 GPU.
+We use the AdamW optimizer with an initial learning rate of
+2 × 10−4, linear warm-up, and cosine annealing.
+We adopt 1,000 learnable queries for the standard model.
+The proposed 4D Gaussian Optimization module consists of
+6 layers, with the number of Gaussians generated per query
+progressively increasing at each layer as 1, 4, 16, 24, 32, 48.
+For image feature extraction, we adopt ResNet-50 (He
+et al. 2016) as the backbone. Visible masks are not used
+during either training or inference. Following S2GO (Park
+et al. 2025), we adopt a locality-aware implementation for
+efficient Gaussian-to-voxel aggregation.
+Main Results
+We evaluate the performance of StreamOcc on both 4D oc-
+cupancy forecasting and motion planning tasks. Our com-
+parisons include state-of-the-art baselines on the Occ3D-
+nuScenes dataset.
+4D Occupancy Forecasting. StreamOcc achieves the best
+mIoU at all forecasting horizons and the best average mIoU,
+with particularly strong performance at 2 s and 3 s, as shown
+in Table 1. It also ranks second in average occupancy IoU
+and achieves the best IoU at 3 s, demonstrating strong long-
+horizon performance in both semantic and binary occupancy
+forecasting while maintaining a competitive inference speed
+of 8.0 FPS. The Discrete 3D Gaussian baseline uses the same
+settings as StreamOcc, with the sole change that it predicts
+3D Gaussians independently at each timestamp.
+Motion Planning. As shown in Table 2, with ego-state input,
+StreamOcc† achieves the lowest average L2 error of 0.20 m
+and the lowest average collision rate of 0.14%. These results
+demonstrate that the unified scene representation, together
+with ego-state conditioning, provides effective information
+for ego-trajectory prediction.
+Overall, StreamOcc achieves strong semantic occupancy
+forecasting, particularly at longer horizons, while supporting
+accurate ego-trajectory prediction with a low collision rate.
+Ablation Study
+We perform ablation experiments on Occ3D-nuScenes to
+evaluate different design choices in StreamOcc. The results
+are reported in terms of mIoU and IoU for 4D occupancy
+forecasting.
+Effect of 4D Gaussian Number. Table 3 studies the num-
+ber of queries and the number of Gaussians associated with
+each query. Increasing the number of queries consistently
+improves both semantic and binary occupancy forecasting,
+demonstrating the benefit of richer semantic context and
+broader spatial coverage. Moreover, under the same total
+Gaussian budget, distributing Gaussians across more inde-
+pendent queries yields clearly better occupancy performance
+than assigning more Gaussians to each query. This result
+confirms that semantic diversity across queries is more ben-
+eficial than increasing the number of geometric anchors that
+share the same semantic logits. Across all configurations,
+the trajectory error remains stable and the collision rate stays
+consistently low, indicating that the planning performance is
+robust to the Gaussian configuration.
+Effect of 4D Gaussian Attribute Design. We evaluate dif-
+ferent rotation and velocity parameterizations in Table 4.
+Planar rotation models orientation around the vertical axis,
+while planar velocity constrains motion to the horizontal
+plane. Their 3D counterparts allow unconstrained rotation
+and motion in space. The planar design reduces Gaussian
+degrees of freedom while preserving performance.
+Effect of Model Components. We analyze the contribu-
+tions of ego-state input, trajectory supervision, and the 4D
+distance used to compute attention scores in StreamOcc. In
+the ego-state ablation, the original encoding is replaced with
+an all-zero input of the same dimensionality. The results are
+reported in Table 5.
+
+
+Table 2: Motion planning performance on Occ3D-nuScenes. Our method is denoted as StreamOcc (Ours). † indicates that ego
+state is applied during training and inference. The best results are highlighted in bold, and the second-best ones are underlined.
+Method
+Aux. Sup.
+L2 (m) ↓
+Collision Rate (%) ↓
+1s
+2s
+3s
+Avg
+1s
+2s
+3s
+Avg
+UniAD
+Map & Box & Mot. & Track & Occ
+0.48
+0.96
+1.65
+1.03
+0.05
+0.17
+0.71
+0.31
+OccNet
+Map & Box & 3D Occ
+1.29
+2.13
+2.99
+2.14
+0.21
+0.59
+1.37
+0.72
+OccWorld-D
+3D Occ
+0.52
+1.27
+2.41
+1.40
+0.12
+0.40
+2.08
+0.87
+OccLLaMA-F†
+3D Occ
+0.38
+1.07
+2.15
+1.20
+0.06
+0.39
+1.65
+0.70
+PreWorld†
+2D & 3D Occ
+0.22
+0.30
+0.40
+0.31
+0.21
+0.66
+0.71
+0.53
+OccTENS-F
+3D Occ
+0.39
+1.02
+1.96
+1.12
+0.08
+0.25
+1.12
+0.48
+GaussianAD
+3D Occ & Map & Box & Mot.
+0.40
+0.64
+0.88
+0.64
+0.09
+0.38
+0.81
+0.42
+GWM
+3D Occ
+0.34
+1.01
+2.05
+1.13
+0.07
+0.26
+1.45
+0.59
+SparseWorld
+3D Occ
+0.49
+0.94
+1.47
+0.97
+0.18
+0.78
+1.88
+0.95
+SparseWorld†
+3D Occ
+0.19
+0.25
+0.36
+0.27
+0.11
+0.29
+0.46
+0.29
+StreamOcc (Ours)
+3D Occ
+0.44
+0.85
+1.36
+0.88
+0.40
+0.73
+1.26
+0.80
+StreamOcc† (Ours)
+3D Occ
+0.16
+0.20
+0.25
+0.20
+0.07
+0.15
+0.19
+0.14
+Figure 3: Parameter distributions for 48,000 predicted 4D Gaussians in a representative frame, covering spatial and temporal
+centers, scales, planar velocities, yaw angles, opacities, and durations.
+Ego-state input provides an explicit global motion refer-
+ence for aligning 4D Gaussians in the ego-centric coordinate
+system, leading to substantial improvements in both occu-
+pancy forecasting and motion planning. Trajectory supervi-
+sion further improves occupancy performance by encourag-
+Table 3: Ablation study on the number of 4D Gaussians. G/Q
+denotes the number of Gaussians associated with each query
+in the last refinement layer.
+Queries G/Q mIoU ↑IoU ↑L2 (m) ↓Coll. (%) ↓
+500
+48
+12.71
+21.56
+0.20
+0.20
+500
+96
+12.43
+21.62
+0.20
+0.12
+1000
+48
+13.71
+22.55
+0.20
+0.14
+2000
+48
+13.82
+22.74
+0.20
+0.17
+ing the planning embedding to extract motion-relevant scene
+information through cross-attention. The resulting scene-
+aware embedding is injected into the Gaussian queries and
+provides auxiliary motion-aware supervision for Gaussian
+refinement. Incorporating temporal proximity through the
+4D distance improves occupancy forecasting and reduces the
+collision rate compared with using spatial distance alone. The
+full model achieves the best mIoU and IoU together with
+Table 4: Ablation study on 4D Gaussian attribute design.
+Rot.
+Vel.
+mIoU ↑IoU ↑L2 (m) ↓Coll. (%) ↓
+3D
+Planar
+13.72
+22.52
+0.20
+0.18
+Planar
+3D
+13.72
+22.54
+0.20
+0.18
+Planar Planar
+13.71
+22.55
+0.20
+0.14
+the lowest collision rate, demonstrating the complementary
+benefits of these components.
+
+
+t=0s
+t=1s
+t=2s
+t=3s
+Ground Truth
+SparseWorld
+StreamOcc
+car
+drivable surface
+truck
+sidewalk
+manmade
+vegetation
+Figure 4: Visualization of the current and future 3-second ground truth and forecasts.
+Table 5: Ablation study on model components.
+Setting
+mIoU ↑IoU ↑L2 (m) ↓Coll. (%) ↓
+w/o Traj. Sup.
+13.46
+22.31
+-
+-
+w/o Ego State
+11.41
+20.90
+0.88
+0.80
+3D Distance
+13.44
+22.28
+0.20
+0.27
+Full
+13.71
+22.55
+0.20
+0.14
+Occupancy Sampling at Intermediate Timestamps. To
+evaluate temporal query flexibility, we supervise occupancy
+only at 0, 1, 2, and 3 s and trajectories over the correspond-
+ing intervals. At inference, the learned 4D field is queried
+at 0.5 s intervals without retraining or additional occupancy
+supervision. For the Discrete 3D Gaussian baseline, we ob-
+tain occupancy predictions at intermediate timestamps by
+interpolating between adjacent supervised timestamps. As
+shown in Table 6, StreamOcc’s performance at the unsu-
+pervised timestamps varies smoothly between neighboring
+supervised timestamps. At each intermediate timestamp, the
+interpolated predictions from the Discrete 3D Gaussian base-
+line yield substantially lower mIoU and IoU than at either
+neighboring supervised timestamp. This result demonstrates
+that StreamOcc supports higher-frequency occupancy fore-
+casting beyond the temporal resolution used for training.
+Analysis and Visualizations
+Learned Gaussian Parameters. Figure 3 reveals boundary-
+concentrated spatial and temporal centers, suggesting that the
+model allocates more primitives near the boundaries of the
+predefined perception range and forecasting interval, where
+scene content undergoes stronger transitions. The lateral ve-
+locity vy is approximately symmetric around zero, whereas
+vx is biased toward the negative direction, consistent with
+the backward relative motion of the surrounding scene in the
+ego-centric coordinate system.
+Qualitative Results. We present qualitative comparisons
+with SparseWorld (Dang et al. 2026) to validate the effec-
+tiveness of StreamOcc. As illustrated in Fig. 4, SparseWorld
+produces semantic misclassifications in the boxed regions.
+Moreover, in the circled regions, it fails to predict vehi-
+Table 6: Occupancy forecasting at 2 Hz over 0–3 s. D3G
+denotes Discrete 3D Gaussian. Occupancy supervision is
+provided only at timestamps marked by †.
+Method Metric
+0†
+0.5
+1†
+1.5
+2†
+2.5
+3†
+D3G
+mIoU
+14.79 10.40 12.98 10.29 11.74
+8.74
+10.26
+IoU
+23.10 20.17 22.28 19.31 21.27 17.79 19.63
+Ours
+mIoU
+15.10 14.66 13.81 13.10 12.52 11.92 10.90
+IoU
+23.39 23.30 22.86 22.38 21.87 21.23 20.08
+cles that newly enter the perception range at future times-
+tamps. In contrast, StreamOcc correctly preserves the se-
+mantic categories and effectively anticipates these newly ap-
+pearing scene elements throughout the forecasting horizon.
+These results demonstrate the effectiveness and consistency
+of StreamOcc’s continuous temporal modeling.
+Conclusion
+We introduced StreamOcc, a direct 4D field modeling frame-
+work for vision-based occupancy forecasting. Instead of gen-
+erating future states through autoregressive latent transi-
+tions or motion propagation, StreamOcc learns a continu-
+ous spatio-temporal representation with 4D Gaussian prim-
+itives, enabling direct and flexible occupancy sampling at
+arbitrary timestamps. By decoupling future scene model-
+ing from occupancy prediction, StreamOcc provides an ef-
+ficient alternative for long-term forecasting and supports
+ego-trajectory prediction through a unified scene represen-
+tation. Experiments on Occ3D-nuScenes demonstrate that
+StreamOcc achieves competitive forecasting and planning
+performance with efficient inference. Moreover, the learned
+4D field exhibits strong temporal flexibility by generalizing
+to timestamps beyond the training set.
+Limitations and Future Work. StreamOcc uses a fixed
+primitive budget that cannot adapt to scene complexity,
+while Gaussian-to-voxel sampling becomes more expensive
+at larger scales and resolutions. Evaluation is also constrained
+by discretely annotated frames. Future work will explore
+adaptive primitive allocation, efficient sampling, and denser
+temporal evaluation.
+
+
+Acknowledgments
+This work was supported by the New Generation Artificial
+Intelligence National Science and Technology Major Project
+(No. 2025ZD0124205). It was also supported by the Key Re-
+search and Development Program of Shaanxi Province un-
+der Grant 2024CY2-GJHX-49 and the Industry-University-
+Research Innovation Fund for Chinese Universities under
+Grant 2024HT023.
+References
+Berman, M.; Triki, A. R.; and Blaschko, M. B. 2018. The
+lovász-softmax loss: A tractable surrogate for the optimiza-
+tion of the intersection-over-union measure in neural net-
+works. In Proceedings of the IEEE conference on computer
+vision and pattern recognition, 4413–4421.
+Boeder, S.; Gigengack, F.; and Risse, B. 2025. Gaussian-
+flowocc: Sparse and weakly supervised occupancy estima-
+tion using gaussian splatting and temporal flow. In Proceed-
+ings of the IEEE/CVF International Conference on Computer
+Vision, 24943–24954.
+Chambon, L.; Zablocki, E.; Boulch, A.; Chen, M.; and Cord,
+M. 2025. Gaussrender: Learning 3d occupancy with gaussian
+rendering. In Proceedings of the IEEE/CVF International
+Conference on Computer Vision, 27010–27020.
+Dang, C.; Liu, H.; Bao, J.; An, P.; Tang, X.; Pan, A.; Ma,
+J.; Sun, B.; and Wang, Y. 2026. Sparseworld: A flexible,
+adaptive, and efficient 4d occupancy world model powered
+by sparse and dynamic queries. In Proceedings of the AAAI
+Conference on Artificial Intelligence, volume 40, 3497–3505.
+Du, J.; Zhao, Y.; Guo, Z.; Pan, Y.; Hou, W.; Hao, Z.;
+Zhan, K.; and Chen, Q. 2025. SparseWorld-TC: Trajectory-
+Conditioned Sparse Occupancy World Model. arXiv preprint
+arXiv:2511.22039.
+Feng, T.; Wang, W.; and Yang, Y. 2025. Gaussian-based
+World Model: Gaussian Priors for Voxel-Based Occupancy
+Prediction and Future Motion Prediction. In Proceedings
+of the IEEE/CVF International Conference on Computer Vi-
+sion, 25239–25249.
+Gan, W.; Liu, F.; Xu, H.; Mo, N.; and Yokoya, N. 2025.
+Gaussianocc: Fully self-supervised and efficient 3d occu-
+pancy estimation with gaussian splatting. In Proceedings
+of the IEEE/CVF International Conference on Computer Vi-
+sion, 28980–28990.
+Gu, S.; Yin, W.; Jin, B.; Guo, X.; Wang, J.; Li, H.; Zhang, Q.;
+and Long, X. 2024. Dome: Taming diffusion model into high-
+fidelity controllable occupancy world model. arXiv preprint
+arXiv:2410.10429.
+Hayes, S.; Mohandas, R.; Brophy, T.; Boulch, A.; Sistu,
+G.; and Eising, C. 2025.
+SuperQuadricOcc: Multi-Layer
+Gaussian Approximation of Superquadrics for Real-Time
+Self-Supervised Occupancy Estimation.
+arXiv preprint
+arXiv:2511.17361.
+He, K.; Zhang, X.; Ren, S.; and Sun, J. 2016. Deep residual
+learning for image recognition. In Proceedings of the IEEE
+conference on computer vision and pattern recognition, 770–
+778.
+Huang, Y.; Thammatadatrakoon, A.; Zheng, W.; Zhang, Y.;
+Du, D.; and Lu, J. 2025. Gaussianformer-2: Probabilistic
+gaussian superposition for efficient 3d occupancy predic-
+tion.
+In Proceedings of the computer vision and pattern
+recognition conference, 27477–27486.
+Huang, Y.; Zheng, W.; Zhang, Y.; Zhou, J.; and Lu, J. 2024.
+Gaussianformer: Scene as gaussians for vision-based 3d se-
+mantic occupancy prediction. In European Conference on
+Computer Vision, 376–393. Springer.
+Liao, Z.; Wei, P.; Zhang, R.; Chen, S.; Wang, H.; and Ren, Z.
+2025. I2-world: Intra-inter tokenization for efficient dynamic
+4d scene forecasting. In Proceedings of the IEEE/CVF In-
+ternational Conference on Computer Vision, 25810–25819.
+Liu, H.; Teng, Y.; Lu, T.; Wang, H.; and Wang, L. 2023.
+Sparsebev: High-performance sparse 3d object detection
+from multi-camera videos. In Proceedings of the IEEE/CVF
+international conference on computer vision, 18580–18590.
+Park, J.; Hu, Y.; Peng, C.; Zheng, W.; Kitani, K.; and Zhan,
+W. 2025. S2go: Streaming sparse gaussian occupancy pre-
+diction. arXiv preprint arXiv:2506.05473.
+Shi, Y.; Jiang, K.; Meng, Q.; Wang, K.; Wang, J.; Sun, W.;
+Wen, T.; Yang, M.; and Yang, D. 2025a. COME: Adding
+scene-centric forecasting control to occupancy world model.
+arXiv preprint arXiv:2506.13260.
+Shi, Y.; Zhu, Y.; Han, S.; Jeong, J.; Ansari, A.; Cai, H.; and
+Porikli, F. 2025b. Odg: Occupancy prediction using dual
+gaussians. arXiv preprint arXiv:2506.09417.
+Song, K.; Wu, Y.; Siu, C.; Xiong, H.; and Xu, Q. 2026.
+GraphGSOcc: Semantic-Geometric Graph Transformer with
+Dynamic-Static Decoupling for 3D Gaussian Splatting-based
+Occupancy Prediction. IEEE Transactions on Circuits and
+Systems for Video Technology.
+Sun, Q.; Shu, C.; Zhou, S.; Cheng, R.; Wei, Y.; Yu, Z.; Yang,
+D.; Han, S.; and Chun, Y. 2024. Gsrender: Deduplicated oc-
+cupancy prediction via weakly supervised 3d gaussian splat-
+ting. arXiv preprint arXiv:2412.14579.
+Tian, X.; Jiang, T.; Yun, L.; Mao, Y.; Yang, H.; Wang, Y.;
+Wang, Y.; and Zhao, H. 2023.
+Occ3d: A large-scale 3d
+occupancy prediction benchmark for autonomous driving.
+Advances in Neural Information Processing Systems, 36:
+64318–64330.
+Touvron, H.; Lavril, T.; Izacard, G.; Martinet, X.; Lachaux,
+M.-A.; Lacroix, T.; Rozière, B.; Goyal, N.; Hambro, E.;
+Azhar, F.; et al. 2023. Llama: Open and efficient founda-
+tion language models. arXiv preprint arXiv:2302.13971.
+Van Den Oord, A.; Vinyals, O.; et al. 2017. Neural discrete
+representation learning. Advances in neural information pro-
+cessing systems, 30.
+Wei, J.; Yuan, S.; Li, P.; Hu, Q.; Gan, Z.; and Ding, W.
+2024.
+Occllama: An occupancy-language-action genera-
+tive world model for autonomous driving. arXiv preprint
+arXiv:2409.03272.
+Xu, H.; Peng, P.; Tan, G.; Chang, Y.; Zhao, Y.; and Tian,
+Y. 2025a. Delta-Triplane Transformers as Occupancy World
+Models. arXiv preprint arXiv:2503.07338.
+
+
+Xu, T.; Lu, H.; Yan, X.; Cai, Y.; Liu, B.; and Chen, Y. 2025b.
+Occ-llm: Enhancing autonomous driving with occupancy-
+based large language models. In 2025 IEEE International
+Conference on Robotics and Automation (ICRA), 8434–
+8441. IEEE.
+Yan, Z.; Dong, W.; Shao, Y.; Lu, Y.; Liu, H.; Liu, J.; Wang,
+H.; Wang, Z.; Wang, Y.; Remondino, F.; et al. 2025. Render-
+world: World model with self-supervised 3d label. In 2025
+IEEE International Conference on Robotics and Automation
+(ICRA), 6063–6070. IEEE.
+Yang, Z.; Yang, H.; Pan, Z.; and Zhang, L. 2023. Real-time
+photorealistic dynamic scene representation and rendering
+with 4d gaussian splatting. arXiv preprint arXiv:2310.10642.
+Yu, Z.; Liu, Q.; Wang, W.; Zhang, L.; and Zhao, X.
+2026. SuperOcc: Toward Cohesive Temporal Modeling for
+Superquadric-based Occupancy Prediction. arXiv preprint
+arXiv:2601.15644.
+Zhang, H.; Xue, Y.; Yan, X.; Zhang, J.; Qiu, W.; Bai, D.;
+Liu, B.; Cui, S.; and Li, Z. 2024. An efficient occupancy
+world model via decoupled dynamic flow and image-assisted
+training. arXiv preprint arXiv:2412.13772.
+Zheng, W.; Chen, W.; Huang, Y.; Zhang, B.; Duan, Y.; and
+Lu, J. 2024a. Occworld: Learning a 3d occupancy world
+model for autonomous driving. In European conference on
+computer vision, 55–72. Springer.
+Zheng, W.; Wu, J.; Zheng, Y.; Zuo, S.; Xie, Z.; Yang, L.;
+Pan, Y.; Hao, Z.; Jia, P.; Lang, X.; et al. 2024b.
+Gaus-
+sianad: Gaussian-centric end-to-end autonomous driving.
+arXiv preprint arXiv:2412.10371.
+Zuo, S.; Zheng, W.; Han, X.; Yang, L.; Pan, Y.; and Lu, J.
+2025a. Quadricformer: Scene as superquadrics for 3d seman-
+tic occupancy prediction. arXiv preprint arXiv:2506.10977.
+Zuo, S.; Zheng, W.; Huang, Y.; Zhou, J.; and Lu, J. 2025b.
+Gaussianworld: Gaussian world model for streaming 3d oc-
+cupancy prediction. In Proceedings of the Computer Vision
+and Pattern Recognition Conference, 6772–6781.
