@@ -1,0 +1,846 @@
+Navigate, Don’t Generate: Making AI Mediated
+Access to Public Agricultural Data Citizen-Auditable
+Pranav Dhiran1
+Venkatesan Nadimuthu1
+Vedant Maheshwari1,2
+Raviteja Bommireddy1
+Mitanshu Khandal1∗
+Archy Das1∗
+Anmol Nimmala1∗
+Amit Sheth1,2
+1 AI Institute, University of South Carolina
+2 Indian AI Research Organization
+∗Equal contribution
+Abstract
+Agricultural decisions such as variety selection, fertilizer dosing, and scheme
+eligibility directly affect farmers’ yields and livelihoods. Farmers increasingly turn
+to LLM-based assistants for these high-stakes decisions. However, these systems
+are stochastic, prone to hallucinations, and provide no claim-level provenance for
+their outputs. Retrieval augmentation grounds answers in documents but does
+not enforce structured constraints on eligibility, location, or source validity. We
+present India-Agri-KG, a nationwide knowledge-graph construction system based
+on the Navigate, Don’t Generate paradigm. Ontology-guided LLM agents navigate
+heterogeneous government portals, APIs, and PDFs and propose candidate triples.
+A deterministic verification layer then checks each candidate for source registration,
+schema conformance, referential integrity, location anchoring, and provenance
+before permitting graph mutation. Applying the system across 784 Indian districts,
+the resulting graph contains 14,478 entities and 38,590 relations spanning 26
+agricultural subdomains. An audit of 23,987 factual relations found that all resolve
+to a registered source; 31.5% carry explicit edge-level source metadata, while
+2.6% also include an edge-level access date. The resulting knowledge substrate
+provides a reusable, source-linked foundation for downstream AI systems, while
+maintaining an explicit authority boundary in which LLMs propose knowledge but
+deterministic verification controls what becomes persistent graph state.
+1
+Introduction
+In July 2026, a 67-year-old farmer in Chuzhou, Anhui, followed an AI-generated weed- and pest-
+control plan for his sesame crop after more than a year of receiving useful agricultural advice from the
+system. He applied the recommended treatment by drone across roughly 25 acres; by the following
+day, the sesame seedlings had withered along with the weeds. When he returned to the AI, the system
+attributed the damage to an herbicide contained in its own earlier recommendation Thubron [2026],
+Ofonagoro [2026]. The episode illustrates a broader failure mode of AI-mediated decision support:
+an operational recommendation can appear plausible while providing no reliable path for the user to
+inspect the evidence on which it depends.
+For public-sector AI, this is an accountability problem as much as an accuracy problem. Existing
+mechanisms such as datasheets, model cards, algorithmic impact assessments, and algorithmic
+auditing make datasets, models, and deployment processes more inspectable Gebru et al. [2021],
+Mitchell et al. [2019], Reisman et al. [2018], Veale and Brass [2019], Raji et al. [2020]. Operational
+claims require a complementary property at a finer granularity: claim-level provenance, where an
+individual assertion can be followed to the public evidence from which it originated. We use citizen-
+40th Conference on Neural Information Processing Systems (NeurIPS 2026).
+arXiv:2612.03395v1  [cs.AI]  2 Dec 2026
+
+
+auditable in this sense. Auditability does not imply that the underlying source is correct; it makes the
+claim inspectable, contestable, and correctable.
+Knowledge graphs (KGs) provide a natural substrate for explicit and inspectable knowledge, while re-
+cent LLM–KG systems use language models to extract and organize information from heterogeneous
+sources Negro et al. [2025], Abolhasani et al. [2026]. However, a KG does not by itself establish an
+authority boundary over knowledge creation. If model-generated entities, relations, or normalized
+values can directly become persistent graph state, generation errors can be moved upstream from
+the final answer into the knowledge substrate itself. Recent work has introduced validation and
+evidence traceability, but for public-sector information the central systems requirement remains
+stricter: generative models should help locate and interpret evidence without having unrestricted
+authority to decide what becomes a persistent public fact.
+Indian agriculture makes this problem concrete. Operational information is distributed across more
+than 230 government portals covering pesticide registrations, district contingency plans, soil-health
+recommendations, groundwater assessments, crop calendars, minimum support prices, market prices,
+extension institutions, schemes, and plant-variety records. Existing agricultural systems support
+farmer-query resolution, structured crop knowledge, and AI-mediated advisory Rehman et al. [2023],
+Didwania et al. [2024], Bhensdadia and Bhensdadia [2024], Department of Agriculture and Farmers’
+Welfare, Government of India [2023, 2026], but the underlying public data remain fragmented across
+sources with different interfaces, schemas, identifiers, and geographic resolutions.
+We therefore treat location anchoring and provenance as structural requirements rather than down-
+stream annotations. The 784 Local Government Directory (LGD) districts provide a common
+geographic join layer across otherwise independent datasets, connecting information about crops,
+soil, extension institutions, groundwater, prices, schemes, and plant protection. At the same time,
+provenance is attached to individual relations so that the source of a specific claim remains distin-
+guishable even when an entity accumulates information from multiple public sources. Together, these
+choices support location-aware composition while preserving a direct path from graph assertions
+back to their registered evidence.
+The central research problem is therefore to make fragmented public-sector data operationally
+accessible with LLM agents while limiting their authority over the persistent knowledge used by
+downstream systems. Figure 1 summarizes the two failure modes motivating this design: AI-mediated
+advisory may return operational claims without a user-facing path to their supporting evidence, while
+agentic KG pipelines may allow model-produced content to influence persistent graph state. Our goal
+is not to claim that provenance or validation are absent from prior systems, but to make the authority
+boundary over knowledge creation explicit.
+2
+
+
+We address this with India-Agri-KG and the Navigate, Don’t Generate construction paradigm.
+LLM-directed agents crawl heterogeneous government sources including JavaScript-rendered portals,
+changing page structures, undocumented endpoints, and PDFs guided by predefined ontologies that
+specify what information to locate. Their outputs remain candidates. Persistent graph assertions
+are created only after deterministic checks for registered sources, ontology and class constraints,
+referential integrity, location anchoring, and mandatory provenance; unsupported candidates are
+logged rather than silently converted into graph state. As illustrated in Figure 1, the resulting
+separation places flexible navigation with the LLM while reserving graph mutation for deterministic
+verification.
+Using this design, we construct India-Agri-KG with 14,478 entities and 38,590 relations across 26
+agricultural subdomains and all 784 LGD districts. The resulting knowledge substrate enforces
+location anchoring and requires a registered source during construction, providing traceability and
+structural validity for persisted assertions without claiming that provenance alone guarantees factual
+truth.
+Our contributions are:
+1. Navigate, Don’t Generate. Introduce an explicit authority boundary in which LLMs navi-
+gate and propose candidates, while deterministic checks control persistent graph mutation.
+2. India-Agri-KG. We construct a nationwide agricultural KG with 14,478 entities and 38,590
+relations across 26 subdomains and 784 LGD districts.
+3. Location-anchored integration and provenance audit. The 784 LGD districts provide
+a common geographic join layer across agricultural sources. An artifact audit found that
+all factual relations resolve to registered sources, with 31.5% carrying explicit edge-level
+provenance and 2.6% including edge-level access dates.
+4. Endpoint characterization. Controlled probing of Soil Health Card API reveals input-
+invariant recommendations across settings & enables collection of 4,618 fertilizer records.
+2
+Related Work
+This work intersects three lines of research: AI-mediated agricultural advisory, LLM-assisted
+knowledge-graph construction, and provenance and accountability for AI systems. Prior LLM–
+KG research establishes the complementary roles of language models for interpreting unstructured
+information and knowledge graphs for explicit, inspectable representations Negro et al. [2025], Pan
+et al. [2024]. We review these areas with particular attention to source traceability and the authority
+given to generative models during knowledge construction.
+2.1
+Agricultural Advisory and Claim-Level Traceability
+Prior work has developed several forms of automated agricultural advisory. KisanQRS learns query
+response mappings from large-scale farmer interaction data Rehman et al. [2023], AgriLLM applies
+transformer models to farmer queries Didwania et al. [2024], and ontology-based systems support
+structured crop-specific question answering Bhensdadia and Bhensdadia [2024]. More recently,
+AgriRegion introduces region-aware retrieval for geographically grounded agricultural advice Fanuel
+et al. [2025]. These works address answer quality, domain grounding, or geographic relevance.
+AI-mediated advisory is also increasingly deployed through systems such as Kisan e-Mitra, Bharat-
+VISTAAR, Plantix, IFFCO Kisan, DeHaat, and AgroStar Department of Agriculture and Farmers’
+Welfare, Government of India [2023, 2026], PEAT GmbH, IFFCO Kisan Suvidha Pvt. Ltd., DeHaat
+[2012], ULink AgriTech Pvt. Ltd.. Table 1 summarizes whether we identified, from their public
+interfaces or documentation, a user-facing mechanism linking an individual advisory claim to a
+publicly accessible supporting sources.
+The comparison is intentionally narrow: it does not evaluate answer correctness or internal data
+lineage. It asks whether a recipient can independently follow an operational claim to the evidence
+supporting it.
+3
+
+
+Table 1: Representative AI-mediated agricultural advisory systems in India and support for claim-
+level source traceability.
+System
+Type
+Reach
+Primary role
+Claim-level source link
+Kisan e-Mitra
+Government
+11 languages; national
+Scheme and farmer-
+query assistance
+Not identified
+Bharat-VISTAAR
+Government
+Nationwide
+Location-specific agri-
+cultural advisory
+Not identified
+Plantix
+Private
+10M+ yearly active farm-
+ers
+Crop
+diagnosis
+and
+treatment advice
+Not identified
+IFFCO Kisan
+Cooperative
+Pan-India
+Farm and precision ad-
+visory
+Not identified
+DeHaat
+Private
+12 states
+AI-enabled crop advi-
+sory
+Not identified
+AgroStar
+Private
+12M+ farmers; 12 states
+AI and agronomist ad-
+visory
+Not identified
+Traceability criterion. “Not identified” means that the reviewed public interface or documentation did not expose a user-facing
+link from an individual advisory claim to its supporting source; this does not assess answer correctness or internal data lineage.
+2.2
+LLM-Assisted and Agentic Knowledge-Graph Construction
+LLMs are increasingly used for KG construction, including entity and relation extraction, schema con-
+struction, graph completion, and knowledge fusion Negro et al. [2025], Pan et al. [2024]. KnoBuilder
+uses an LLM agent for autonomous KG construction from unstructured text Chen et al. [2025]; CoDe-
+KG combines coreference resolution and sentence decomposition for relation extraction Anuyah et al.
+[2025]; Huang et al. [2026] use multiple agents for incremental fusion across heterogeneous sources.
+Recent systems increasingly incorporate evidence grounding and provenance. TRACE-KG preserves
+links between graph assertions and supporting document evidence Abolhasani et al. [2026]; AgentCAT
+uses schema-governed extraction while connecting scientific claims to their supporting evidence
+Yang et al. [2026]; and SciGraph-LLM constructs provenance-aware scientific KGs under explicit
+textual-grounding constraints Malashin et al. [2026]. RAGA further combines autonomous KG
+construction with evidence-anchored verification that links knowledge entries to their source text Han
+and Cheng [2026]. These works demonstrate that provenance itself is not new. Our distinction is
+the authority boundary over persistent graph mutation: LLM outputs remain candidates, while graph
+assertions are admitted only through deterministic source, schema, and integrity constraints.
+2.3
+Provenance and Accountability for AI Systems
+Provenance has long been studied as a mechanism for tracing the origin and derivation of data Cheney
+et al. [2009]. In AI, Datasheets for Datasets and Model Cards make properties of datasets and
+models explicit for downstream scrutiny Gebru et al. [2021], Mitchell et al. [2019], while algorithmic
+impact assessments and public-sector governance frameworks address accountability at deployment
+and institutional levels Reisman et al. [2018], Veale and Brass [2019]. Raji et al. further propose
+end-to-end algorithmic auditing for making decisions across the AI development lifecycle reviewable
+Raji et al. [2020]. Claim-level provenance is complementary to these mechanisms: it preserves the
+evidence lineage of an assertion so that the specific claim can be inspected, challenged, or corrected.
+3
+Methodology
+3.1
+System Overview and Construction Invariants
+Our construction pipeline separates two responsibilities: locating candidate information and commit-
+ting persistent knowledge. LLM-directed collection agents perform the former, while a deterministic
+verification layer exclusively controls the latter. A predefined ontology specifies the admissible
+entity classes, predicates, attributes, and source-specific target fields, guiding the agents on what
+information to navigate for and how candidate observations should be represented. The ontology
+therefore constrains the search space without granting the LLM authority to modify either the schema
+or the graph as our approach in Figure 1.
+4
+
+
+We follow the Navigate, Don’t Generate paradigm through three construction invariants:
+1. LLMs propose; they never write. Each LLM call produces only a candidate observa-
+tion, represented as a structured tuple such as (field, value, locator) during source
+navigation or (entity, predicate, object, source) after resolution. The LLM has
+no direct write path to the knowledge graph; every candidate must first pass through the
+deterministic verification layer.
+2. Failures must be explicit rather than silent. If an agent cannot resolve a value because
+of a broken selector, an unmatched entity, an unsupported field, or a document region that
+cannot be mapped reliably to the predefined schema, the candidate is rejected and recorded
+as a coverage gap rather than replaced by a plausible generated value. Missing or unresolved
+information therefore remains explicit rather than being silently converted into graph state.
+3. Provenance is enforced at write time, not added afterward. A registered source identifier,
+source URI, access metadata, and schema-valid assertion are required as part of the graph-
+mutation procedure. Provenance is therefore attached during the same operation that creates
+the relation, rather than being appended retrospectively as optional metadata.
+The resulting authority boundary is explicit: the LLM may interpret heterogeneous source content
+and propose structured observations, but it has authority over neither persistent graph state nor
+the admissible knowledge representation. Only the deterministic verification layer can convert a
+candidate into a graph assertion.
+The architecture consists of two components connected through a single candidate contract:
+• Collection agents: task-specialized, LLM-directed agents that navigate JavaScript-rendered
+portals, changing page structures, undocumented application endpoints, and heterogeneous
+PDFs, returning structured candidates defined by the source-specific ontology.
+• Verification layer: a deterministic, non-LLM gate that evaluates every candidate against
+the registered-source set, schema contract, referential-integrity constraints, and location
+hierarchy before any persistent write is permitted.
+Formally, each resolved candidate is represented as
+c = (entity_id, predicate, object, source_id, locator),
+where locator records the source location from which the candidate was obtained. The verification
+layer implements
+V (c) →{WRITE(c), REJECT(r)},
+where r records the violated constraint. No alternative persistent write path is exposed to the collection
+agents. Thus, all source types share the same mutation boundary despite differences in how candidates
+are discovered, and rejected candidates remain observable through the coverage-gap log rather than
+being silently discarded or regenerated.
+3.2
+Collection Agents
+3.2.1
+JavaScript-Rendered Portal Navigation
+Many Indian government agricultural portals, including pesticide registration lists, KVK directories,
+and GI registers, are single-page applications whose content is inserted into the DOM after client-side
+JavaScript execution. A bare HTTP GET may therefore return only the initial structure. The collection
+agent operates on the post-render DOM, executing the page in a headless browser, waiting for
+network activity to become idle, and providing the DOM to the LLM with a predefined target schema
+(e.g., {active_ingredient, formulation, registration_no, crop, phi_days}).
+The LLM makes three page-level decisions: (i) which pagination or “load more” control to activate,
+(ii) which rows represent data records, and (iii) whether traversal is exhaustive. It produces (field,
+value, element_locator) candidates rather than facts; the locator records the DOM path for
+fingerprinting and human audit.
+5
+
+
+3.2.2
+Structural Resilience Under Portal Drift
+Government portals may restructure their HTML without notice or versioning. During collection, the
+PPQS pesticide list, ICAR-KVK directory, and IP India GI register underwent structural changes,
+making static CSS selectors vulnerable to silent failure or incorrect field association.
+We use element fingerprinting: after successful extraction, the agent stores positional features (DOM
+depth, sibling index, ancestor tag sequence) and a textual similarity signature based on nearby labels
+and value shape. If the original selector fails, the current DOM is searched for the highest-similarity
+match. Recovery events are logged for spot-checking rather than treated as equally trusted extractions.
+We separately handle resource-identifier drift using 37+ district-name aliases in the CRIDA crawler
+to resolve URL changes caused by renaming and administrative reorganization (e.g., gurugram →
+gurgaon/gurgoan; chhatrapati sambhajinagar →aurangabad).
+3.2.3
+Undocumented API Discovery via Network Interception
+The Soil Health Card recommendation engine and AGMARKNET 2.0 dashboard expose data through
+undocumented frontend endpoints. We identify these using the Chrome DevTools Protocol to
+capture XHR/Fetch requests, recovering the endpoint URL, request schema (including GraphQL
+operationName, variables, and query), and headers required for replay.
+We then systematically probe identified endpoints. For the Soil Health Card getRecommendations
+endpoint, which accepts N, P, K, OC, and district context, we used a controlled 2×2 probe across
+20 crop × state combinations at four N/P points: (100,50), (100,5), (250,50), and (250,5).
+All 20/20 combinations produced |∆| < 0.05 kg/ha, indicating output invariance to the supplied
+soil-test inputs and effective dependence on state × crop. This reduced the collection space from state
+× district × soil-values × crop to state × crop, making exhaustive collection of the 4,618-record
+table tractable. The national natural-farming module showed similar behavior.
+3.2.4
+LLM-Directed PDF Navigation
+The corpus includes 576 CRIDA district contingency-plan PDFs, CIB&RC meeting minutes, and
+ICAR-CMFRI landing tables with substantial layout variation, including multi-column tables, in-
+consistent headers, and scanned/OCR’d and born-digital pages. Given a rendered page section
+and predefined target schema (e.g., {major_crops:
+list, soil_type:
+str, narp_zone:
+str}), the agent identifies candidate values.
+Each candidate is passed to an entity resolver, which maps it to an existing registry entity while
+accounting for spelling and local-name variants. Unresolved candidates are never force-mapped; they
+are routed to the coverage-gap log for human review, preserving the no-fabrication invariant.
+3.3
+The Deterministic Verification Layer
+Every candidate generated by any of the four collection agents, independent of source type, is
+processed by the same five-stage, non-LLM verification gate before it can be committed to the
+knowledge graph:
+The five stages enforce separate integrity constraints:
+• Source registration (stage 1) requires every triple to reference a source that has been vetted
+and registered with a resolvable government URL. This prevents the system from accepting a
+source identifier that is not present in the registered source set, including a plausible-looking
+but nonexistent citation produced by an LLM.
+• Schema-contract conformance (stage 2) constrains each entity class to its predefined
+attribute set. An agent therefore cannot introduce an unregistered field that implicitly
+expands the schema, preserving the consistency required for downstream cross-domain
+joins.
+• Referential integrity (stage 3) requires the object of each relation to resolve to an entity that
+already exists in the graph. This prevents dangling references that may appear syntactically
+valid but cannot be resolved during subsequent graph queries.
+6
+
+
+Figure 1: Five-stage deterministic verification pipeline for provenance-aware KG construction.
+• Location anchoring (stage 4) requires entities to be connected to a Location node. This
+maintains a single connected graph structure rather than allowing the construction of 26
+disconnected domain-specific graphs.
+• Write with registered provenance (stage 5) requires the candidate source identifier to
+resolve to the registered source inventory before graph mutation. In the released graph,
+provenance is stored explicitly at the relation level for 31.5% of factual relations, while
+the remainder resolve through entity-level metadata. Per-relation access dates are currently
+available for 2.6% of factual relations.
+Candidates rejected at stages 1–4 are routed to a coverage-gap log rather than being silently discarded.
+This log provides the basis for the coverage gaps, including the 44 post-2022-split districts, 30
+formulation-less pesticide actives, and per-block CGWB assessments. These cases are therefore
+represented explicitly as documented absences rather than as unacknowledged omissions.
+3.4
+Knowledge Graph Schema and Location Anchoring
+Every India-Agri-KG entity must be reachable from a district node, enforced programmatically at
+write time through verification stage 4. The 784 LGD district identifiers serve as the universal join
+key, linking crops, soil, KVK contacts, groundwater status, MSP, mandi prices, and scheme eligibility
+across the 26 otherwise disconnected subdomains. Location anchoring therefore serves both as a
+representation choice and an integrity constraint: it preserves the geographic scope of information
+collected from heterogeneous sources while providing a common join layer across datasets with
+different schemas and identifiers, enabling information from multiple public sources to be composed
+through the same district context rather than connected only at query time.
+3.5
+Provenance Model
+India-Agri-KG records source metadata directly on 31.5% of audited factual relations. The remaining
+68.5% inherit source linkage through the associated entity. An edge-level source URL and access
+date are both available for 2.6% of audited factual relations. While assertion-level provenance is
+established in prior KG representations Negro et al. [2025], our contribution is its enforcement as
+a mandatory condition for graph mutation: candidates without registered provenance cannot be
+written. When a relation carries its own source metadata, auditors can identify the source associated
+with that claim even if the entity has several sources. This distinction becomes important when
+the same entity accumulates claims from different public sources over time. For example, a crop
+may receive its MSP, cultivation location, and plant-protection relations from different government
+records; attaching provenance only to the crop entity would not identify which source supports each
+assertion. Edge-level provenance therefore keeps the audit path attached to the claim itself, while
+making no stronger guarantee that the underlying source or extracted value is factually correct.
+7
+
+
+Figure 2: Downstream use of a source-traced agricultural KG: pre-generation grounding through
+GraphRAG (top) and post-generation symbolic verification of generated claims (bottom). These
+integrations are illustrative.
+3.6
+Empirical Validation of Auditability
+We validate the construction pipeline along four complementary properties: provenance coverage,
+source liveness and content verifiability, claim-level traceability, and cross-domain composition.
+A programmatic audit scans the graph for source attachment on factual relations; a source audit
+probes 20 registered URLs and manually verifies 15 sampled claims against their cited rows; a
+head-to-head study issues the same 45 operational questions, 15 each on pesticide pre-harvest
+intervals, minimum support prices, and groundwater assessments to KG retrieval and a frontier
+LLM and evaluates the granularity of the returned evidence. Finally, we test location anchoring
+by materializing multi-domain profiles for three agroclimatically distinct districts. In a separate
+25-question comparison, 20 Perplexity responses included a URL, and one matched the KG on every
+requested field (Appendix A.1.3).
+These evaluations support a narrower governance claim rather than a general model-accuracy claim.
+All audited factual relations retain source linkage, although provenance strength varies: 31.5% is
+explicit at the edge level and 68.5% is inherited through the corresponding entity. Of 20 sampled
+source URLs, 15 remained live at their original location, and 14 of 15 sampled claims were cleanly
+verifiable at the cited row. On the 45 matched operational questions, KG retrieval exposed a row-
+level locator in 45/45 cases, whereas the LLM exposed none, although it returned portal-level
+URLs for 27/45; this comparison therefore measures traceability rather than answer superiority.
+Location anchoring is further illustrated through Thanjavur, Bikaner, and Golaghat, where a single
+district identifier composes information from seven government sources into cross-domain profiles
+unavailable from any individual portal. Detailed results, including URL drift, formulation ambiguity,
+and remaining coverage gaps, are reported in Appendix A.1.
+4
+Impact Statement
+LLMs are increasingly used in operational settings where unsupported recommendations can carry
+direct economic, safety, and governance consequences. In such settings, the absence of claim-
+level provenance makes errors difficult to inspect, challenge, or correct. Navigate, Don’t Generate
+addresses this problem at the knowledge-construction layer: LLMs navigate heterogeneous public
+sources and propose candidate information, while persistent graph assertions require registered
+provenance and deterministic validation. In Indian agriculture, where public information affects
+roughly 140 million farming households, this creates a source-traceable knowledge substrate for
+location-anchored advisory without treating provenance as a post-hoc feature. More broadly, the
+approach positions auditability as an architectural property of public-sector knowledge infrastructure
+rather than merely a property of the final user interface.
+8
+
+
+The value of the knowledge substrate extends beyond graph construction. As illustrated in Figure 2,
+the KG can support pre-generation grounding: relevant graph assertions and their supporting sources
+are retrieved and supplied to the LLM as structured context, as in knowledge-graph-guided retrieval
+Zhu et al. [2025]. In this setting, provenance matters because unsupported graph assertions can
+propagate directly into the model’s context, whereas a source-traced KG preserves the evidence path
+used for generation.
+The same KG can support post-generation symbolic verification: factual claims in a draft response
+are checked against structured graph assertions before the response is accepted, revised, or flagged,
+following the general role of KG-based retrofitting Guan et al. [2024]. These two placements show
+how a provenance-aware KG can serve as a reusable knowledge layer around downstream AI systems.
+We illustrate these uses rather than experimentally evaluating them in the present work.
+5
+Conclusion
+AI-mediated public services risk creating forms of “black-box governance” in which operational
+claims influence real decisions without a clear path back to the evidence that supports them. We
+presented Navigate, Don’t Generate, a construction paradigm that separates LLM-based navigation
+from persistent knowledge creation: agents locate and propose candidate information, while a
+deterministic verification layer controls graph mutation through source registration, schema integrity,
+location anchoring, and claim-level provenance. Instantiated in India-Agri-KG, this design shows how
+fragmented public agricultural data can be integrated at national scale while preserving an auditable
+lineage for every persisted assertion. More broadly, the work argues that trustworthy public-sector
+AI requires governance mechanisms to be embedded in the knowledge substrate itself: provenance
+should not be added after generation, but enforced as a construction-time property so that downstream
+AI systems remain inspectable, contestable, and accountable.
+6
+Limitations
+Our approach has 2 main limitations. First, the verification layer guarantees provenance and structural
+validity, but not factual correctness. A value may be incorrectly extracted from a source while still
+satisfying the schema and provenance checks; therefore, our guarantees should be interpreted as
+guarantees of traceability rather than truth. Second, the graph is constrained by the quality and
+availability of its underlying public sources. Government records may themselves be incomplete,
+outdated, or incorrect, and some information may not be published or reliably aligned across sources.
+For example, three of the 125 NARP agro-climatic zones cannot be linked to districts because the
+relevant ICAR source does not provide district membership, while ICAR-CRIDA uses a different
+regional taxonomy. In such cases, India-Agri-KG records a coverage gap rather than inferring
+unsupported information.
+7
+Future Work
+Coverage-aware knowledge graphs. Collection coverage remains bounded by what public sources
+expose; the pipeline cannot recover information that is unpublished or available only at insufficient
+geographic or temporal granularity. Future work could make coverage gaps explicit in the knowledge
+graph, distinguishing between unavailable, insufficiently granular, and uncollected information to
+make data availability itself auditable.
+Continuous source monitoring and provenance maintenance. Government sources may change, be
+revised, or be removed after their information has been incorporated into the KG. Future work could
+enable continuous source monitoring and versioned provenance to track changes in source-backed
+claims and maintain their auditability over time.
+Cross-domain generalizability. The Navigate-Don’t-Generate paradigm is currently evaluated
+within Indian agriculture, limiting evidence for its broader applicability. Future work could evaluate
+the approach across other public-sector domains, such as health, welfare, land records, environmental
+regulation, public procurement, and disaster management, to assess its generalizability.
+9
+
+
+References
+Mohammad Sadeq Abolhasani, Yang Ba, Yixuan He, and Rong Pan. Beyond predefined schemas:
+TRACE-KG for context-enriched knowledge graphs from complex documents. arXiv preprint
+arXiv:2604.03496, 2026.
+Sydney Anuyah, Mehedi Mahmud Kaushik, Sri Rama Krishna Reddy Dwarampudi, Rakesh Shiradkar,
+Arjan Durresi, and Sunandan Chakraborty. Automated knowledge graph construction using large
+language models and sentence complexity modelling. In Proceedings of the 2025 Conference
+on Empirical Methods in Natural Language Processing, pages 15515–15539. Association for
+Computational Linguistics, 2025. doi: 10.18653/v1/2025.emnlp-main.783.
+Purvi H. Bhensdadia and C. K. Bhensdadia. An ontology-based intelligent interactive knowledge
+interface for groundnut crop information. International Journal of Advanced Computer Science
+and Applications, 15(11), 2024. doi: 10.14569/IJACSA.2024.01511111.
+Hongbo Chen et al. KnoBuilder: An LLM-agent for autonomous and personalized knowledge graph
+construction from unstructured text. In NORA: The First Workshop on Knowledge Graphs &
+Agentic Systems Interplay, 2025. NeurIPS 2025 Workshop.
+James Cheney, Laura Chiticariu, and Wang-Chiew Tan. Provenance in databases: Why, how, and
+where. Foundations and Trends in Databases, 1(4):379–474, 2009. doi: 10.1561/1900000006.
+DeHaat. DeHaat marketplace: Full-stack agricultural services, 2012. URL https://sti-portal.
+fao.org/innovations/dehaat-marketplace. FAO Science and Technology Innovation Por-
+tal. Serves 1.5M+ farmers across India. Accessed: 2026-08-30.
+Department of Agriculture and Farmers’ Welfare, Government of India. Kisan e-Mitra: AI chatbot
+for farmer queries, 2023. URL https://agriwelfare.gov.in/. Accessed: 2026-08-30.
+Department of Agriculture and Farmers’ Welfare, Government of India. Bharat-VISTAAR: AI-
+powered agricultural advisory platform, 2026. URL https://vistaar.da.gov.in/. Launched
+17 February 2026. Accessed: 2026-08-30.
+Krish Didwania, Pratinav Seth, Aditya Kasliwal, and Amit Agarwal. AgriLLM: Harnessing trans-
+formers for farmer queries, 2024.
+Mesafint Fanuel, Mahmoud Nabil Mahmoud, Crystal Cook Marshal, Vishal Lakhotia, Biswanath
+Dari, Kaushik Roy, and Shaohu Zhang. AgriRegion: Region-aware retrieval for high-fidelity
+agricultural advice, 2025.
+Timnit Gebru, Jamie Morgenstern, Briana Vecchione, Jennifer Wortman Vaughan, Hanna Wallach,
+Hal Daumé III, and Kate Crawford. Datasheets for datasets. Communications of the ACM, 64(12):
+86–92, 2021. doi: 10.1145/3458723.
+Xinyan Guan, Yanjiang Liu, Hongyu Lin, Yaojie Lu, Ben He, Xianpei Han, and Le Sun. Mitigating
+large language model hallucinations via autonomous knowledge graph-based retrofitting. In
+Proceedings of the AAAI Conference on Artificial Intelligence, volume 38, pages 18126–18134,
+2024. doi: 10.1609/aaai.v38i16.29770.
+Chengrui Han and Zesheng Cheng. RAGA: Reading-and-graph-building-agent for autonomous
+knowledge graph construction and retrieval-augmented generation, 2026.
+Ziqiu Huang, Wenli Yang, Xiang Li, and Quan Bai. Multi-source knowledge graph construction
+through LLM-assisted incremental fusion. Intelligent Systems with Applications, 31:200674, 2026.
+doi: 10.1016/j.iswa.2026.200674.
+IFFCO Kisan Suvidha Pvt. Ltd. IFFCO Kisan: Agricultural advisory and agri-tech platform. URL
+https://www.iffcokisan.com. Accessed: 2026-08-30.
+Ivan P. Malashin, Igor S. Masich, Vadim S. Tynchenko, Aleksei S. Borodulin, Andrei P. Gantimurov,
+Vladimir A. Nelyub, and Dmitry A. Martysyuk. SciGraph-LLM: Automatic knowledge graph con-
+struction from scientific papers. In Companion Proceedings of the Nineteenth ACM International
+Conference on Web Search and Data Mining, pages 48–57. Association for Computing Machinery,
+2026. doi: 10.1145/3779211.3793169.
+10
+
+
+Margaret Mitchell, Simone Wu, Andrew Zaldivar, Parker Barnes, Lucy Vasserman, Ben Hutchinson,
+Elena Spitzer, Inioluwa Deborah Raji, and Timnit Gebru. Model cards for model reporting. In
+Proceedings of the Conference on Fairness, Accountability, and Transparency, pages 220–229.
+ACM, 2019. doi: 10.1145/3287560.3287596.
+Alessandro Negro, Vlastimil Kus, Giuseppe Futia, and Fabio Montagna. Knowledge Graphs and
+LLMs in Action: Build AI Systems Using Connected Data. Manning Publications, 2025. ISBN
+9781633439894.
+Joseph Ofonagoro.
+A farmer trusted ai’s advice. it cost him 25 acres of crops.
+TechRepublic,
+August
+2026.
+URL
+https://www.techrepublic.com/article/
+news-farmer-ai-pesticide-advice-crop-loss-china-apac/.
+Published
+August
+13, 2026. Accessed August 31, 2026.
+Shirui Pan, Linhao Luo, Yufei Wang, Chen Chen, Jiapu Wang, and Xindong Wu. Unifying large
+language models and knowledge graphs: A roadmap. IEEE Transactions on Knowledge and Data
+Engineering, 36(7):3580–3599, 2024. doi: 10.1109/TKDE.2024.3352100.
+PEAT GmbH. Plantix: Crop doctor and plant disease identifier. URL https://plantix.net.
+Accessed: 2026-08-30.
+Inioluwa Deborah Raji, Andrew Smart, Rebecca N. White, Margaret Mitchell, Timnit Gebru, Ben
+Hutchinson, Jamila Smith-Loud, Daniel Theron, and Parker Barnes. Closing the ai accountability
+gap: Defining an end-to-end framework for internal algorithmic auditing. In Proceedings of the
+2020 Conference on Fairness, Accountability, and Transparency, pages 33–44. Association for
+Computing Machinery, 2020. doi: 10.1145/3351095.3372873.
+Mohammad Zia Ur Rehman, Devraj Raghuvanshi, and Nagendra Kumar. KisanQRS: A deep
+learning-based automated query-response system for agricultural decision-making. Computers
+and Electronics in Agriculture, 213, October 2023. ISSN 0168-1699. doi: 10.1016/j.compag.2023.
+108180.
+Dillon Reisman, Jason Schultz, Kate Crawford, and Meredith Whittaker. Algorithmic impact
+assessments: A practical framework for public agency accountability. Technical report, AI Now
+Institute, April 2018.
+Rob Thubron.
+Farmer trusted ai after it gave good advice, then it helped wipe out 25
+acres of his crops.
+TechSpot, August 2026.
+URL https://www.techspot.com/news/
+113420-farmer-trusted-ai-after-gave-good-advice-helped.html. Published August
+10, 2026. Accessed August 31, 2026.
+ULink AgriTech Pvt. Ltd.
+AgroStar: AI-led agricultural advisory platform.
+URL https:
+//corporate.agrostar.in/. Serves 12M+ farmers across 12 Indian states. Accessed: 2026-
+08-30.
+Michael Veale and Irina Brass. Administration by algorithm? public management meets public sector
+machine learning. In Algorithmic Regulation, pages 121–149. Oxford University Press, 2019. doi:
+10.1093/oso/9780198838494.003.0006.
+Wei Yang, Zihao Liu, Tao Tan, Xiao Hu, Hong Xie, Lulu Li Xin Li, Jianyu Han, Defu Lian, and Mao
+Ye. AgentCAT: An LLM agent for extracting and analyzing catalytic reaction data from chemical
+engineering literature, 2026.
+Xiangrong Zhu, Yuexiang Xie, Yi Liu, Yaliang Li, and Wei Hu. Knowledge graph-guided retrieval
+augmented generation. In Proceedings of the 2025 Conference of the Nations of the Americas
+Chapter of the Association for Computational Linguistics: Human Language Technologies (Volume
+1: Long Papers), pages 8912–8924. Association for Computational Linguistics, 2025.
+doi:
+10.18653/v1/2025.naacl-long.449.
+11
+
+
+Table 2: Evaluation dimensions used to assess citizen-auditability.
+Eval.
+Property
+Question
+E1
+Provenance coverage
+Do persisted factual relations retain a registered public source?
+E2
+Liveness and verifica-
+tion
+Can the stored source still be reached, and does it contain the cited claim?
+E3
+Traceability
+Can an operational answer be traced to the specific supporting record rather than only to
+a portal?
+E4
+Cross-domain composi-
+tion
+Does location anchoring combine otherwise separate public datasets at district level?
+Table 3: Provenance audit over the released graph.
+Relation category
+Count
+Share
+Source attachment
+Factual: explicit edge provenance
+7,546
+31.5%
+Source stored on relation
+Factual: entity-inherited provenance
+16,441
+68.5%
+Source resolves through entity
+Factual: unsourced
+0
+0.0%
+None
+Structural relations
+14,891
+–
+Inherited topology provenance
+A
+Appendix
+A.1
+Empirical Evaluation: Making Citizen-Auditability Measurable
+The main paper makes a governance claim rather than a general model-quality claim: public-sector
+knowledge can be constructed such that persisted operational claims retain a traceable path to
+their supporting public sources. We evaluate this claim through four complementary tests: (E1)
+provenance coverage, (E2) source liveness and content verifiability, (E3) claim-level traceability,
+and (E4) cross-domain composition. Together, these evaluations test whether the construction
+invariants described in the main paper survive in the released artifact, while separating architectural
+guarantees from empirical properties of the collected data.
+A.1.1
+E1: Provenance Coverage
+We first audit provenance over the canonical knowledge-graph dump. The audit traverses all stored
+relations and checks whether factual relations resolve to a registered source identifier and public URL.
+Relations are separated into factual predicates (e.g., MSP, market price, pesticide pre-harvest interval,
+and groundwater assessment) and structural predicates such as is_a and part_of. The released
+paper reports 38,590 deduplicated relations; the audit traverses 38,878 relations because the current
+dump additionally contains 288 inverse bookkeeping edges.
+Among 23,987 factual relations, 7,546 (31.5%) carry explicit edge-level source metadata, while
+16,441 (68.5%) resolve to a registered source through the corresponding entity. No audited factual
+relation is completely unsourced. The remaining 14,891 relations are structural topology edges and
+are not treated as independent factual claims.
+The distinction between provenance coverage and provenance strength is important. “Zero unsourced”
+follows from the construction gate and should therefore be interpreted as validation of the invariant
+rather than as an empirical discovery. Only 31.5% of factual relations currently satisfy the stronger
+explicit edge-level criterion. Moreover, per-edge access dates are available for 630 factual relations;
+thus only 2.6% of factual relations satisfy the strongest edge + URL + access-date criterion. The cur-
+rent artifact therefore guarantees source reachability more broadly than it guarantees fully versioned
+per-claim provenance.
+A.1.2
+E2: Source Liveness and Content Verifiability
+A stored source is useful for citizen audit only if the evidence remains reachable and the cited
+record supports the corresponding claim. We therefore evaluate both URL liveness and content
+verifiability. Twenty registered source URLs covering multiple graph domains were probed using
+HTTP requests on September 2, 2026. Fifteen returned HTTP 200 directly. Two had undergone
+12
+
+
+Table 4: Source-liveness and content-verification results.
+Outcome
+Count
+Interpretation
+HTTP 200 at original URL
+15/20
+Directly reachable
+Post-collection restructuring
+2/20
+Original URL moved or removed
+Transient timeout / 503
+3/20
+Temporary availability failure
+Clean content match
+14/15
+Claim confirmed at cited source location
+Ambiguous content match
+1/15
+Source locatable; formulation disambiguation required
+Table 5: Tiered traceability on the same 45 operational questions.
+Metric
+KG retrieval
+Claude Sonnet 4.6
+Row-level citation / locator
+45/45
+0/45
+Portal-level URL
+45/45
+27/45
+Specific answer returned
+45/45
+29/45
+PHI answered
+15/15
+6/15
+MSP answered
+15/15
+13/15
+CGWB exact block count
+15/15
+0/15
+Resolvable today via direct URL or locator
+45/45
+0/45
+genuine post-collection restructuring (HTTP 404/410), while three experienced transient timeout or
+503 behavior.
+We separately sampled 15 factual claims and manually checked the cited source location. Fourteen
+matched the corresponding source row cleanly. One pesticide case was locatable but ambiguous
+because adjacent rows represented different formulations with different pre-harvest intervals. We
+therefore report 14/15 cleanly verified claims rather than treating the sample as perfect verification.
+The two restructured sources also illustrate why the system stores a locator in addition to a URL. For
+the pesticide meeting-minute cases, the original landing page changed after collection, but the stored
+registration-committee identifier still allows the relevant record to be recovered through the archive.
+Auditability therefore depends not only on URL presence but on retaining enough source context to
+relocate evidence after portal drift.
+A.1.3
+E3: Head-to-Head Traceability
+We next test the distinction between producing an answer and producing an auditable answer. We
+construct 45 operational questions spanning three high-consequence categories: 15 pesticide pre-
+harvest interval (PHI) questions, 15 minimum-support-price (MSP) questions, and 15 groundwater-
+assessment questions. The same questions are issued to two systems:
+1. KG retrieval, which returns the stored answer together with its source identifier, URL, and
+record locator; and
+2. Claude Sonnet 4.6, prompted to answer from its available knowledge and provide the
+specific government source that a recipient could use to verify the answer.
+The comparison evaluates traceability granularity, not whether KG retrieval is more accurate than an
+LLM. Because the questions were sampled from facts represented in the KG, its answer availability
+and factual agreement with its own source are tautological and should be interpreted as retrieval
+rather than model performance.
+The strongest difference appears at row-level traceability. Claude provided a government portal
+or homepage in 27/45 cases, showing that the comparison is not simply “cited” versus “uncited.”
+However, none of the 45 responses contained a record-level locator sufficient to recover the exact
+supporting row. KG retrieval returned such a locator for all 45 cases. Thirty remained directly
+reachable at their stored URL and 15 PHI cases remained recoverable through the stored RC identifier
+after the original page drifted.
+Claude also behaved responsibly in several cases by declining rather than fabricating an answer. It
+answered 29/45 questions overall, including 6/15 PHI and 13/15 MSP questions. Among the 13
+13
+
+
+Table 6: Illustrative cross-domain profiles produced through a shared district identifier.
+Dimension
+Thanjavur
+Bikaner
+Golaghat
+Agroclimate
+Irrigated delta
+Hyper-arid
+High-rainfall NE
+Groundwater
+0/9 safe taluks
+3/8 safe blocks
+8/8 safe blocks
+Problem soil
+Saline
+Saline / sandy
+Acidic
+Market
+vs.
+MSP
+Rice: +Rs. 1,059
+–
+Maize: –Rs. 210
+Example PHI
+36 days
+40 days
+36 days
+Sources
+joined
+7
+7
+7
+MSP questions it attempted, 10 were within the evaluation tolerance of ± Rs. 200/qtl (77%) . On
+groundwater questions, it sometimes recovered the correct qualitative condition but did not provide
+the exact block-level counts. These observations reinforce that this experiment measures evidence
+traceability rather than demonstrating that structured retrieval universally outperforms an LLM.
+Perplexity comparison.
+We compared Perplexity responses with read-only Neo4j query results
+for 25 questions, five each for Chittoor, Pune, Solapur, Nashik, and Nagpur. One response matched
+the KG on every requested field, six were partial matches, three disagreed, and 15 were unanswered
+or incomplete. Twenty responses included a URL. On all ten questions about market prices on 20
+August 2026, Perplexity linked to Agmarknet but supplied none of the requested minimum, median,
+or maximum prices. The KG returned values for all 25 questions, although none of these outputs
+included a record locator. We scored agreement against the stored KG values without independently
+verifying their factual accuracy.
+A.1.4
+E4: Cross-Domain Composition Through Location Anchoring
+Finally, we test whether the LGD district anchor serves as a usable join key across independently
+published public datasets. We materialize cross-domain profiles for three districts selected to span
+contrasting agroclimatic settings: Thanjavur (Tamil Nadu), Bikaner (Rajasthan), and Golaghat
+(Assam). Each profile combines information from seven government sources across crops, soil,
+climate, groundwater, market/MSP information, pesticide PHI, fertilizer recommendations, and KVK
+extension information.
+The value of the join is not merely that several attributes appear on one card. Independent sources
+can reveal relationships that no single portal exposes. In Thanjavur, the crop profile associated with
+an irrigated rice-growing delta is qualified by a groundwater assessment showing no safe taluks in the
+evaluated table. In Bikaner, groundwater stress and saline/sandy soils jointly expose two independent
+constraints on irrigation expansion. In Golaghat, groundwater conditions are favorable while the
+observed maize market price is Rs.210/qtl below the corresponding MSP. These observations emerge
+only when independent government records are joined through the same district identifier.
+The composition mechanism is general, but current coverage is not uniform: 740 of 784 districts
+have sufficiently dense multi-domain profiles, while 44 districts remain thin or incomplete. The three
+districts above are therefore demonstrations of the join mechanism rather than evidence that every
+district currently has equivalent coverage.
+A.2
+What the Evaluation Establishes
+Table 7 summarizes the relationship between the paper’s main claims and their empirical support.
+These evaluations support a graded claim of citizen-auditability rather than an absolute claim of truth.
+The graph contains no completely unsourced factual relations under the current audit, but only 31.5%
+currently store provenance explicitly at the relation level and only 2.6% satisfy the strongest edge-level
+URL-plus-access-date criterion. Direct source URLs also drift over time, although stored locators
+preserve recoverability in the evaluated cases. Finally, the head-to-head study tests traceability rather
+than general answer quality, and the cross-domain demonstration covers three districts rather than all
+possible district profiles.
+14
+
+
+Table 7: Summary of claims, evaluations, and observed results.
+Eval.
+Claim tested
+Observed result
+E1
+Provenance is enforced during construction
+0 unsourced factual relations; 31.5% explicit edge-level
+provenance
+E2
+Stored evidence remains auditable
+15/20 URLs directly live; 14/15 sampled claims cleanly
+verified
+E3
+Record locators returned on 45 KG-derived questions
+KG retrieval returned a row-level locator in 45/45 cases
+and Claude in 0/45 cases.
+E4
+Location anchoring enables cross-domain composition
+Seven public sources joined in each of three contrasting
+district demonstrations
+15

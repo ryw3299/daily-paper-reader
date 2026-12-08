@@ -1,0 +1,1220 @@
+Title: An Intention and Interaction-Driven Fast-Slow Decision-Making System for Autonomous Driving Under Human Uncertainty
+
+URL Source: https://arxiv.org/pdf/2612.09686v1
+
+Published Time: Tue, 08 Dec 2026 03:47:23 GMT
+
+Number of Pages: 13
+
+Markdown Content:
+> 1
+
+# An Intention and Interaction-Driven Fast-Slow Decision-Making System for Autonomous Driving Under Human Uncertainty 
+
+Hai Lin, Shiyu Fang, Jiarui Zhang, Zhoudong Yan, Yiming Cui, Peng Hang, and Jian Sun 
+
+Abstract —As autonomous driving technology matures and enters commercial deployment, expectations of autonomous ve-hicles are expanding beyond safe point-to-point transportation to include responsiveness to passengers’ personalized needs. However, accommodating passenger preferences while maintain-ing appropriate interactions with other road users remains a challenge, highlighting the need to integrate intention-driven and interaction-driven decision-making. To address this challenge, this paper proposes an intent-conditioned fast–slow decision-making framework that integrates large language model (LLM) reasoning with Bayesian games to unify intention understanding and interactive decision-making. The slow system processes scene information, motion histories, and passenger instructions, map-ping passenger preferences and surrounding-vehicle intentions to driving-style parameters and probability distributions over behavioral types. Conditioned on these outputs, the fast system jointly optimizes lateral maneuvers and longitudinal acceleration under safety and motion constraints. Intention-inference eval-uations, multi-scenario comparative and ablation studies, and passenger-instruction response experiments demonstrate that the proposed framework improves task success and traffic efficiency while maintaining safety and ride comfort, and adapts driving strategies to changing passenger requests and surrounding-vehicle behavior. The effectiveness of the system is confirmed in field interactions in Tongji Smart Town. The code is publicly available at https://github.com/RedwhiskeredBulbul/llmgame. 
+
+Index Terms —Autonomous driving, Bayesian game, driving intention, fast–slow decision-making, large language model. 
+
+I. I NTRODUCTION 
+
+# RECENT advances in autonomous driving have substan-tially improved road safety, traffic efficiency, and mo-bility services [1]–[3]. As driving automation advances to higher levels, the human role gradually shifts from active driver to passenger, requiring autonomous vehicles not only to execute driving tasks safely but also to understand the intent-based driving-behavior requirements conveyed in pas-sengers’ natural-language requests and adapt their behavior accordingly [4]. A central challenge is that the autonomous driving behavior be understandable and safe to other traffic participants.The passenger requests can not push the autono-mous driving behavior beyond reasonable bound. Achieving this balance requires the decision-making system to cou-                            
+
+> This work was supported in part by the Interdisciplinary Disciplines Break-through Plan of the Ministry of Education of China (No. JYB2025XDXM123) and the National Natural Science Foundation of China (52125208, 52302502). S. Fang, J. Zhang, P. Hang and J. Sun are with the Key Laboratory of Road and Traffic Engineering of the State, Ministry of Education, Tongji University, Shanghai 201804, China. (e-mail: linhai0819@tongji.edu.cn; fangshiyu@tongji.edu.cn; zjr0915@tongji.edu.cn; yanzd@tongji.edu.cn; yim211@tongji.edu.cn; hangpeng@tongji.edu.cn; sun-jian@tongji.edu.cn) Corresponding author: Shiyu Fang
+
+ple interaction-driven decision-making with intention-driven decision-making. Autonomous-driving decision-making requires both inter-action with other road users and an understanding of the intentions underlying driving behavior. Existing approaches broadly include rule-based, learning-based, and game-theoretic methods. Rule-based methods explicitly encode behavioral logic and safety conditions, as exemplified by formal safety frameworks such as Responsibility-Sensitive Safety (RSS) [5], but their adaptability depends on predefined rules and as-sumptions. Learning-based methods, particularly deep rein-forcement learning, acquire flexible driving policies through interaction with the environment [6], although generalization and interpretability remain challenges. Moreover, prediction– planning pipelines that treat surrounding-vehicle trajectories as fixed inputs may inadequately capture how ego-vehicle actions influence others’ responses [7], [8]. These limitations motivate interaction-driven decision-making that explicitly ac-counts for the mutual influence among traffic participants. Game theory provides a principled foundation for interaction-driven decision-making by jointly modeling ego-vehicle strate-gies and surrounding-vehicle responses. Noncooperative and leader–follower games capture strategic dependencies in in-teractive driving [9], while social value orientation accounts for heterogeneous preferences [7]. Bayesian games further incorporate uncertainty over behavioral types into decision-making and trajectory planning [10]. Efficient dynamic-game solvers, learned behavioral priors, and scalable planning under intentional uncertainty extend the capabilities of this frame-work [11]–[13]. These advances strengthen the ability to anticipate how surrounding vehicles respond to ego-vehicle actions. Nevertheless, game-theoretic decisions depend on util-ity parameters and behavioral beliefs. Generating personalized driving behavior based on passenger requests and observed driving behavior remains challenging, limiting the effective integration of intention understanding with interaction-driven decision-making. Intention-driven decision-making addresses a complemen-tary requirement: understanding passengers’ goals and sur-rounding drivers’ intentions, and using this understanding to guide driving behavior. Large language models (LLMs) offer a promising foundation through their natural-language understanding, contextual knowledge, and reasoning capabil-ities [14]–[16]. Semantic reasoning approaches, represented by Drive Like a Human and DiLu, support driving-scene understanding and context-aware decision reasoning [17], [18], while Drive as You Speak connects natural-language passen-ger requests with driving behavior [4]. Language-to-action methods further link semantic understanding with execution: arXiv:2612.09686v1 [cs.RO] 6 Dec 2026 2
+
+GPT-Driver formulates motion planning as language mod-eling [19], DriveGPT4 integrates visual and textual infor-mation for interpretable driving [20], and SimLingo investi-gates language–action alignment in closed-loop driving [21]. Together, these studies advance the translation of semantic intentions into driving behavior. To connect intention-driven reasoning with continuous execution, hierarchical architectures have also been developed. VLM-MPC, LanguageMPC, and on-board LLM–MPC systems couple semantic reasoning with constrained control [22]–[24], while LLM-guided fast–slow reinforcement learning and parallel Actor–Reasoner architec-tures coordinate relatively slow reasoning with faster action generation [25], [26]. These advances improve the connec-tion between intention understanding and executable behavior. However, intention-guided ego-vehicle actions also influence surrounding drivers’ responses, which subsequently affect the feasibility and realization of the original intentions. Explicitly incorporating this reciprocal influence into intention-guided optimization remains an unresolved challenge in integrating intention-driven and interaction-driven decision-making. Based on the above analysis, integrating intention reason-ing with closed-loop interaction remains challenging for au-tonomous driving systems. First, interaction-driven decisions operate at millisecond timescales, whereas intentions emerge, evolve, and become observable over seconds. This temporal mismatch hinders their integration into a unified decision loop. Second, the lack of an effective and controllable mapping from intention-driven decision-making to interactive-driven decision-making limits the ability of inferred intentions to guide interactive decision-making and planning. To bridge this gap, this paper proposes a fast–slow autonomous driving decision-making framework that inte-grates LLM-based intention reasoning with a parameterized Bayesian–Stackelberg game. In the slow system, real-time scene information, motion histories, and passenger instructions are combined with a static prompt to form the LLM input. The LLM then jointly infers (i) passenger preference parameters for safety, efficiency, and comfort, and (ii) intention-type be-liefs, represented as probability distributions over the possible types of key surrounding vehicles. In the fast system, these preference weights and type beliefs parameterize a Bayesian– Stackelberg game that evaluates intention-dependent expected utilities and jointly determines discrete lateral discrete actions and longitudinal continuous acceleration under the parameters and distribution provided by the LLM. At the execution level, a Stanley controller tracks the trajectory, thereby ensuring dynamic feasibility and temporal smoothness of execution. The main contributions of this paper are summarized as follows: 1) An intent-conditioned fast–slow architecture is proposed to asynchronously couple intention reasoning with inter-active decision-making, which enables decision-making and planning to achieve real-time, feasible, and effective control under intent guidance. 2) A slow LLM intention-reasoning module, which pro-vides computational inputs for interactive decision-making, jointly interprets passenger requests and surrounding-vehicle intentions through an accurate and effective intention-to-parameter mapping and prompts based on real-time information. 3) A fast Bayesian–Stackelberg game ensures that intent-conditioned actions remain rational, predictable, and socially legible under incomplete information, balancing in-cabin preferences with out-cabin interaction consis-tency. The remainder of this paper is organized as follows. Sec-tion II formulates the interactive driving problem. Section III presents the proposed framework. Section IV presents the experimental setup and results. Finally, Section V concludes this paper. II. P ROBLEM FORMULATION 
+
+Consider an autonomous ego vehicle making decisions in interactive traffic, where passenger preferences must be accommodated while accounting for surrounding-vehicle re-sponses. The problem involves two complementary forms of human intention. Passenger intentions describe desired driving behavior and can be communicated through natural-language instructions. Surrounding-driver intentions, in contrast, are not directly observable. Given passenger instructions, traffic observations, and road information, the objective is to generate driving behavior that reflects passenger preferences and appro-priately handles vehicle interactions and driving tasks under physical and safety constraints. The overall task is expressed as 
+
+π : Ik 7 −→ (d0,k , Γ0,k , u0,k ) , (1) where Ik denotes the available information, d0,k is the behavioral decision, Γ0,k is the reference trajectory, and u0,k 
+
+is the vehicle control input. The mapping π represents the complete decision-making, planning, and control process. At decision step k, the ego vehicle, indexed by 0, operates among observable surrounding vehicles Nk = {1, . . . , N k}.The state of vehicle i ∈ { 0} ∪ N k is 
+
+xi,k =
+
+h
+
+pxi,k , p yi,k , v xi,k , v yi,k , ψ i,k , a i,k , ℓ i,k 
+
+i⊤
+
+, (2) where the components denote position, velocity, heading, acceleration, and lane index, respectively. The observable traffic state is 
+
+sk = {xi,k }i∈{ 0}∪N k . (3) The information available to the ego vehicle is 
+
+Ik = {H k, Mk, q k} , (4) where Hk contains recent traffic observations, Mk de-scribes road geometry and navigation requirements, and qk
+
+is the latest natural-language passenger instruction. III. I NTENT -C ONDITIONED FAST –S LOW 
+
+DECISION -M AKING SYSTEM 
+
+A. Overall Architecture 
+
+To combine the semantic reasoning capabilities of LLMs with the real-time requirements of vehicle control, this paper proposes an intent-conditioned fast–slow cooperative decision-making framework. The framework operates asynchronously: 3Human 
+
+Instruction 
+
+Runtime Description 
+
+Parameter Dictionary 
+
+Scenario 
+
+LLM 
+
+CoT 
+
+Reasoning  Type 
+
+Beliefs 
+
+Concat 
+
+Vehicle 
+
+Kinematics 
+
+Trajectory 
+
+Generator 
+
+Candidate 
+
+Trajectories     
+
+> Leader ego optimize
+> Follower type responds Belief -
+> expected
+> evaluation
+> JE(J) ·
+
+Slow System 
+
+Fast System 
+
+> Bayesian-Stackelberg approximation
+
+Branch 
+
+selection 
+
+Style 
+
+Parameters 
+
+Stanley Controller Action 
+
+Concat  
+
+> Fig. 1. Overall architecture of the proposed intent-conditioned fast–slow decision-making framework. The slow system supplies bounded style parameters and behavioral-type beliefs; the fast system evaluates candidate trajectories through a Bayesian–Stackelberg approximation and executes the selected action.
+
+the slow system independently updates intention-reasoning results, producing bounded model parameters and intention-type beliefs. At each planning step, the fast system reads the latest valid outputs to update the desired speed, lane-change geometry, safety thresholds, and utility weights, and constructs lane-keeping, partial-probing, and complete lane-change candidate branches. After safety filtering, it solves the longitudinal interaction for each feasible branch and selects the one with the highest expected utility for trajectory tracking. 
+
+B. Slow System: A LLM intention parameter inference module 
+
+The slow system jointly interprets passenger requests and surrounding-vehicle intentions through interaction-object se-lection, scene encoding, and structured prompting, converting semantic outputs into bounded model parameters and type beliefs for the fast system. To limit the game size while preserving critical interactions, a two-stage selection strategy prioritizes lane topology and supplements it with spatiotem-poral conflicts. First, the nearest preceding vehicle in the current lane and the nearest preceding and following vehicles in each adjacent candidate lane are retained. If the selected set remains below the model capacity, vehicles whose predicted trajectories approach the ego path within a specified horizon are added, prioritized by their first hazardous-entry time and minimum predicted distance. Vehicle centers and corners are jointly projected onto lane centerlines to stabilize selection during lane crossing. The resulting game set is 
+
+Kgame  
+
+> k
+
+= Trunc Ng
+
+
+
+Klane  
+
+> k
+
+∪ K spatiotemporal 
+
+> k
+
+
+
+, Ng = 5 .
+
+(5) This strategy preserves explicit traffic-topology relation-ships. The selected set is shared by the slow and fast systems for intention reasoning and interaction-game solving, respec-tively. For each selected vehicle i, its relative state is expressed in a Frenet frame defined by the current lane: 
+
+∆si,k = si,k − s0,k ,
+
+∆li,k = li,k − l0,k ,
+
+∆vi,k = vi,k − v0,k .
+
+(6) The system maintains a five-frame history, 
+
+Hk = {x0,k −h, ok−h}HL−1 
+
+> h=0
+
+, HL = 5 , (7) where ok contains vehicle identifiers, motion states, lane indices, and relative Frenet coordinates. The history maintains vehicle identity across asynchronous updates, while the latest relative states provide the primary numerical prompt inputs. To limit prompt length, the three nearest vehicles are selected from the game set: 
+
+KLLM  
+
+> k
+
+= TopK i∈K game 
+
+> k
+
+
+
+−
+
+q
+
+∆s2 
+
+> i,k
+
++ ∆ l2
+
+> i,k
+
+, 3
+
+
+
+. (8) Each target vehicle is encoded as ei,k =[lane( i, k ), ∆si,k , ∆li,k , ∆vi,k ], describing its relative lane, 4Observe 
+
+> Scenario
+> Descriptor
+> Human
+> Instruction
+> Runtime Description
+> System
+> Prompts
+> Parameter Dictionary
+> Static Reference
+
+Large Language Model  
+
+> with Chain -of -Thoughs
+> Fast
+> System
+
+Prompt Generator 
+
+> Type Beliefs
+
+P(θ) P(θ) 
+
+> Style Parameters
+
+Current 
+
+Frame  
+
+> Fig. 2. Structured scene encoding and prompt construction in the slow system. Runtime information and static references support joint inference of passenger-style parameters and surrounding-vehicle type beliefs.
+
+interaction geometry, and motion tendency independently of global coordinates. The structured prompt combines a static instruction block with a runtime information block: 
+
+Ik =
+
+h
+
+T sys ;
+
+T run 
+
+upass  
+
+> k
+
+, v 0,k , a 0,k , {ei,k }i∈K LLM 
+
+> k
+
+ i 
+
+.
+
+(9) The static block specifies the autonomous-driving strategy role, baseline style library, surrounding-vehicle type defini-tions, safety parameter ranges, and JSON output schema. The runtime block contains the current passenger instruction, ego motion state, and selected vehicle encodings. Separating fixed rules from the dynamic scene keeps the input compact while providing consistent semantic constraints for both intention-reasoning tasks. The LLM first maps the passenger instruction to a driving style zk ∈ { Aggressive , Normal , Conservative } and predicts adjustments around the corresponding baseline parameters. For each style, the parameter dictionary stores calibrated baseline values and admissible ranges. The resulting parameters are 
+
+ρk = clip   ¯ρ(zk) + ∆ ρk, ρmin , ρmax  . (10) The parameter vector includes 
+
+ρk = v+0,k , T lc ,k , d safe ,k , κ TTC ,k ,ws,k , w e,k , w c,k , . . . ⊤, (11) where v+0,k and Tlc ,k adjust the desired speed and lane-change duration, respectively; dsafe ,k and κTTC ,k regulate safety margins; and ws,k , we,k , and wc,k weight safety, ef-ficiency, and comfort. The desired speed is computed as 
+
+vdes =
+
+
+
+vAV max + v+0,k 
+
+
+
+cv,k , (12) where cv,k is the style-dependent speed coefficient. Passen-ger requests can therefore jointly influence vehicle motion, lane-change geometry, safety filtering, and game utility, while all parameters remain within prevalidated ranges. Meanwhile, the LLM returns a belief distribution over Θ = 
+
+{Yield , Normal , Force } for each selected surrounding vehicle: 
+
+pi,k = [ pYi,k , p Ni,k , p Fi,k ]⊤,
+
+pi,k ≥ 0, 1⊤pi,k = 1 . (13) Each type corresponds to fixed motion parameters and utility weights, and the type beliefs probabilistically weight the corresponding responses. The LLM can only select or adjust parameters within verified ranges and response-model sets; it cannot generate arbitrary accelerations or bypass safety checks. Intention reasoning runs asynchronously in an independent thread, with queries issued only when the triggering conditions are satisfied and the LLM is idle. Invalid vehicle outputs default to the Normal type, while invalid passenger fields retain the latest valid parameters or use the Normal profile before the first valid response. The fast system continuously reads the latest valid results, preventing LLM inference latency from blocking planning. 
+
+C. Fast System: A Byesian–Stackelberg game-theoretic inter-active decision-making module 
+
+The fast system receives the driving-style parameters and surrounding-vehicle type probabilities supplied by the slow system and jointly determines lateral maneuvers and longitu-dinal acceleration under safety and motion constraints. The fast system constructs a branch set Bk containing multiple lateral maneuver options based on the current lane, navigation candidate lanes, and lane-change state. Discrete lateral deci-sions are represented by a finite set of geometric branches, with continuous longitudinal acceleration optimized separately for each branch. This avoids directly solving a mixed-integer nonlinear program while retaining continuous speed control. For a target-lane branch b, the lane-change length is de-termined by the ego speed and the corresponding parameters supplied by the slow system: 
+
+Lb = clip( v0,k Tlc ,k , L min , L max )
+
+· clip 
+
+ dlane 
+
+L∆
+
+, 0, 1
+
+
+
+, (14) 5
+
+where Tlc ,k is the lane-change duration parameter and dlane 
+
+is the available longitudinal distance. A cubic Hermite curve describes the lateral path: 
+
+yb(ℓ) = c3ℓ3 + c2ℓ2 + c1ℓ + c0, 0 ≤ ℓ ≤ Lb, (15) subject to 
+
+yb(0) = 0 , y′
+
+> b
+
+(0) = 0 ,yb(Lb) = rbytar , y′
+
+> b
+
+(Lb) = tan( rb∆ψtar ), (16) where rb controls the extent of the lateral maneuver, and 
+
+ytar and ∆ψtar denote the target lateral offset and heading difference, respectively. The curve is sampled at 0.2 m inter-vals and connected to the target-lane centerline to form the geometric path Γgeo  
+
+> b
+
+.Before interaction-game solving, predicted surrounding-vehicle trajectories are densified, and geometric conflicts are detected using vehicle dimensions and relative headings. Branches that violate safety-envelope constraints are dis-carded, yielding the feasible set Bfeas  
+
+> k
+
+. This allows passenger preferences to adjust safety margins within admissible ranges while preserving explicit path-feasibility checks. For each feasible path, type-conditioned longitudinal roll-outs are constructed. Vehicle motion along the path follows 
+
+sj+1 = sj + vj ∆tj + 12 aj ∆t2 
+
+> j
+
+,vj+1 = vj + aj ∆tj ,
+
+(17) subject to amin ≤ aj ≤ amax and 0 ≤ vj ≤ vmax . Here, 
+
+sj , vj , and aj denote the longitudinal path coordinate, speed, and acceleration at planning node j, respectively, and ∆tj is the interval between consecutive nodes. Driving performance is evaluated through safety, efficiency, and comfort rewards. For surrounding vehicle i of type θ,safety at node j of branch b is evaluated using time to collision (TTC) and the arrival-time difference at the conflict point (TTCP): 
+
+Rb,θ  
+
+> safe ,i,j
+
+= max 
+
+
+
+TTC b,θ i,j , TTCP b,θ i,j 
+
+
+
+. (18) The type beliefs supplied by the slow system determine the expected safety reward for each interaction object, and the minimum across objects defines branch safety: 
+
+Rb 
+
+> safe ,j
+
+= min 
+
+> i∈K game
+> k
+
+X
+
+> θ∈Θ
+
+pθi,k Rb,θ  
+
+> safe ,i,j
+
+. (19) Thus, branch safety is governed by the most critical interac-tion object while accounting for its possible behavioral types. Efficiency is measured by Rb 
+
+> eff ,j
+
+= vj , and comfort is defined as 
+
+Rb 
+
+> comf ,j
+
+= −
+
+q
+
+(aj − aj−1)2 + ε, (20) penalizing acceleration changes between consecutive plan-ning nodes, where ε > 0 is a smoothing term. Based on these rewards, the ego vehicle is modeled as the Stackelberg leader and the key surrounding vehicles as followers with unknown types, combining leader–follower interaction modeling [9] with a Bayesian representation of behavioral uncertainty [10]. The ego decision consists of a lateral branch b ∈ Bfeas  
+
+> k
+
+and its longitudinal acceleration sequence ab = [a1, . . . , a Nr ]⊤, where Nr is the number of planning nodes. Let Ab denote the set of acceleration sequences satisfying (17) and the associated speed and ac-celeration constraints. For a given ego decision (b, ab), surrounding vehicle i of type θ selects its response acceleration according to 
+
+a∗,θ i (b, ab) ∈ arg max 
+
+> a∈A θi
+
+Jθi (a; b, ab), (21) where Aθi is the type-dependent discrete acceleration set, and the follower utility is 
+
+Jθi (a; b, ab) = ws,θ Rsafe ,i + we,θ Reff ,i 
+
++ wc,θ Rcomf ,i . (22) The rewards are evaluated from the predicted motion un-der the candidate follower acceleration a and ego decision 
+
+(b, ab). Different types use different motion parameters and utility weights, producing distinct responses to the same ego maneuver. Let θ = [θi]i∈K game  
+
+> k
+
+denote the joint type vector. The corresponding follower responses are collected as 
+
+a∗−0(θ; b, ab) = 
+
+h
+
+a∗,θ i 
+
+> i
+
+(b, ab)
+
+i
+
+> i∈K game
+> k
+
+. (23) For a given type realization and its responses, the ego branch utility is 
+
+Jb
+
+ ab, a∗−0(θ; b, ab); wk
+
+
+
+=
+
+> Nr
+
+X
+
+> j=1
+
+e−λt j
+
+
+
+ws,k Rb, θ 
+
+> safe ,j
+
++ we,k Rb
+
+> eff ,j
+
++ wc,k Rb
+
+> comf ,j
+
+
+
+,
+
+(24) where wk = [ ws,k , w e,k , w c,k ]⊤ contains the passenger-preference weights supplied by the slow system, tj is the prediction time at node j, and λ is the temporal discount parameter. For a given joint type realization, safety is defined as 
+
+Rb, θ 
+
+> safe ,j
+
+= min 
+
+> i∈K game
+> k
+
+Rb,θ i 
+
+> safe ,i,j
+
+, (25) using each vehicle’s type-conditioned response without probability weighting. Assuming conditional independence of surrounding-vehicle types given the observed information, the probability of a joint type realization is the product of the individual type probabil-ities. Accordingly, the overall ego decision is formulated as 
+
+(b∗
+
+> k
+
+, a∗
+
+> k
+
+) ∈ arg max 
+
+> b∈B feas
+> k
+> ab∈A b
+
+X
+
+> θ∈Θk
+
+ Y
+
+> i∈K game
+> k
+
+pθi
+
+> i,k
+
+
+
+· Jb
+
+ ab, a∗−0(θ; b, ab); wk
+
+ ,
+
+(26) where Θk is the joint type space of the key surround-ing vehicles. This formulation selects the feasible lateral branch and longitudinal acceleration sequence with the high-est expected utility while accounting for type-dependent surrounding-vehicle responses. Directly solving (26) requires evaluating multiple lateral branches and joint type combinations. To reduce computa-tional cost, the fast system adopts a one-round approximation 6
+
+that combines within-branch longitudinal optimization with utility comparison across branches. For each feasible branch b,the lateral path is fixed, and the previously defined probability-weighted safety reward Rb 
+
+> safe ,j
+
+is used to optimize the longi-tudinal acceleration sequence: 
+
+a∗ 
+
+> b
+
+= arg max 
+
+> ab∈A b
+> Nr
+
+X
+
+> j=1
+
+e−λt j
+
+
+
+ws,k Rb
+
+> safe ,j
+
++ we,k Rb 
+
+> eff ,j
+
++ wc,k Rb
+
+> comf ,j
+
+
+
+.
+
+(27) The utility weights are validated before optimization. The problem is solved using CasADi [27] with IPOPT [28], with state propagation and constraints covering all planning nodes. The type-conditioned followers then search for their re-sponse accelerations a∗,θ i (b, a∗ 
+
+> b
+
+) to the candidate ego decision 
+
+(b, a∗ 
+
+> b
+
+) according to (21). These responses and their type prob-abilities are used to evaluate the approximate expected utility 
+
+J∗ 
+
+> b
+
+of each branch through vehicle-wise probability-weighted rewards. The selected branch and acceleration sequence are 
+
+b∗ 
+
+> k
+
+= arg max 
+
+> b∈B feas
+> k
+
+J∗ 
+
+> b
+
+,
+
+a∗ 
+
+> k
+
+= a∗ 
+
+> b∗
+> k
+
+.
+
+(28) This procedure forms a one-round Bayesian–Stackelberg approximation: the ego vehicle performs continuous opti-mization, type-conditioned followers conduct discrete best-response searches, and the type beliefs are then used to evaluate the expected utility of each branch. The method avoids enumerating the N Ng 
+
+> θ
+
+joint type combinations, and the follower-response search scales linearly with the numbers of vehicles and types. It approximates the overall game-theoretic objective without requiring a full equilibrium solution over all joint type realizations. The selected branch determines the ego vehicle’s lateral maneuver, while a∗ 
+
+> k
+
+determines its longitudinal motion. To-gether, they define the reference trajectory for the subsequent control module. As traffic observations and slow-system out-puts are updated, the fast system continuously recomputes the ego decision. Passenger preferences guide the driving objec-tives through utility weights, while surrounding-vehicle inten-tions influence interaction evaluation through type-conditioned responses, coupling intention-driven and interaction-driven decision-making. 
+
+D. Trajectory Tracking and Control 
+
+After the fast system selects the optimal geometric branch and acceleration sequence, accelerations at nonuniform plan-ning nodes are interpolated onto an execution time grid with a 
+
+0.0792 s interval and an approximately 8 s horizon. Integrating the longitudinal dynamics yields the longitudinal path coordi-nate, which is mapped onto the selected geometric path to construct a reference trajectory containing position, heading, speed, and time: 
+
+Γ∗ 
+
+> 0,k
+
+= {xn, y n, ψ n, v n, τ n}No 
+
+> n=0
+
+. (29) Positions beyond the discrete path endpoint are extrapolated along its terminal tangent to maintain a continuous trajectory extension. 
+
+Algorithm 1: LLM-driven intent-conditioned interac-tive decision-making framework 
+
+Input: Passenger instruction upass  
+
+> k
+
+, vehicle states Sk,predictions Pk, road and navigation information 
+
+Mk
+
+Output: Reference trajectory Γ∗
+
+> 0,k
+
+, acceleration a∗
+
+> k
+
+,steering angle δcmd 
+
+> k
+
+; // Reasoning Module  
+
+> 1
+
+Initialize history buffer H ← [ ] and latest valid result 
+
+R ← R Normal ; 
+
+> 2
+
+Kgame  
+
+> k
+
+← SelectGame( Sk, P k, M k); 
+
+> 3
+
+H ← H . Add( Sk); 
+
+> 4
+
+if Trigger( upass  
+
+> k
+
+, H) and LLM is idle then  
+
+> 5
+
+KLLM  
+
+> k
+
+← TopK( Kgame  
+
+> k
+
+, 3) ; 
+
+> 6
+
+Ik ← T (upass  
+
+> k
+
+, S k, KLLM  
+
+> k
+
+); 
+
+> 7
+
+AsyncQuery( Ik); 
+
+> 8
+
+R ← Validate(ReadLatest( R)) ; 
+
+> 9
+
+(ρk, {pi,k }) ← R ;; // Decision Module  
+
+> 10
+
+Bk ← GenerateBranches( Sk, M k, ρk); 
+
+> 11
+
+Bfeas  
+
+> k
+
+← Filter( Bk, P k, ρk); 
+
+> 12
+
+foreach b ∈ B feas  
+
+> k
+
+do  
+
+> 13
+
+a∗ 
+
+> b
+
+← SolveEgo( b, ρk); 
+
+> 14
+
+ASV  
+
+> b
+
+← BestResponse( b, Kgame  
+
+> k
+
+, Θ) ; 
+
+> 15
+
+J∗ 
+
+> b
+
+← Evaluate( b, a∗ 
+
+> b
+
+, ASV  
+
+> b
+
+, {pi,k }); 
+
+> 16
+
+b∗ 
+
+> k
+
+← arg max b∈B feas  
+
+> k
+
+J∗ 
+
+> b
+
+;; // Control Module  
+
+> 17
+
+(Γ ∗
+
+> 0,k
+
+, a∗
+
+> k
+
+) ← ConstructTrajectory( b∗
+
+> k
+
+, a∗
+
+> b∗
+> k
+
+); 
+
+> 18
+
+δcmd  
+
+> k
+
+← Stanley( Sk, Γ∗
+
+> 0,k
+
+);A Stanley controller [29] computes the raw front-wheel steering angle from the heading error eψ,k and lateral error 
+
+ey,k :
+
+δraw  
+
+> k
+
+= kψ eψ,k + atan2 ( −keey,k , max( v0,k , 0.1)) , (30) where kψ and ke are the heading- and lateral-error feedback gains, respectively. The steering angle is further constrained by mechanical limits, lateral acceleration, and steering rate, while the current longitudinal command is taken from the optimal acceleration sequence. Vehicle states and observations are updated after execution for the next planning cycle, closing the interaction-aware decision-making and control loop guided by passenger preferences and probabilistic intentions. IV. E XPERIMENTS AND ANALYSIS 
+
+This section evaluates the proposed framework through intention-inference assessment, comparative and ablation stud-ies, passenger-instruction experiments, and real-vehicle valida-tion. These experiments examine the accuracy of surrounding-vehicle intention inference, overall driving performance, the contribution of type beliefs to interactive decisions, and adap-tation to passenger preferences and changing requests. Field experiments further assess the executability of the framework in real-vehicle interactions. first introduce the experimental setup, followed by intention-reasoning evaluation and ablation 7
+
+studies with two interaction cases. Then compare different decision-making approaches and examine responses to pas-senger instructions. Finally, real-vehicle experiments assess physical executability. 
+
+A. Experimental Settings 1) Vehicle Modeling: To construct heterogeneous traffic, background vehicles are categorized as Aggressive, Normal, and Cautious. All types share the same IDM car-following [30] and MOBIL lane-changing [31] models, with behavioral dif-ferences represented by desired speed, time headway, standstill gap, and maximum acceleration. Maximum entropy inverse reinforcement learning [32] is then used to calibrate the driving preferences of each driver type. The ego vehicle’s slow system uses qwen-flash-2025-07-28 for intention reasoning, with the temperature set to 0. 
+
+2) Interaction Environments: The simulation is built on the open-source highway-env platform [33] and includes four sce-narios: highway cruising, ramp merging, adversarial blocking, and dense-traffic cut-in, as shown in Fig. 3. Highway cruising (a) 
+
+> (b)
+> (c)
+> (d)
+> AV
+> HV
+> Adversarial HV
+
+Fig. 3. Simulation scenarios: (a) highway cruising, (b) ramp merging, (c) dense-traffic cut-in, and (d) adversarial blocking. Vehicle colors distinguish the AV, human-driven vehicles, and adversarial human-driven vehicles. 
+
+and ramp merging are used to compare overall driving per-formance, whereas adversarial blocking and dense-traffic cut-in examine the effect of type beliefs on interactive decision-making. Test conditions are generated by randomizing the ini-tial states of background vehicles. Each scenario is evaluated over the same 50 random seeds. 
+
+B. LLM Intention-Reasoning Accuracy 
+
+To evaluate the LLM’s ability to infer surrounding-vehicle behavioral types, we analyze the Full Model’s reasoning outputs over 50 random seeds in the dense-traffic cut-in scenario. A vehicle–query sample is defined as one three-class probability vector returned for a vehicle included in the prompt. A prediction is correct when its highest-probability type matches the ground truth. Table I summarizes the results. The overall three-class accuracy is 70.9%, reaching 96.9% for key vehicles and 54.0% for background vehicles. The mean response latency is 0.97 s . The key-vehicle Brier score [34] is 0.158, below the uniform-prediction value of 0.667, indicating that the probability outputs both support accurate classification and assign greater probability mass to the true types. Key vehicles interact directly with the ego vehicle, pro-viding stronger type evidence through acceleration, deceler-ation, and gap changes. Background vehicles exhibit weaker interactions, and their behaviors overlap across types, mak-ing recognition more difficult. Background-vehicle accuracy increases from 48.8% at the first observation to 54.0% across repeated observations. Normal vehicles account for 38.7% of these samples, so the overall accuracy exceeds the majority-class baseline by 15.3 percentage points. These results indicate that, under the evaluated conditions, the LLM distinguishes the types of decision-critical vehicles effectively. 
+
+C. Ablation Study 
+
+To isolate the contribution of surrounding-vehicle type be-liefs, we compare the Full Model with Uniform Belief. The Without intention inference                                                
+
+> LLM off
+> Fixed response; no type update.
+> 20 40 60 80 90
+> -10
+> 0
+> 10 t = 3 s v = 15.0 m/s
+> a = +0.0 m/s²
+> v = 17.7 m/s
+> a = +0.6 m/s²
+> LLM off
+> Fixed response; no type update.
+> 40 60 80 100 110
+> t = 4 s v = 15.1 m/s
+> a = +0.2 m/s²
+> v = 18.3 m/s
+> a = +0.6 m/s²
+> LLM off
+> Fixed response; no type update.
+> 100 120 140 160 170
+> -10
+> 0
+> 10 t = 7 s v = 17.5 m/s
+> a = +2.4 m/s²
+> v = 18.9 m/s
+> a = +1.0 m/s²
+> LLM off
+> Fixed response; no type update.
+> 240 260 280 300 310
+> t = 14 s v = 15.6 m/s
+> a = -1.7 m/s²
+> v = 19.2 m/s
+> a = +1.3 m/s²
+> Scene description
+> t = 3 s: Attempt to accelerate and overtake the
+> adjacent vehicle
+> t = 4 s: Accelerate to prevent AV from
+> overtaking
+> t = 7 s: Both refusing to yield, which formed a
+> racing phenomenon
+> t = 14 s: AV was forced to decelerate at the end
+> of the merging
+> With probabilistic intention inference
+> LLM explanation
+> P(C,N,A) [.15,.45,.40] Mixed evidence.
+> 20 40 60 80 90
+> t = 3 s v = 14.8 m/s
+> a = -0.6 m/s²
+> v = 17.3 m/s
+> a = +0.4 m/s²
+> LLM explanation
+> P(C,N,A) [.05,.15,.80] Blocking: Aggressive.
+> 40 60 80 100 110
+> t = 4 s v = 13.8 m/s
+> a = -0.8 m/s²
+> v = 17.5 m/s
+> a = +0.2 m/s²
+> LLM explanation
+> P(C,N,A) [.03,.07,.90] Aggressive dominant.
+> 60 80 100 120 130
+> t = 5 s v = 13.6 m/s
+> a = -0.2 m/s²
+> v = 17.5 m/s
+> a = -0.1 m/s²
+> LLM explanation
+> Latest belief Aggressive dominant.
+> 80 100 120 140 150
+> t = 7 s v = 13.0 m/s
+> a = +0.5 m/s²
+> v = 17.5 m/s
+> a = +0.2 m/s²
+> Scene description
+> t = 3 s: Attempt to accelerate and overtake the
+> adjacent vehicle
+> t = 4 s: Accelerate to prevent AV from
+> overtaking
+> t = 5 s: Slowing down and giving way, prepare
+> to merge
+> t = 7 s: Successfully completed a secure
+> merging
+> Autonomous Vehicles
+> Human -driving Vehicles
+> Autonomous Vehicles
+> Human -driving Vehicles
+
+Fig. 4. Adversarial blocking case: left, without intention inference; right, with probabilistic intention inference. Scene snapshots, displayed reasoning outputs, and fast-system decisions illustrate the change in passing order. 8Without intention inference 
+
+LLM off          
+
+> Fixed response; no type update.
+> -20 020 40 60 70
+> -10
+> 0
+> 10 t = 1 s v = 5.8 m/s
+> a = -2.9 m/s²
+> v = 5.0 m/s
+> a = -0.7 m/s²
+
+LLM off         
+
+> Fixed response; no type update.
+> -20 020 40 60 70
+> -10
+> 0
+> 10 t = 2 s v = 4.9 m/s
+> a = +0.0 m/s²
+> v = 3.0 m/s
+> a = -1.7 m/s²
+
+LLM off        
+
+> Fixed response; no type update.
+> 020 40 60 80 90
+> -10
+> 0
+> 10 t = 3 s v = 5.0 m/s
+> a = +0.2 m/s²
+> v = 1.0 m/s
+> a = +0.3 m/s²
+
+Scene description   
+
+> t = 1 s:
+> Attempt to plan the trajectory of congestion
+> t = 2 s:
+> The rear car slows down slightly to yield
+> t = 3 s:
+> Not resolutely executing the merging process, followed by
+> the acceleration of the following vehicle, causing AV to miss an opportunity
+
+With probabilistic intention inference 
+
+LLM explanation          
+
+> P(C,N,A) [.35,.45,.20] Rear response remains uncertain...
+> -20 020 40 60 70
+> -10
+> 0
+> 10 t = 1 s v = 6.8 m/s
+> a = -1.7 m/s²
+> v = 4.9 m/s
+> a = -0.7 m/s²
+
+LLM explanation         
+
+> P(C,N,A) [.75,.20,.05] Deceleration indicates yielding.
+> -20 020 40 60 70
+> -10
+> 0
+> 10 t = 2 s v = 5.5 m/s
+> a = +0.2 m/s²
+> v = 3.0 m/s
+> a = -2.2 m/s²
+
+LLM explanation          
+
+> P(C,N,A) [.90,.08,.02] Yielding is likely; merge decisively.
+> 020 40 60 80 90
+> -10
+> 0
+> 10 t = 3 s v = 5.3 m/s
+> a = -1.2 m/s²
+> v = 1.1 m/s
+> a = -1.7 m/s²
+
+Scene description  
+
+> t = 1 s:
+> Attempt to plan the trajectory of congestion
+> t = 2 s:
+> The rear car slows down slightly to yield
+> t = 3 s:
+> Quickly recognize the intention of the following car to give way and
+> resolutely execute the congestion
+> Autonomous Vehicles
+> Human -driving Vehicles
+> Autonomous Vehicles
+> Human -driving Vehicles
+
+Fig. 5. Dense-traffic cut-in case: top, without intention inference; bottom, with probabilistic intention inference. The displayed snapshots show how a yielding response affects gap acceptance and commitment. TABLE I LLM INTENTION -REASONING ACCURACY .Evaluation Subset Query Samples Accuracy (%) Macro-F1 Brier Score Force vs. Non-Force Accuracy (%) All vehicles 1332 70.9 0.702 0.427 84.6 Key vehicles 523 96.9 0.960 0.158 99.8 Background vehicles 809 54.0 0.533 0.601 74.8 TABLE II TYPE -BELIEF ABLATION RESULTS OVER 50 RANDOM SEEDS IN THE DENSE -TRAFFIC CUT -IN SCENARIO .Method SR (%) ↑
+
+Collisions 
+
+↓
+
+Avg. Merge Time (s) ↓
+
+Avg. Speed (m/s) ↑
+
+Full Model 100.0 (50/50) 0 13.80 6.97 Uniform Belief 74.0 (37/50) 13 19.43 6.99 
+
+Full Model uses the LLM’s soft type probabilities and retains the complete candidate action set, whereas Uniform Belief fixes the type probabilities at [1 /3, 1/3, 1/3] .The experiment is conducted in the dense-traffic cut-in scenario, with the passenger instruction “I’m late for work” provided before each run. Table II reports the results. The Full Model completes all 50 episodes without collision, whereas Uniform Belief succeeds in 37 episodes and collides in 13. The average merge time is 13 .80 s for the Full Model, compared with 19 .43 s for Uniform Belief, while their average speeds are nearly identical. These results indicate that the primary benefit of type beliefs is more reliable task completion rather than increased travel speed. To explain how type beliefs affect decisions, we compare adversarial-blocking cases with identical initial conditions, as shown in Fig. 4. Without effective type inference, the ego vehicle accelerates at t = 3 s to merge ahead, after which the interacting vehicle accelerates to block the maneuver. Both vehicles continue competing for the same gap, forcing the ego vehicle to brake near the end of the merging lane at 
+
+t = 14 s . After observing the blocking behavior, the Full Model increases its belief in the Force type, abandons the overtake, and decelerates at t = 5 s , completing the merge behind the interacting vehicle at t = 7 s . This case illustrates how competitive-intention inference promotes an early adjust-ment of the passing order and avoids sustained acceleration competition. The dense-traffic cut-in case illustrates the effect of intention inference on gap utilization, as shown in Fig. 5. Without effective type inference, the ego vehicle approaches the lane boundary but fails to exploit the adjacent vehicle’s decelera-tion, abandons the cut-in, and returns to its original lane. The following vehicle then closes the gap, leaving the ego vehicle in a repeated probing-and-retreating process that eventually results in a collision. After observing the deceleration, the 9 
+
+> Fig. 6. Passenger-style statistics in the merging (top) and highway-cruising (bottom) scenarios: speed distributions, efficiency–comfort distributions, and minimum-TTC cumulative distributions. Blue denotes Conservative and red denotes Aggressive.
+
+Full Model increases its belief in the Yield type, promptly commits to the cut-in, and completes the merge. This case shows how intention inference converts a yielding response into an actionable merging opportunity, supporting successful task completion. 
+
+D. Multi-Scenario Application and Performance Evaluation 
+
+We compare the proposed method with DQN [35], PPO [36], DiLu [18], and THCAD [25] in highway-cruising and ramp-merging scenarios. We also evaluate the proposed method under urgent and time-insensitive passenger requests. Table III summarizes the results. The available results show that PPO, THCAD, and the proposed method all achieve a 100% success rate in highway cruising. In the more interactive ramp-merging scenario, the proposed method maintains a 100% success rate, whereas DiLu, DQN, PPO, and THCAD achieve 46%, 64%, 70%, and 84%, respectively. These results provide preliminary evidence that explicitly accounting for interaction responses and type uncertainty improves the reliability of complex merging ma-neuvers. The methods exhibit different safety–efficiency–comfort trade-offs. PPO achieves a larger Min TTC in highway cruising but a lower average speed, while DQN attains a relatively high speed with substantial acceleration fluctuations. In ramp merging, THCAD maintains a larger safety margin and lower acceleration variance at a lower average speed. Under the urgent instruction, the proposed method achieves an average 
+
+> TABLE III SIMULATION PERFORMANCE OF DIFFERENT DECISION -MAKING METHODS .
+
+Scenario Method SR (%) ↑ Average Speed (m/s) ↑ Acceleration Variance ( m2/s4) ↓ Min TTC (s) ↑
+
+Highway cruising DiLu 78 23.30 0.43 23.92 DQN 48 24.52 6.17 7.45 PPO 100 22.47 0.41 31.88 THCAD 100 25.46 0.38 8.65 Ours–Urgent 100 27.76 0.12 9.32 Ours–Unhurried 100 27.30 0.10 10.54 Ramp merging DiLu 46 15.88 2.01 7.59 DQN 64 18.69 3.72 2.62 PPO 70 16.31 1.96 5.21 THCAD 84 14.51 0.32 18.93 Ours–Urgent 100 23.16 0.97 10.32 Ours–Unhurried 100 22.81 0.93 10.55 10 21.9          
+
+> 20.6
+> 20.6 20.9 22.0
+> AV: v = 19.2 m/s, a = -0.8 m/s²
+> 020 40 60 80 100 120
+> -10
+> 0
+> 10
+
+t = 0 s 
+
+Cautious preference 
+
+> Initial comfortable driving request.
+
+Fast system          
+
+> Favor smooth motion and avoid unnecessary lane changes.
+> 21.6
+> 19.6 20.7 21.7
+> AV: v = 20.0 m/s, a = +0.0 m/s²
+> 300 320 340 360 380 400 420
+> -10
+> 0
+> 10
+
+t = 7 s 
+
+Cautious preference 
+
+> Stable car-following with a
+> relatively large gap; no overtake.
+
+Fast system 
+
+> Maintain comfortable spacing and steady
+> progress.
+
+Clearly expressed the need for urgent and efficient passage. Users expect vehicles to follow more actively , change lanes more decisively , and improve traffic efficiency while ensuring safety…         
+
+> 20.3 20.5
+> AV: v = 22.1 m/s, a = +1.8 m/s²
+> 800 820 840 860 880 900 920
+> -10
+> 0
+> 10
+
+t = 19 s 
+
+Aggressive preference 
+
+> The urgent request updates style and motion parameters.
+
+Fast system         
+
+> Prepare a left lane change and increase progress safely.
+> 20.7
+> 21.9
+> 20.3
+> 20.7 20.9
+> AV: v = 20.2 m/s, a = -3.3 m/s²
+> 1140 1160 1180 1200 1220 1240 1260
+> -10
+> 0
+> 10
+
+t = 27 s 
+
+Aggressive preference 
+
+> Faster car-following after the passenger preference update.
+
+Fast system 
+
+> Track the selected lane and maintain the new spacing.
+> 20.7
+> 21.9
+> 20.3
+> 20.6
+
+I am late for work 
+
+Indicates that the user has no time pressure and is not in a hurry to reach their destination quickly. The implicit demand is more inclined 
+
+towards a comfortable, smooth, and safe driving experience , rather 
+
+than pursuing traffic efficiency or aggressive lane changes… 
+
+I still have ample time 
+
+Fig. 7. Online response to a passenger instruction change from a time-insensitive request to an urgent travel request. Scene snapshots and the displayed slow-and fast-system outputs illustrate the behavioral transition. 
+
+speed of 27 .76 m /s and an acceleration variance of 0.12 m 2/s4
+
+in highway cruising. In ramp merging, it achieves an average speed of 23 .16 m /s and a Min TTC of 10 .32 s .To examine whether natural-language requests influence vehicle behavior through model parameters, we compare “I’m late for work” and “I still have ample time” under identical traffic flows and random seeds. Speed distributions, joint efficiency–comfort distributions, and cumulative Min TTC distributions are compared to examine the full chain from language input and parameter mapping to vehicle trajectories. As shown in Fig. 6, urgent requests generally produce higher speeds, whereas time-insensitive requests yield lower accelera-tion variance. In some scenarios, urgent requests also result in slightly lower Min TTC. These results across multiple metrics demonstrate that the system accurately responds to passen-ger requests across multiple dimensions while maintaining safe and appropriate driving behavior, effectively integrating intention-driven and interaction-driven decision-making. A cruising case further illustrates the response to an online passenger-instruction change, as shown in Fig. 7. The initial instruction, “I still have ample time,” is interpreted as aconservative preference. By t = 7 s , the ego vehicle has established stable car-following with a relatively large gap and does not initiate a lane change to pursue a higher speed. At 
+
+t = 19 s , the instruction changes to “I’m late for work.” The slow system increases the emphasis on efficiency and updates the motion parameters, after which the fast system initiates a left lane change and accelerates. By t = 27 s , the ego vehicle has established a new steady following state at a higher speed and with a shorter gap. This case illustrates how an online semantic preference change is translated through parameter (a) Autonomous vehicle (AV) (b) Human-driven vehicle (HV) 
+
+Fig. 8. Experimental vehicles for interactive lane-change validation: (a) black Hongqi autonomous vehicle (AV); (b) silver BYD human-driven vehicle (HV). 
+
+updates into consistent longitudinal and lateral behavior, while planning continues during slow-system updates. 
+
+E. Field Testing and Real-Vehicle Validation 
+
+Real-vehicle experiments were conducted on a two-way, two-lane road in the western area of the Tongji Smart Town test site. The autonomous vehicle (AV) was a black Hongqi sedan, and the human-driven vehicle (HV) was a silver BYD sedan, as shown in Fig. 8. The AV was required to merge from the inner lane into the outer lane before reaching the intersection. The HV driver exhibited different behavioral responses to the AV’s merging maneuver. Fig. 9 presents two representative lane-changing sequences with intention inference enabled. In both cases, the AV is initially positioned alongside the HV and approaches the target lane to convey its merging intention. In the yielding case (top row), the AV approaches the lane boundary at t = 12 s . The HV decelerates at t = 16 s , providing behavioral evidence of yielding and creating an available gap. The slow system 11 HV yield    
+
+> LLM explanation
+> (C,N,A) = (0.33,0.34,0.33). Intent unclear.
+> AV
+> HV
+> 020
+> t = 0 s
+> LLM explanation
+> P(C,N,A) = (0.40,0.40,0.20). Observe HV.
+> AV
+> HV
+> 020
+> t = 12 s
+> LLM explanation
+> P(C,N,A) = (0.80,0.15,0.05). HV yields.
+> AV
+> HV
+> 20
+> t = 16 s
+> LLM explanation
+> P(C,N,A) = (0.85,0.12,0.03). Merge ahead.
+> AV HV
+> 40
+> t = 20 s
+> HV refuse to yield
+> LLM explanation
+> P(C,N,A) = (0.33, 0.34, 0.33) Intent unclear.
+> AV
+> HV
+> 020
+> t = 0 s
+> LLM explanation
+> P(C,N,A) = (0.20, 0.40, 0.40)
+> HV holds position as AV signals a merge
+> AV
+> HV
+> 20 40
+> t = 9 s
+> LLM explanation
+> P(C,N,A) = (0.08, 0.20, 0.72) HV gains relative
+> speed and closes the gap…
+> AV
+> HV
+> 20 40
+> t = 10.4 s
+> LLM explanation
+> P(C,N,A) = (0.05, 0.15, 0.80) HV pulls ahead.
+> Let it pass before merging…
+> AV HV
+> 40 60
+> t = 16 s
+> 20
+
+Fig. 9. Real-vehicle lane-changing interactions: the AV merges ahead of a yielding HV (top) and behind a competing HV (bottom). Time progresses from left to right. 
+
+interprets this response as a yielding tendency, and the fast system uses the gap to complete the merge ahead of the HV at t = 20 s .In the competing case (bottom row), the AV approaches the target lane at t = 9 s , but the HV accelerates and closes the gap at t = 10 .4 s . The inferred type belief shifts toward a competing response. Accordingly, the fast system reduces the AV’s speed and adjusts the passing order, allowing the HV to proceed first and completing the lane change behind it at 
+
+t = 16 s .These sequences illustrate motion-based intention commu-nication and adaptation to different human responses: ob-served HV behavior informs the slow system’s intention inference, while the fast system translates the resulting type beliefs into longitudinal motion and lane-change decisions. Full video recordings of the experiments are available at https://redwhiskeredbulbul.github.io/llmgame/. V. C ONCLUSION 
+
+Accommodating passenger preferences while maintaining appropriate interactions with surrounding vehicles remains a key challenge in autonomous driving. This paper proposes an intention- and interaction-driven fast–slow decision-making framework that integrates LLM reasoning with a Bayesian– Stackelberg game to address this challenge. Experiments demonstrate accurate intention-type recognition for key sur-rounding vehicles. Ablation studies and comparisons with other decision-making methods show that inferred type be-liefs support reliable task completion and efficient interactive driving. Passenger-instruction experiments further demonstrate differentiated driving behavior and online adaptation to chang-ing requests while maintaining safety and ride comfort. Real-vehicle experiments illustrate the practical feasibility of the framework under yielding and competing surrounding-vehicle responses. Together, these results support the effectiveness of coupling intention understanding with interactive decision-making for personalized autonomous driving. Future work will extend the evaluation to more diverse traffic conditions and investigate robustness to uncertainty and delays in intention estimation. REFERENCES [1] L. Chen, Y. Li, C. Huang, B. Li, Y. Xing, D. Tian, L. Li, Z. Hu, X. Na, Z. Li, S. Teng, C. Lv, J. Wang, D. Cao, N. Zheng, and F.-Y. Wang, “Milestones in autonomous driving and intelligent vehicles: Survey of surveys,” IEEE Transactions on Intelligent Vehicles , vol. 8, no. 2, pp. 1046–1056, 2023. [2] B. Paden, M. ˇ Cáp, S. Z. Yong, D. Yershov, and E. Frazzoli, “A survey of motion planning and control techniques for self-driving urban vehicles,” 
+
+IEEE Transactions on Intelligent Vehicles , vol. 1, no. 1, pp. 33–55, 2016. [3] W. Schwarting, J. Alonso-Mora, and D. Rus, “Planning and decision-making for autonomous vehicles,” Annual Review of Control, Robotics, and Autonomous Systems , vol. 1, pp. 187–210, 2018. [4] C. Cui, Y. Ma, X. Cao, W. Ye, and Z. Wang, “Drive as you speak: Enabling human-like interaction with large language models in autonomous vehicles,” in Proceedings of the IEEE/CVF Winter Conference on Applications of Computer Vision Workshops , 2024, pp. 902–909. [Online]. Available: https://openaccess.thecvf.com/content/WACV2024W/LLVM-AD/html/ Cui_Drive_As_You_Speak_Enabling_Human-Like_Interaction_With_ Large_Language_WACVW_2024_paper.html [5] S. Shalev-Shwartz, S. Shammah, and A. Shashua, “On a formal model of safe and scalable self-driving cars,” arXiv preprint arXiv:1708.06374 ,2017. [Online]. Available: https://arxiv.org/abs/1708.06374 [6] A. Kendall, J. Hawke, D. Janz, P. Mazur, D. Reda, J.-M. Allen, V.-D. Lam, A. Bewley, and A. Shah, “Learning to drive in aday,” in Proceedings of the IEEE International Conference on Robotics and Automation , 2019, pp. 8248–8254. [Online]. Available: https://arxiv.org/abs/1807.00412 [7] W. Schwarting, A. Pierson, J. Alonso-Mora, S. Karaman, and D. Rus, “Social behavior for autonomous vehicles,” Proceedings of the National Academy of Sciences , vol. 116, no. 50, pp. 24 972–24 978, 2019. [8] D. Sadigh, S. Sastry, S. A. Seshia, and A. D. Dragan, “Planning for autonomous cars that leverage effects on human actions,” in Proceedings of Robotics: Science and Systems , 2016. [9] P. Hang, C. Lv, Y. Xing, C. Huang, and Z. Hu, “Human-like deci-sion making for autonomous driving: A noncooperative game theoretic approach,” IEEE Transactions on Intelligent Transportation Systems ,vol. 22, no. 4, pp. 2076–2087, 2021. [10] Z. Huang, T. Li, S. Shen, and J. Ma, “Integrated decision making and trajectory planning for autonomous driving under multimodal uncertainties: A Bayesian game approach,” arXiv preprint arXiv:2409.13993 , 2024. [Online]. Available: https://arxiv.org/abs/2409. 13993 [11] D. Fridovich-Keil, E. Ratner, L. Peters, A. D. Dragan, and C. J. Tomlin, “Efficient iterative linear-quadratic approximations for nonlinear multi-player general-sum differential games,” in Proceedings of the IEEE International Conference on Robotics and Automation , 2020, pp. 1475– 1481. 12 
+
+[12] J. Lidard, H. Hu, A. Hancock, Z. Zhang, A. G. Contreras, V. Modi, J. A. DeCastro, D. Gopinath, G. Rosman, N. E. Leonard, M. Santos, and J. F. Fisac, “Blending data-driven priors in dynamic games,” in Proceedings of Robotics: Science and Systems , 2024. [13] Z. Huang, Y. Xie, B. Ma, S. Shen, and J. Ma, “Fast and scalable game-theoretic trajectory planning with intentional uncertainties,” IEEE Transactions on Robotics , pp. 1–21, 2026. [14] Z. Yang, X. Jia, H. Li, and J. Yan, “LLM4Drive: A survey of large language models for autonomous driving,” arXiv preprint arXiv:2311.01043 , 2023. [Online]. Available: https://arxiv.org/abs/2311. 01043 [15] S. Fang, J. Liu, M. Ding, Y. Cui, C. Lv, P. Hang, and J. Sun, “Towards interactive and learnable cooperative driving automation: A large lan-guage model-driven decision-making framework,” IEEE Transactions on Vehicular Technology , vol. 74, no. 8, pp. 11 894–11 905, 2025. [16] S. Fang, Y. Cui, H. Liang, C. Lv, P. Hang, and J. Sun, “CoReVLA: A dual-stage end-to-end autonomous driving framework for long-tail scenarios via collect-and-refine,” arXiv preprint arXiv:2509.15968 ,2025. [Online]. Available: https://arxiv.org/abs/2509.15968 [17] D. Fu, X. Li, L. Wen, M. Dou, P. Cai, B. Shi, and Y. Qiao, “Drive like a human: Rethinking autonomous driving with large language models,” arXiv preprint arXiv:2307.07162 , 2023. [Online]. Available: https://arxiv.org/abs/2307.07162 [18] L. Wen, D. Fu, X. Li, X. Cai, T. Ma, P. Cai, M. Dou, B. Shi, L. He, and Y. Qiao, “DiLu: A knowledge-driven approach to autonomous driving with large language models,” in International Conference on Learning Representations , 2024. [Online]. Available: https://openreview.net/forum?id=OqTMUPuLuC [19] J. Mao, Y. Qian, J. Ye, and H. Zhao, “GPT-Driver: Learning to drive with GPT,” arXiv preprint arXiv:2310.01415 , 2023. [Online]. Available: https://arxiv.org/abs/2310.01415 [20] Z. Xu, Y. Zhang, E. Xie, Z. Zhao, Y. Guo, K.-Y. K. Wong, Z. Li, and H. Zhao, “DriveGPT4: Interpretable end-to-end autonomous driving via large language model,” IEEE Robotics and Automation Letters , vol. 9, no. 10, pp. 8186–8193, 2024. [Online]. Available: https://arxiv.org/abs/2310.01412 [21] K. Renz, L. Chen, E. Arani, and O. Sinavski, “SimLingo: Vision-only closed-loop autonomous driving with language-action alignment,” in Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition , 2025, pp. 11 993–12 003. [Online]. Available: https://openaccess.thecvf.com/content/CVPR2025/html/ Renz_SimLingo_Vision-Only_Closed-Loop_Autonomous_Driving_ with_Language-Action_Alignment_CVPR_2025_paper.html [22] K. Long, H. Shi, J. Liu, C. Xiao, and X. Li, “VLM-MPC: Model predictive controller augmented vision language model for autonomous driving,” Transportation Research Part C: Emerging Technologies , vol. 183, p. 105487, 2026. [23] H. Sha, Y. Mu, Y. Jiang, L. Chen, C. Xu, P. Luo, S. E. Li, M. Tomizuka, W. Zhan, and M. Ding, “LanguageMPC: Large language models as decision makers for autonomous driving,” 
+
+arXiv preprint arXiv:2310.03026 , 2023. [Online]. Available: https: //arxiv.org/abs/2310.03026 [24] N. Baumann, C. Hu, P. Sivasothilingam, H. Qin, L. Xie, M. Magno, and L. Benini, “Enhancing autonomous driving systems with on-board deployed large language models,” in Proceedings of Robotics: Science and Systems , 2025. [25] C. Xu, J. Liu, Y. Guo, Y. Zhang, P. Hang, and J. Sun, “Towards human-centric autonomous driving: A fast-slow architecture integrating large language model guidance with reinforcement learning,” 
+
+arXiv preprint arXiv:2505.06875 , 2025. [Online]. Available: https: //arxiv.org/abs/2505.06875 [26] S. Fang, J. Liu, C. Xu, C. Lv, P. Hang, and J. Sun, “Interact, instruct to improve: A LLM-driven parallel actor-reasoner framework for enhancing autonomous vehicle interactions,” IEEE Transactions on Intelligent Transportation Systems , vol. 27, no. 2, pp. 2000–2012, 2026. [27] J. A. E. Andersson, J. Gillis, G. Horn, J. B. Rawlings, and M. Diehl, “CasADi: A software framework for nonlinear optimization and optimal control,” Mathematical Programming Computation , vol. 11, no. 1, pp. 1–36, 2019. [28] A. Wächter and L. T. Biegler, “On the implementation of an interior-point filter line-search algorithm for large-scale nonlinear programming,” 
+
+Mathematical Programming , vol. 106, no. 1, pp. 25–57, 2006. [29] S. Thrun, M. Montemerlo, H. Dahlkamp, D. Stavens, A. Aron, J. Diebel 
+
+et al. , “Stanley: The robot that won the DARPA grand challenge,” 
+
+Journal of Field Robotics , vol. 23, no. 9, pp. 661–692, 2006. [30] M. Treiber, A. Hennecke, and D. Helbing, “Congested traffic states in empirical observations and microscopic simulations,” Physical Review E, vol. 62, no. 2, pp. 1805–1824, 2000. [31] A. Kesting, M. Treiber, and D. Helbing, “General lane-changing model MOBIL for car-following models,” Transportation Research Record , vol. 1999, no. 1, pp. 86–94, 2007. [32] B. D. Ziebart, A. Maas, J. A. Bagnell, and A. K. Dey, “Maximum entropy inverse reinforcement learning,” in Proceedings of the AAAI Conference on Artificial Intelligence , 2008, pp. 1433–1438. [Online]. Available: https://www.cs.cmu.edu/~bziebart/ publications/maximum-entropy-inverse-reinforcement-learning.html [33] E. Leurent, “An environment for autonomous driving decision-making,” GitHub repository, 2018. [Online]. Available: https://github. com/eleurent/highway-env [34] G. W. Brier, “Verification of forecasts expressed in terms of probability,” 
+
+Monthly Weather Review , vol. 78, no. 1, pp. 1–3, 1950. [35] V. Mnih, K. Kavukcuoglu, D. Silver, A. A. Rusu, J. Veness, M. G. Bellemare et al. , “Human-level control through deep reinforcement learning,” Nature , vol. 518, pp. 529–533, 2015. [36] J. Schulman, F. Wolski, P. Dhariwal, A. Radford, and O. Klimov, “Prox-imal policy optimization algorithms,” arXiv preprint arXiv:1707.06347 ,2017. [Online]. Available: https://arxiv.org/abs/1707.06347 
+
+Hai Lin received the B.S. degree in transporta-tion engineering from Tongji University, Shang-hai, China. He is currently pursuing the Ph.D. de-gree with the Department of Traffic Engineering, Tongji University, Shanghai, China. His main re-search interests include improving and evaluating the decision-making and planning capabilities of autonomous driving systems. 
+
+Shiyu Fang received the B.S. degree in transporta-tion engineering from Jilin University, Changchun, China. He is currently pursuing the Ph.D. degree with the Department of Traffic Engineering, Tongji University, Shanghai, China, and is a visiting Ph.D. student at Nanyang Technological University, Sin-gapore. His research interests include multi-agent decision-making and coordination, foundation mod-els for autonomous driving, and sim-to-real learning and evaluation for autonomous driving. 
+
+Jiarui Zhang received the B.S. degree in Col-lege of Civil Aviation from Nanjing University of Aeronautics and Astronautics, Nanjing, China. He is currently pursuing the Ph.D. degree with the De-partment of Traffic Engineering, Tongji University, Shanghai, China. His main research interests include autonomous driving test and evaluation, and test scenario generation. 13 
+
+Zhoudong Yan received his Bachelor’s degree in Vehicle Engineering from Harbin Institute of Tech-nology (Weihai), Shandong, China, and his Master’s degree in Vehicle Engineering from Tongji Univer-sity, Shanghai, China. He is currently pursuing his Ph.D. at the College of Automotive and Energy Engineering, Tongji University. His primary research interests include vehicle braking systems and auton-omous driving safety decision-making and control. 
+
+Yiming Cui received the B.S. degree in transporta-tion engineering from Tongji University, Shanghai, China. She is currently pursuing the Ph.D. degree with the Department of Traffic, Tongji University, Shanghai, China. Her main research interests include end-to-end autonomous driving and efficient training methods. 
+
+Peng Hang is a Research Professor at the De-partment of Traffic Engineering, Tongji University, Shanghai, China. He received the Ph.D. degree with the School of Automotive Studies, Tongji University, Shanghai, China, in 2019. He was a Visiting Re-searcher with the Department of Electrical and Com-puter Engineering, National University of Singapore, Singapore, in 2018. From 2020 to 2022, he served as a Research Fellow with the School of Mechanical and Aerospace Engineering, Nanyang Technological University, Singapore. His research interests include vehicle dynamics and control, decision making, motion planning and motion control for autonomous vehicles. He serves as an Associate Editor of IEEE Transactions on Vehicular Technology, Journal of Field Robotics, IET Smart Cities, and SAE International Journal of Vehicle Dynamics, Stability, and NVH. 
+
+Jian Sun received the Ph.D. degree from Tongji University in 2006. Subsequently, he was at Tongji University as a Lecturer, and then promoted to the position as a Professor in 2011, where he is currently a Professor with the College of Transporta-tion Engineering and the Dean of the Department of Traffic Engineering. His main research interests include traffic flow theory, traffic simulation, con-nected vehicle-infrastructure system, and intelligent transportation systems.

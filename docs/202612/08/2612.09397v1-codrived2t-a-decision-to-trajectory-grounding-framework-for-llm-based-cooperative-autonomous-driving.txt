@@ -1,0 +1,392 @@
+Title: CoDriveD2T: A Decision-to-Trajectory Grounding Framework for LLM-Based Cooperative Autonomous Driving
+
+URL Source: https://arxiv.org/pdf/2612.09397v1
+
+Published Time: Tue, 08 Dec 2026 03:18:01 GMT
+
+Number of Pages: 9
+
+Markdown Content:
+# CoDriveD2T: A Decision-to-Trajectory Grounding Framework for LLM-Based Cooperative Autonomous Driving 
+
+## Zhe Huang 1, Zhaoxin Fan 2∗, Yongcai Wang 3, Shuo Wang 3, Kejian Wu 4, Xuan Zhao 1, Lei Wang 5 
+
+> 1
+
+Chang’an University, China  
+
+> 2
+
+Beijing Advanced Innovation Center for Future Blockchain and Privacy Computing, School of Artificial Intelligence, Beihang University, China  
+
+> 3
+
+The School of information, Renmin University of China, Beijing, China. 4 Xreal  
+
+> 5
+
+The School of Computing and Information Technology, University of Wollongong, NSW, Australia 
+
+Abstract 
+
+Large language models (LLMs) provide a promising seman-tic interface for cooperative autonomous driving by enabling vehicles to negotiate high-level intentions in complex traf-fic scenarios. However, existing LLM-based driving systems still exhibit a consensus-to-execution gap. Consensus deci-sions specify the intended behavior but lack explicit stage-wise alignment with future trajectories and consequently pro-vide limited guidance on how the waypoints should evolve. Moreover, language-level decisions could overlook vehicle dynamics, and this hinders high-level consensus from be-ing faithfully and safely translated by the low-level planner into continuous and executable trajectories. To address these challenges, we propose CoDriveD2T, a decision-to-trajectory grounding framework for cooperative autonomous driving. CoDriveD2T consists of three novel components, including (i) the LLM-based Consensus Decision Making (LCDM) mod-ule that generates driving decisions through negotiation and incorporates vehicle dynamics knowledge to reduce the risk of unsafe consensus; (ii) the Ordered Boundary Alignment (OBA) module that predicts the boundaries of different kine-matic stages of the future waypoint sequence and aligns high-level decision semantics with these stages, respectively; and (iii) the Semantics-guided Trajectory Refinement (STR) mod-ule that further injects the aligned semantic guidance into the trajectory refinement process, guiding how the base waypoint sequence should be refined to realize the high-level consen-sus. Experimental results demonstrate that CoDriveD2T con-sistently and significantly outperforms existing approaches, achieving up to a 16.78% improvement in driving score in challenging lane-changing scenarios. 
+
+## Introduction 
+
+Cooperative autonomous driving has demonstrated clear advantages over single-vehicle intelligence, as multi-agent collaboration can mitigate individual perception limitations through information sharing and intention exchange, thereby improving traffic safety (Huang et al. 2024; Wang et al. 2025; Huang et al. 2023; Wang et al. 2023b). Recently, large language models (LLMs) have shown strong capabilities in 
+
+> ∗
+
+Corresponding author. Copyright © 2027, Association for the Advancement of Artificial Intelligence (www.aaai.org). All rights reserved. 
+
+Figure 1: Illustration of Consensus-to-execution gap, causing 
+
+> 1
+
+O incorrect directions or 2O inconsistent speed changes. scene understanding, reasoning, and multi-agent coordina-tion, providing new opportunities for cooperative driving systems (Fang et al. 2025; Liu et al. 2025b). Compared with traditional cooperative perception meth-ods (Hu et al. 2022), LLM-based cooperative driving systems use language to negotiate high-level intentions and provide the resulting consensus as semantic guidance for downstream planning (Huang et al. 2026). For example, CoLMDriver (Liu et al. 2025a) integrates LLM-based negotiation into an end-to-end cooperative driving pipeline. CoDrivingLLM (Fang et al. 2025) further develops interactive reasoning mecha-nisms for adaptive multi-agent cooperation. Despite these advances, existing LLM-based cooperative driving systems still suffer from a pronounced consensus-to-execution gap. Existing planners typically treat high-level decisions only as global semantic conditions, without explicit decision-to-trajectory grounding or waypoint-level execution guidance. As a result, the planner may ignore or only par-tially execute the negotiated intent. As illustrated in Fig. 1, after reaching language-level consensus, Car 1 is expected to accelerate and turn left, while Car 2 should decelerate and proceed straight. However, without explicit grounding, the generated closed-loop trajectories may deviate from these intentions, resulting in incorrect driving directions or incon-sistent speed changes. Through systematic investigation, we identify that this gap stems from two factors. First, consensus decisions are typically provided to the planner only as global semantic conditions. They are neither explicitly aligned with specific kinematic stages of the future trajectory nor used to constrain how the waypoint sequence should evolve to realize arXiv:2612.09397v1 [cs.RO] 6 Dec 2026 the intended behavior. Consequently, the planner may ignore or only partially execute the high-level intention. Second, high-level consensus may overlook vehicle dynamics and ex-ecution constraints, such as inertia and braking distance. As a result, an apparently reasonable negotiated decision may still be unsafe during actual execution, leading to false-positive consensus characterized by high consensus but low safety. Motivated by these findings, we propose CoDriveD2T, a decision-to-trajectory grounding framework for cooperative autonomous driving. Specifically, the LLM-based Consensus Decision Making (LCDM) module performs multi-round ne-gotiation and considers geometric safety and braking-aware safety, thereby addressing the problem of unsafe consensus. The Ordered Boundary Alignment (OBA) module associates high-level decision semantics with the corresponding kine-matic stages of the future waypoint sequence, thereby de-termining which trajectory segment each decision should guide and mitigating decision-to-trajectory misalignment. The Semantics-guided Trajectory Refinement (STR) mod-ule then converts the aligned semantics into residual way-point adjustments, thereby determining how the trajectory should be modified to realize the negotiated consensus. Un-like existing methods that treat negotiated decisions merely as global planning conditions, CoDriveD2T explicitly mod-els both stage-wise decision-trajectory correspondence and waypoint-level refinement, thereby ensuring faithful and safe trajectory execution. We evaluate CoDriveD2T across challenging driving sce-narios. Experimental results demonstrate that our method consistently outperforms existing baselines in safety and suc-cess rate. Our main contributions are summarized as follows: 
+
+• We systematically investigate existing LLM-based coop-erative driving frameworks and identify the factors of the consensus-to-execution gap. Based on these findings, we propose CoDriveD2T, a decision-to-trajectory grounding framework that transforms language-level consensus into safe, consistent, and executable multi-vehicle trajectories. 
+
+• We design three novel components that jointly address un-safe consensus, decision-to-trajectory misalignment, and semantic execution inconsistency, namely the LCDM, OBA and STR modules, from the perspectives of deci-sion reliability, decision-to-trajectory alignment, and tra-jectory execution, respectively. 
+
+• The results demonstrate that CoDriveD2T consistently outperforms existing approaches across diverse driving scenarios, achieving substantial improvements in driving performance, particularly in challenging situations. 
+
+## Related Works 
+
+End-to-end Autonomous Driving 
+
+End-to-end autonomous driving frameworks aim to mitigate cascading errors among perception, prediction, and planning modules through joint optimization (Wu et al. 2022; Wang et al. 2023a). UniAD (Hu et al. 2023a) and VAD (Jiang et al. 2023a) pioneered unified driving architectures that directly infer future trajectories from sensor inputs, providing an inte-grated paradigm for autonomous driving. To further improve system stability, LAV (Chen and Krähenbühl 2022) learns driving policies from both experiences of the ego and sur-rounding vehicles. TCP (Wu et al. 2022) jointly learns trajec-tory prediction and control actions, significantly enhancing low level control accuracy. However, such tightly coupled control prediction methods may still suffer from collision risks in complex scenarios. To model more expressive driv-ing behaviors, recent generative approaches formulate tra-jectory prediction as a distribution generation problem (Zou et al. 2025; Liao et al. 2025). Meanwhile, RAD (Gao et al. 2026) introduces closed loop optimization to reduce the dis-crepancy between open-loop training and real-world deploy-ment. Despite these advances, most end-to-end autonomous driving frameworks still lack high-level reasoning capabili-ties when handling unseen or complex scenarios. This lim-itation highlights the importance of integrating LLMs into autonomous driving systems to enable more controllable and interpretable decision-making. 
+
+LLM-based Autonomous Driving 
+
+LLMs have been widely explored in autonomous driving for tasks such as decision making, scene understanding, and data generation (Yang et al. 2025; Wang et al. 2026). Early studies leveraged language models for scene understanding through question answering (Zhou, Shan, and Gui 2025; Xu et al. 2024). Recent works further integrated planning capa-bilities into Driving LLMs to generate trajectories (Jiang et al. 2024, 2025). More recently, LLMs have been extended to multi-vehicle cooperative driving, where vehicles nego-tiate high-level intentions through language to guide down-stream planning. CoDrivingLLM (Fang et al. 2025) intro-duces a language-based negotiation mechanism for resolv-ing inter-vehicle conflicts. Among existing methods, CoLM-Driver (Liu et al. 2025a) is most closely related to our work, as it integrates LLM-based negotiation with trajectory planning and control. It has demonstrated the promising performance of this research. However, CoLMDriver treats negotiated de-cisions mainly as a global semantic condition for trajectory generation, without explicitly aligning decision semantics with different trajectory stages or providing waypoint-level execution guidance. Consequently, the trajectories may not fully reflect the negotiated intentions. In contrast, the pro-posed CoDriveD2T addresses decision-to-trajectory ground-ing by aligning decision semantics with trajectory stages and refining waypoints under the aligned guidance. 
+
+## Our Investigation 
+
+Consider N collaborators in the scene. Let Xi and Gi denote the observation and destination of the i-th agent, respectively. 
+
+Mi→j denotes the message sent from agent i to agent j.Following the literature (Liu et al. 2025a), an LLM-based trajectory generation pipeline can usually be formulated as: 
+
+Fi, T i = Φ enc (Xi, G i, M i→j ) , (1a) 
+
+Di = Φ nego (Ti), (1b) 
+
+Pi, H i = Φ traj (Di, F i) (1c) For each agent i, the multimodal input encoding pipeline 
+
+Φenc (·) processes Xi, Gi, and Mi→j to produce the percep-tion feature Fi and semantic interaction representation Ti.Figure 2: Overall architecture of CoDriveD2T. LCDM generates safe consensus decisions, OBA aligns decision semantics with trajectory stages; and STR refines trajectories with semantic guidance to achieve executable execution. Then the negotiation module Φnego (·) generates a consensus decision Di from Ti by using LLM. Finally, the trajectory planner Φtraj (·) conditions on Fi and Di to predict the tra-jectory feature Hi and the future waypoint sequence Pi. As analyzed in the previous sections, directly providing Di as a semantic condition is insufficient to ensure faithful trajectory execution, resulting in the consensus-to-execution gap. To understand the consensus-to-execution gap, we con-duct diagnostic studies from two perspectives: decision safety and execution consistency. First, we compute the consensus score during negotiation and the safety score during closed-loop execution, and analyze their distribution relationship. As shown in the left panel of Fig. 4, many decisions achieve high consensus scores but obtain low safety scores during ex-ecution. This indicates that language-level agreement alone does not guarantee physically feasible and safe behaviors, resulting in false-positive consensus. Second, we investigate whether high-level decisions are faithfully executed by the low-level planner. We analyze the distributions of relative speed ratios under different speed decisions, where the den-sity represents the likelihood of different execution responses under a given decision condition. Ideally, different speed decisions should produce well-separated response distribu-tions. However, as shown in the right panel of Fig. 4, the four distributions exhibit significant overlap, indicating that the trajectory responses are not sufficiently consistent with the intended high-level decisions. 
+
+## The Proposed Framework 
+
+To improve this situation, we design an architecture to intro-duce three novel modules: 
+
+ˆDi = Φ LCDM (Ti), (2a) 
+
+Ui = Φ OBA ( ˆDi, H i), (2b) 
+
+∆Pi = Φ STR (Hi, P i, U i) (2c) where ΦLCDM jointly considers geometric and braking-aware safety criteria to reduce false-positive consensus and produce a safer decision ˆDi. ΦOBA aligns the high-level de-cision semantics with the corresponding stages of the future trajectory, producing boundary-aligned semantic guidance 
+
+Ui. ΦSTR then converts the aligned semantics into waypoint-level residual corrections ∆Pi for faithful decision execution. In this way, the final trajectory is obtained by refining the base trajectory as ˆPi = Pi + ∆ Pi. As illustrated in Fig. 2, the overall framework first encodes sensor observations into BEV perception features Fi. Meanwhile, navigation instruc-tions, ego states, and inter-agent interaction information are converted into a semantic representation Ti.
+
+LCDM module 
+
+For generating high-level cooperative decisions, we follow the literature to use a Negotiator-Evaluator paradigm (Liu et al. 2025a) in LCDM. The negotiator generates candidate decisions based on the semantic representation, while the evaluator assesses each candidate and guides the negotia-tion process. However, the original evaluator mainly focuses on whether a consensus can be reached, while overlooking whether the generated decision is dynamically executable un-der vehicle constraints. Specifically, vehicle inertia and brak-ing limitations prevent the low-level planner from instan-taneously recognizing high-level intentions. Consequently, even a decision with strong consensus may introduce safety risks in execution. As shown in Fig. 4 (left), this issue is prevalent in LLM-based multi-vehicle cooperative driving but has not received sufficient attention. To address this issue, we propose a simple yet effective dual-constraint safety eval-uation mechanism that jointly considers the distance-based safety score and the braking-aware safety score. 
+
+Distance-based safety score. For each candidate decision, the planner rolls out the future waypoints of all involved ve-hicles. For each vehicle pair (i, j ), we compute the minimum synchronized waypoint distance over the prediction horizon: 
+
+dmin  
+
+> ij
+
+= min  
+
+> t
+
+pti − ptj 2 . (3) where t ∈ { 1, . . . , L } denotes the future waypoint index, and 
+
+pt denotes the predicted 2D position of vehicle at timestep 
+
+t. The distance-based safety score is defined as: 
+
+Sij  
+
+> dist
+
+= σ  dmin  
+
+> ij
+
+− d0
+
+ , (4) where σ(·) denotes the sigmoid function used to ensure Sdist 
+
+to be within [0 , 1] and d0 is the safety-distance threshold to be preset. A smaller minimum distance results in a lower safety score, indicating a higher collision risk. 
+
+Braking-aware Safety Score. To account for vehicle dynamics during execution, we introduce a braking-aware safety score based on the classical stopping-distance model  
+
+> 1
+
+in autonomous driving (Shalev-Shwartz, Shammah, and Shashua 2017). For each vehicle pair (i, j ), the model es-timates a velocity-dependent safety distance dij  
+
+> vds
+
+according to the predicted speeds and braking capabilities of the two vehicles. We define the braking-aware safety score as: 
+
+Sij  
+
+> brk
+
+= σ
+
+
+
+dmin  
+
+> ij
+
+− dij 
+
+> vds
+
+
+
+. (5) A candidate trajectory receives a lower score when the pre-dicted inter-vehicle distance dmin  
+
+> ij
+
+is insufficient for safe brak-ing. Finally, we take a conservative judgment of safety as: 
+
+Ssafe = min 
+
+
+
+Sij 
+
+> dist
+
+, S ij 
+
+> brk
+
+
+
+. (6) Through this dual-constraint evaluation, LCDM favors con-sensus decisions ˆDi that satisfy both geometric separation and domain safety requirement, thereby improving safety during closed-loop execution. 
+
+OBA Module 
+
+Although the high-level decision ˆDi specifies the desired driving behavior, it lacks an explicit correspondence with the execution stages of the future trajectory. Without such stage-wise alignment, the low-level planner may fail to faith-fully realize the cooperative decision, resulting in incon-sistent trajectory execution, as shown in the right panel of Fig. 4. To address this issue, we formulate the alignment be-tween high-level decisions and low-level trajectories as an execution stage’s boundary prediction problem. Considering that vehicle behaviors usually evolve progressively abruptly, we decompose each high-level decision into an ordered se-quence of sub-decisions: Di = [ d1 
+
+> i
+
+, d 2 
+
+> i
+
+, . . . , d ni ], where each sub-decision corresponds to one execution stage of the fu-ture trajectory. For example, a Stop decision can be naturally represented as a sequence of: [Keep , Slower , Stop ] which describes the progressive transition from maintaining the current speed to deceleration and final stopping. The overall alignment process is illustrated in the OBA module of Fig. 2. To explicitly align the n ordered sub-decisions with their corresponding stages in the low-level trajectory, we design a stage boundary prediction module Φboundary , which pre-dicts the (n − 1) internal boundaries that partition the future trajectory into n execution stages. Specifically, each sub-decision dki is first mapped into a learnable semantic em-bedding: eki = Esub 
+
+ dki
+
+. The trajectory feature Hi and 
+
+> 1The detailed formulation of braking distance estimation based on vehicle dynamics is provided in the Appendix.
+
+Figure 3: Boundary aligned semantic guidance for trajectory refinement. all sub-decision embeddings are then fed into a lightweight MLP-based boundary prediction module. This module first predicts the lengths of the execution stages and obtains the execution stage boundaries through cumulative summation: 
+
+b1 
+
+> i
+
+, . . . , b n−1
+
+> i
+
+ = Φ boundary 
+
+ Hi, e1 
+
+> i
+
+, . . . , eni
+
+ , (7) where bki denotes the boundary between the k-th and (k +1) -th execution stages. Once the execution boundaries are obtained, we assign the weight to each waypoint to indicate the extent that this waypoint belongs to each stage. We define two virtual bound-aries as b0 
+
+> i
+
+= −∞ and bni = + ∞. For the k-th stage, the assignment weight to the t-th waypoint is defined as:              
+
+> Mt,k i=σ
+> t−bk−1
+> i
+> ρ
+> 
+> −σ
+> t−bki
+> ρ
+> 
+> ,k∈ { 1, . . . , n },(8)
+
+where M t,k i denotes the assignment weight between the t-th waypoint and the k-th execution stage, ρ controls the bound-ary transition sharpness, σ (·) is the sigmoid function. At last, the boundary-aligned semantic guidance for the t-th waypoint is computed as: uti = Pnk=1 M t,k i eki , where uti
+
+denotes the weighted combination of the semantic guidance received by the t-th waypoint from each sub-decision, and 
+
+Ui = {uti}Lt=1 represents the sequence of aligned semantic guidance over the future waypoint horizon. The resulting guidance Ui is fed into STR for trajectory refinement. 
+
+STR Module 
+
+After obtaining the aligned semantic guidance Ui, STR re-fines the initial trajectory by injecting Ui into the trajectory generation process. The aligned guidance provides waypoint-level decision cues, enabling the planner to adjust the tra-jectory according to high-level consensus. Since each way-point influences the refinement of subsequent waypoints, we introduce a GRU-based (Cho et al. 2014) temporal mod-ule to preserve the sequential dependencies along the fu-ture trajectory, as shown in Fig. 3. First, at timestep t, the boundary-aligned semantic guidance uti is fused with the temporal hidden state sti to generate a semantic control vec-tor: cti = MLP  [uti; st−1 
+
+> i
+
+] . The semantic control vector 
+
+cti provides sub-decision-aware guidance for trajectory re-finement. It is then used to modulate the original trajectory feature hti and obtain the refined trajectory feature: 
+
+˜hti = fm
+
+ hti, cti
+
+ . (9) where fm(·) denotes the semantic feature modulation mod-ule, which injects the current semantic decision cti into the trajectory feature through feature-wise scaling and shifting. Subsequently, we combine the modulated trajectory fea-ture with the previous hidden state st−1 
+
+> i
+
+to form a rich repre-sentation that contains both trajectory context and semantic execution history. This joint representation is then fed into a linear layer to predict the residual correction:      
+
+> ∆pti= Linear
+> 
+> MLP j
+> 
+> [˜hti;st−1
+> i]
+> 
+> .(10)
+
+Finally, the predicted residual correction ∆pti is added to the original waypoint pti to obtain the refined waypoint: ˆpti =
+
+pti + ∆ pti.
+
+Loss Design 
+
+Our training objective consists of three components: the way-point prediction loss Lwp , the execution stage boundary pre-diction loss Lbd , and the decision-motion alignment loss 
+
+Ldm . The waypoint prediction loss is defined as:     
+
+> Lwp =
+> LX
+> t=1
+> SmoothL1 ( wp t, wp ∗
+> t),(11)
+
+where wp t and wp ∗ 
+
+> t
+
+denote the predicted waypoint and the expert waypoint at the t-th future step. Note that the information on the boundaries of execu-tion stages are unavailable in expert trajectories. To handle this, we construct weak pseudo-boundary labels from expert trajectories. Specifically, the expert waypoints are first con-verted into a velocity profile. Then, from all boundary con-figuration that partition the prediction horizon into n ordered stages, we identify the boundaries whose stage-wise velocity trends best match the ordered sub-decision semantics. The pseudo-boundaries are obtained as:     
+
+> (ˆb1, . . . , ˆbn−1) = arg min
+> 1≤b1<··· <b n−1<L nX
+> k=1
+> C
+> 
+> vIk, d ki
+> 
+> ,(12)
+
+where Ik denotes the waypoint interval of the k-th stage de-fined by a candidate boundary configuration, vIk represents the expert velocity profile within this interval, and C(·) is a rule-based semantic matching cost 2. It penalizes velocity trends that contradict the assigned sub-decision, such as ac-celeration under Slower or failure to stop under Stop. The boundary prediction loss is then defined as:     
+
+> Lbd = SmoothL1 bi
+> L ,ˆbi
+> L
+> !
+> ,(13)
+
+where bi and ˆbi denote the predicted boundaries and the pseudo-boundary labels, respectively. The normalization by 
+
+L ensures that the boundary regression is independent of the waypoint prediction horizon. For decision-motion alignment, we impose a semantic constraint on the predicted speed profile. Given the predicted waypoint sequence, the speed at each future step is derived 
+
+> 2The detailed formulations of the rule-based semantic matching cost and the decision-specific penalty are provided in the Appendix.
+
+as: vt = ∥pti − pt−1 
+
+> i
+
+∥2/∆t. We compare the predicted speed 
+
+vt with the current ego speed v0 and define the speed ratio as: rt = vt/v 0, which measures the relative speed variation. Different consensus decisions Di correspond to different de-sired ranges of rt. The decision-motion alignment loss is defined as:     
+
+> Ldm =1
+> |T |
+> X
+> t∈T
+> ΦDi(rt, v t),(14)
+
+where T denotes the selected future timesteps and ΦDi (·)
+
+denotes the decision-specific penalty function 2. Therefore, the overall loss is defined as:        
+
+> L=Lwp +λbLbd +λdLdm ,(15)
+
+where λb and λd control the strengths of boundary supervi-sion and decision-motion alignment, respectively. 
+
+## Experiments 
+
+Experimental Setup 
+
+Our method is evaluated in a closed-loop setting using the CARLA simulator (Dosovitskiy et al. 2017) version 0.9.10. PointPillars (Lang et al. 2019) is deployed for low-level point cloud encoding. For OBA and STR, we empirically set the number of sub-decisions to n = 3 according to common driving behaviors, and set the transition sharpness to ρ = 1 .0.The trajectory planner predicts L = 20 future waypoints at 5 Hz. The loss weights are set as λb = 1 .0 and λd =0.5, and the decision-trajectory alignment is computed at 
+
+T = {5, 10 , 15 , 20 }. The waypoint planner is trained on the V2Xverse platform (Liu et al. 2025b) with expert trajectories as supervision. The trajectory planner is trained with AdamW (Loshchilov and Hutter 2017) using an initial learning rate of 2 × 10 −4 and a cosine annealing scheduler. Training is conducted on six NVIDIA RTX 4090 GPUs with a batch size of 8 per GPU, using the same random seed as CoLMDriver. To comprehensively evaluate system performance, we re-port four commonly used closed-loop driving metrics: Driv-ing Score (DS), Route Completion (RC), Infraction Score (IS), and Success Rate (SR). DS jointly considers route com-pletion and safety infractions, RC measures the completed route ratio, IS evaluates driving safety by penalizing traffic violations, and SR represents the percentage of successfully completed episodes. 
+
+Quantitative Results of Closed-loop driving 
+
+Table 1 reports the performance comparison of CoDriveD2T on three interactive driving scenarios. Compared with the best performing baseline CoLMDriver, CoDriveD2T achieves the highest driving score across all interactive sce-narios. Specifically, it improves the overall driving score by 3.34% (91.87% vs. 88.53%), achieves a 9.38% gain in the IC scenario (91.45% vs. 82.07%), and shows the most sig-nificant improvement in the challenging LC scenario, with a 16.78% increase (75.99% vs. 59.21%). Other baselines exhibit clear limitations. For instance, LMDriver achieves relatively high safety performance in the LC scenario, but suffers from low Route Completion and Success Rate, due to its overly conservative policy that prevents effective multi-agent interaction. Although CoDriving achieves high Route Table 1: Driving performance in the CARLA closed-loop simulator without traffic participants. CoDriveD2T achieves the highest success rate in challenging interactive driving scenarios. Without Traffic Participants                                                                                                                                                    
+
+> Method Total Intersection Crossing (IC) Lane Merging (LM) Lane Changing (LC)
+> DS ↑RC ↑IS ↑SR ↑DS ↑RC ↑IS ↑SR ↑DS ↑RC ↑IS ↑SR ↑DS ↑RC ↑IS ↑SR ↑
+> VAD (Jiang et al. 2023b) 25.37 75.00 0.33 0.02 15.49 54.72 0.29 0.00 37.24 92.85 0.40 0.05 17.93 76.00 0.26 0.00 UniAD (Hu et al. 2023b) 35.17 88.30 0.38 0.11 37.24 91.63 0.41 0.11 42.50 84.41 0.47 0.15 12.19 90.57 0.12 0.00 TCP (Wu et al. 2022) 73.68 90.54 0.82 0.50 77.64 82.83 0.94 0.50 82.18 95.18 0.86 0.70 43.52 96.30 0.45 0.00 LMDriver (Shao et al. 2024) 48.83 58.02 0.85 0.20 44.72 57.94 0.79 0.17 60.88 69.43 0.86 0.30 27.96 29.70 0.95 0.00 CoDriving (Liu et al. 2025b) 74.13 96.31 0.76 0.57 66.32 90.57 0.71 0.61 96.18 100.00 0.96 0.75 36.57 100.00 0.37 0.00 Rule-based (Liu et al. 2025a) 78.38 91.85 0.80 0.72 80.06 95.93 0.81 0.72 94.44 100.00 0.94 0.90 34.43 62.29 0.42 0.25 Colmdriver (Liu et al. 2025a) 88.53 94.05 0.90 0.80 82.07 88.78 0.86 0.72 98.27 99.93 0.98 0.92 59.21 82.50 0.60 0.50 CoDriveD2T (Ours) 91.87 94.66 0.96 0.84 91.45 93.81 0.96 0.83 98.60 100.00 0.99 0.90 75.99 83.23 0.89 0.75
+
+Table 2: Driving performance in CARLA closed-loop simulator with traffic participants. With Traffic Participants                                                                                                                                                    
+
+> Method Total Intersection Crossing (IC) Lane Merging (LM) Lane Changing (LC)
+> DS ↑RC ↑IS ↑SR ↑DS ↑RC ↑IS ↑SR ↑DS ↑RC ↑IS ↑SR ↑DS ↑RC ↑IS ↑SR ↑
+> VAD (Jiang et al. 2023b) 25.18 75.66 0.31 0.02 22.13 61.31 0.32 0.00 35.10 88.23 0.39 0.05 7.24 76.56 0.09 0.00 UniAD (Hu et al. 2023b) 37.13 88.71 0.41 0.11 37.45 83.52 0.44 0.06 48.29 91.33 0.52 0.20 8.48 93.82 0.09 0.00 TCP (Wu et al. 2022) 74.18 91.21 0.82 0.48 76.26 84.62 0.91 0.44 86.59 95.00 0.91 0.65 38.50 96.56 0.40 0.13 LMDriver (Shao et al. 2024) 49.95 61.61 0.84 0.13 47.65 59.34 0.81 0.00 54.12 67.10 0.85 0.20 44.69 53.02 0.87 0.25 CoDriving (Liu et al. 2025b) 64.50 93.58 0.67 0.47 54.64 88.08 0.59 0.33 88.07 96.55 0.91 0.73 27.78 98.51 0.28 0.13 Rule-based (Liu et al. 2025a) 69.71 87.35 0.75 0.57 66.05 88.48 0.72 0.50 90.72 97.72 0.93 0.80 25.44 58.38 0.38 0.13 Colmdriver (Liu et al. 2025a) 77.09 92.02 0.80 0.63 63.06 82.55 0.70 0.44 94.00 100.00 0.94 0.85 66.38 93.41 0.68 0.50 CoDriveD2T (Ours) 79.34 92.08 0.80 0.76 61.32 85.74 0.63 0.56 100.00 100.00 1.00 1.00 68.24 86.56 0.69 0.63
+
+Figure 4: Left: High consensus yet low safety closed-loop execution. Right: Decision inconsistent speed distributions. Completion, it incurs a higher collision rate, indicating a lack of effective safety constraints. In contrast, CoDriveD2T simultaneously improves safety and efficiency, effectively re-ducing the mismatch between high-level consensus and low-level trajectory execution. We further evaluate robustness under dynamic traffic participants, including pedestrians and cyclists. As reported in Table 2, although dynamic agents in-troduce additional interaction uncertainty and degrade over-all performance, CoDriveD2T maintains competitive results, demonstrating robustness in complex interactive scenarios. 
+
+Qualitative evaluation 
+
+Visualization. Fig. 6 illustrates the alignment between high-level sub-decisions and the generated trajectory segments. The trajectory is partitioned into three segments according to the predicted boundaries b1 and b2, where the blue, yellow, 
+
+Figure 5: Closed-loop analysis of score distributions and speed patterns. CoDriveD2T achieves safer decisions and stronger consensus-to-execution consistency. and red segments correspond to different sub-decisions, re-spectively. In general, the spacing between consecutive way-points reflects the vehicle motion pattern: approximately uni-form spacing indicates maintaining speed, denser waypoint distribution corresponds to deceleration, and sparser way-point distribution indicates acceleration. The visualization shows that the predicted segment boundaries closely align with the transitions of the high-level sub-decisions, demon-strating that OBA effectively establishes stage-wise align-ment between decision semantics and trajectory execution. 
+
+Consensus-to-Execution Gap Analysis. To verify that CoDriveD2T mitigates the consensus-to-execution gap, we analyze closed-loop behaviors in Fig. 5. Compared with Fig. 4, the joint distribution between consensus scores and Figure 6: Visualization of OBA between Sub-Decisions and Trajectory Segments. Table 3: Ablation study of CoDriveD2T. Dist: distance-based safety score, Brk: braking-aware safety score.                                       
+
+> ID LCDM STR OBA DS ↑RC ↑IS ↑SR ↑
+> Dist. Safe Brk. Safe 147.64 96.43 0.49 0.13 2✓77.29 95.22 0.78 0.65 3✓✓82.02 92.72 0.84 0.68 4✓✓✓90.12 94.62 0.92 0.79 5✓✓✓✓91.87 94.66 0.96 0.84
+
+execution safety scores shifts toward the high-consensus and high-safety region. This indicates that the decisions gener-ated by LCDM are more likely to remain safe during actual execution, demonstrating that the proposed dual-constraint evaluation mechanism effectively reduces false-positive con-sensus. Moreover, the right panel of Fig. 5 shows that Co-DriveD2T generates more distinguishable and consistent speed patterns under different high-level decisions, the gen-erated trajectories exhibit clearer correspondence between decision semantics and vehicle behaviors. This demonstrates that OBA and STR effectively ground high-level decisions into trajectory execution, thereby improving the consistency between high-level intentions and low-level behaviors. Over-all, these results demonstrate that CoDriveD2T effectively reduces both unsafe consensus and execution inconsistency. 
+
+Ablation Study 
+
+System Component Ablation. We evaluate the contribu-tion of each component in Table 3. Without any negotia-tion module, vehicles suffer from severe collisions, resulting in poor task completion performance. Introducing LCDM significantly improves performance, and incorporating the braking-aware safety score further enhances safety compared with using only distance-based evaluation, demonstrating the importance of considering vehicle dynamics. Adding STR improves the driving score by 8.1% (90.12% vs. 82.02%), showing that semantic guidance helps translate high-level decisions into trajectory execution. Finally, incorporating OBA achieves an additional 1.75% improvement (91.87% vs. 90.12%), indicating that explicit stage-wise alignment further strengthens the decision-to-trajectory grounding. Table 4: Failure decomposition under different module set-tings. Veh. Coll. denotes vehicle collisions, Off-road denotes off-road events, and Timeout denotes execution timeouts. Method Veh. Coll. ↓ Off-road ↓ Timeout ↓ Failure Rate ↓                
+
+> Baseline (Dist. Safe) 23.42 1.27 25.95 28.48 + LCDM (Brk. Safe) 9.20 1.23 20.25 20.25 + STR 7.36 1.23 16.56 17.18 +OBA 2.99 1.20 7.19 16.77
+
+Table 5: Simulation time and model complexity comparison. Method Simulation time (s) Params (M) Total ↓ IC ↓ LM ↓ LC ↓          
+
+> CoLMDriver 31.74 32.93 26.80 41.44 6.35 CoDriveD2T (Ours) 27.56 28.49 26.10 29.13 7.94
+
+Failure Case from closed-loop evaluation. As shown in Table 4, compared with distance-based negotiation, in-corporating braking-aware modeling significantly reduces collisions, demonstrating the importance of dynamics-aware safety evaluation. Without OBA, STR suffers from execution failures due to the lack of explicit decision-trajectory align-ment. By integrating OBA and STR, CoDriveD2T signifi-cantly reduces various failure cases, highlighting the impor-tance of stage-wise decision grounding for reliable closed-loop execution. 
+
+Efficiency Analysis. We further analyze the closed-loop execution efficiency. Simulation time denotes the elapsed time in CARLA from route start to completion. As shown in Table 5, CoDriveD2T consistently reduces simulation time compared with CoLMDriver across all scenarios. Specifi-cally, the overall time is reduced from 31.74s to 27.56s, with the largest improvement observed in LC scenarios (41.44s vs. 29.13s). These results demonstrate that CoDriveD2T achieves more efficient closed-loop driving despite a slightly larger model size (7.94M vs. 6.35M parameters). 
+
+## Conclusion 
+
+This paper presents CoDriveD2T, a decision-guided multi-vehicle cooperative autonomous driving framework that bridges the consensus-to-execution gap between high-level LLM-based decisions and low-level trajectory execution. Co-DriveD2T achieves this goal through three modules: LCDM generates reliable cooperative decisions through multi-agent negotiation and dynamic safety-aware evaluation; OBA ex-plicitly aligns ordered sub-decisions with trajectory execu-tion stages; and STR refines trajectory generation under se-mantic guidance to translate high-level intentions into exe-cutable trajectory. Extensive experiments in the CARLA sim-ulation environment demonstrate that CoDriveD2T achieves superior performance in complex interactive scenarios, im-proving both decision safety and execution consistency. Nev-ertheless, cooperative autonomous driving remains challeng-ing in extremely crowded interactive scenarios. In future work, we will explore more complex interactive environ-ments with world models to further enhance the safety and reliability of autonomous driving systems. Acknowledgments 
+
+This work was Funded by Frontier Technologies R&D Pro-gram of Jiangs under Grant No. BF2025012, and by Bei-jing Advanced Innovation Center for Future Blockchain and Privacy Computing. This work was also supported by the China Postdoctoral Science Foundation under Grant No. 2026M791776, and by the Fundamental Research Funds for the Central Universities, Chang’an University. No. 300102376106. 
+
+## References 
+
+Chen, D.; and Krähenbühl, P. 2022. Learning from all vehi-cles. In Proceedings of the IEEE/CVF Conference on Com-puter Vision and Pattern Recognition , 17222–17231. Cho, K.; Van Merriënboer, B.; Gulçehre, Ç.; Bahdanau, D.; Bougares, F.; Schwenk, H.; and Bengio, Y. 2014. Learn-ing phrase representations using RNN encoder–decoder for statistical machine translation. In Proceedings of the 2014 conference on empirical methods in natural language pro-cessing (EMNLP) , 1724–1734. Dosovitskiy, A.; Ros, G.; Codevilla, F.; Lopez, A.; and Koltun, V. 2017. CARLA: An open urban driving simulator. In Conference on robot learning , 1–16. PMLR. Fang, S.; Liu, J.; Ding, M.; Cui, Y.; Lv, C.; Hang, P.; and Sun, J. 2025. Towards interactive and learnable cooperative driving automation: a large language model-driven decision-making framework. IEEE Transactions on Vehicular Tech-nology .Gao, H.; Chen, S.; Jiang, B.; Liao, B.; Shi, Y.; Guo, X.; Pu, Y.; Li, X.; Liu, W.; Zhang, Q.; et al. 2026. Rad: Training an end-to-end driving policy via large-scale 3dgs-based re-inforcement learning. Advances in Neural Information Pro-cessing Systems , 38: 32551–32576. Hu, Y.; Fang, S.; Lei, Z.; Zhong, Y.; and Chen, S. 2022. Where2comm: Communication-efficient collaborative per-ception via spatial confidence maps. Advances in neural information processing systems , 35: 4874–4886. Hu, Y.; Yang, J.; Chen, L.; Li, K.; Sima, C.; Zhu, X.; Chai, S.; Du, S.; Lin, T.; Wang, W.; et al. 2023a. Planning-oriented autonomous driving. In Proceedings of the IEEE/CVF con-ference on computer vision and pattern recognition , 17853– 17862. Hu, Y.; Yang, J.; Chen, L.; Li, K.; Sima, C.; Zhu, X.; Chai, S.; Du, S.; Lin, T.; Wang, W.; et al. 2023b. Planning-oriented autonomous driving. In Proceedings of the IEEE/CVF con-ference on computer vision and pattern recognition , 17853– 17862. Huang, Z.; Fan, Z.; Wang, S.; Wu, W.; Zhao, X.; and Liu, M. 2026. CoLMIN: LLM-based Multi-Decision Path Negotia-tion for Cooperative Autonomous Driving. IEEE Transac-tions on Multimedia .Huang, Z.; Wang, S.; Wang, Y.; Li, W.; Li, D.; and Wang, L. 2024. Roco: Robust cooperative perception by iterative object matching and pose adjustment. In Proceedings of the 32nd ACM International Conference on Multimedia , 7833– 7842. Huang, Z.; Wang, Y.; Wen, J.; Wang, P.; and Cai, X. 2023. An object detection algorithm combining semantic and geomet-ric information of the 3D point cloud. Advanced Engineering Informatics , 56: 101971. Jiang, A.; Gao, Y.; Sun, Z.; Wang, Y.; Wang, J.; Chai, J.; Cao, Q.; Heng, Y.; Jiang, H.; Dong, Y.; et al. 2025. Diffvla: Vision-language guided diffusion planning for autonomous driving. arXiv preprint arXiv:2505.19381 .Jiang, B.; Chen, S.; Liao, B.; Zhang, X.; Yin, W.; Zhang, Q.; Huang, C.; Liu, W.; and Wang, X. 2024. Senna: Bridging large vision-language models and end-to-end autonomous driving. arXiv preprint arXiv:2410.22313 .Jiang, B.; Chen, S.; Xu, Q.; Liao, B.; Chen, J.; Zhou, H.; Zhang, Q.; Liu, W.; Huang, C.; and Wang, X. 2023a. Vad: Vectorized scene representation for efficient autonomous driving. In Proceedings of the IEEE/CVF International Con-ference on Computer Vision , 8340–8350. Jiang, B.; Chen, S.; Xu, Q.; Liao, B.; Chen, J.; Zhou, H.; Zhang, Q.; Liu, W.; Huang, C.; and Wang, X. 2023b. Vad: Vectorized scene representation for efficient autonomous driving. In Proceedings of the IEEE/CVF International Con-ference on Computer Vision , 8340–8350. Lang, A. H.; Vora, S.; Caesar, H.; Zhou, L.; Yang, J.; and Bei-jbom, O. 2019. Pointpillars: Fast encoders for object detec-tion from point clouds. In Proceedings of the IEEE/CVF con-ference on computer vision and pattern recognition , 12697– 12705. Liao, B.; Chen, S.; Yin, H.; Jiang, B.; Wang, C.; Yan, S.; Zhang, X.; Li, X.; Zhang, Y.; Zhang, Q.; et al. 2025. Dif-fusiondrive: Truncated diffusion model for end-to-end au-tonomous driving. In Proceedings of the Computer Vision and Pattern Recognition Conference , 12037–12047. Liu, C.; Liu, G.; Wang, Z.; Yang, J.; and Chen, S. 2025a. CoLMDriver: LLM-based Negotiation Benefits Cooperative Autonomous Driving. arXiv preprint arXiv:2503.08683 .Liu, G.; Hu, Y.; Xu, C.; Mao, W.; Ge, J.; Huang, Z.; Lu, Y.; Xu, Y.; Xia, J.; Wang, Y.; et al. 2025b. Towards collab-orative autonomous driving: Simulation platform and end-to-end system. IEEE Transactions on Pattern Analysis and Machine Intelligence .Loshchilov, I.; and Hutter, F. 2017. Decoupled weight decay regularization. arXiv preprint arXiv:1711.05101 .Shalev-Shwartz, S.; Shammah, S.; and Shashua, A. 2017. On a Formal Model of Safe and Scalable Self-driving Cars. 
+
+ArXiv , abs/1708.06374. Shao, H.; Hu, Y.; Wang, L.; Song, G.; Waslander, S. L.; Liu, Y.; and Li, H. 2024. Lmdrive: Closed-loop end-to-end driving with large language models. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition , 15120–15130. Wang, P.; Wang, Y.; Cao, H.; Chen, W.; and Li, D. 2025. LA-MOTR: End-to-End Multi-Object Tracking by Learn-able Association. In 2025 IEEE/CVF International Confer-ence on Computer Vision (ICCV) , 12438–12448. Wang, S.; Wang, Y.; Bai, X.; and Li, D. 2023a. Communi-cation efficient, distributed relative state estimation in UAV networks. IEEE journal on selected areas in communica-tions , 41(4): 1151–1166. Wang, S.; Wang, Y.; Li, D.; and Zhao, Q. 2023b. Distributed relative localization algorithms for multi-robot networks: A survey. Sensors , 23(5): 2399. Wang, S.; Wang, Y.; Li, W.; Cai, X.; Wang, Y.; Chen, M.; Su, Z.; Li, D.; and Fan, Z. 2026. Aux-think: Exploring reasoning strategies for data-efficient vision-language navi-gation. Advances in Neural Information Processing Systems ,38: 30892–30916. Wu, P.; Jia, X.; Chen, L.; Yan, J.; Li, H.; and Qiao, Y. 2022. Trajectory-guided control prediction for end-to-end autonomous driving: A simple yet strong baseline. Advances in Neural Information Processing Systems , 35: 6119–6132. Xu, Z.; Zhang, Y.; Xie, E.; Zhao, Z.; Guo, Y.; Wong, K.-Y. K.; Li, Z.; and Zhao, H. 2024. Drivegpt4: Interpretable end-to-end autonomous driving via large language model. 
+
+IEEE Robotics and Automation Letters , 9(10): 8186–8193. Yang, S.; Liu, J.; Zhang, R.; Pan, M.; Guo, Z.; Li, X.; Chen, Z.; Gao, P.; Li, H.; Guo, Y.; et al. 2025. Lidar-llm: Ex-ploring the potential of large language models for 3d lidar understanding. In Proceedings of the AAAI Conference on Artificial Intelligence , volume 39, 9247–9255. Zhou, X.; Shan, L.; and Gui, X. 2025. DynRsl-VLM: Enhancing autonomous driving perception with dy-namic resolution vision-language models. arXiv preprint arXiv:2503.11265 .Zou, J.; Chen, S.; Liao, B.; Zheng, Z.; Song, Y.; Zhang, L.; Zhang, Q.; Liu, W.; and Wang, X. 2025. Diffusion-DriveV2: Reinforcement learning-constrained truncated dif-fusion modeling in end-to-end autonomous driving. arXiv preprint arXiv:2512.07745 .

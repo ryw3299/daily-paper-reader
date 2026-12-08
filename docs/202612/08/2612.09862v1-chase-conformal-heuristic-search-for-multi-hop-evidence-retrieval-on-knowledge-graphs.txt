@@ -1,0 +1,1929 @@
+CHASE: Conformal Heuristic Search
+for Multi-hop Evidence Retrieval on Knowledge Graphs
+Duong Hien Chi Kien 1 Huynh Thanh Trung 1
+Abstract
+We study bounded-hop evidence retrieval on
+knowledge graphs, where a system returns an-
+swer entities with evidence walks and aims for
+the set to contain at least one correct answer with
+probability at least 1 −α. Graph search prunes
+branches irreversibly: local per-hop calibration
+can accumulate errors, while post-hoc conformal
+filtering after a fixed beam is capped by beam re-
+call. We introduce CHASE, a conformal heuristic
+search method whose question-level nonconfor-
+mity score is the smallest pruning threshold at
+which search reaches a gold answer. For a state-
+based scorer, this score is computed exactly by
+a bottleneck dynamic program over graph states,
+enabling calibrated pruning inside search with
+one exchangeable score per question. The guaran-
+tee is standard marginal split-conformal coverage
+under exchangeability, but it cannot exceed the
+H-hop reachability ceiling and abstains when the
+requested level is not certifiable. On WebQSP,
+CWQ, and BioHopR with H = 2, exchange-
+able re-split coverage tracks the target within 0.5
+percentage points above the Hit@1 floor. Same-
+scorer comparisons isolate set construction: every
+statistically significant comparison against UaG-
+style variants and wide CPR-style beams favors
+CHASE, while narrow beams trade smaller sets
+for a hard recall cap. Sets can grow near the
+reachability ceiling, e.g., CWQ at an 80% target.
+Conformal training reduces APSS by 20–59%,
+and pruned search exactly matches unpruned DP
+output while visiting 3–27× fewer DP states with
+zero LLM calls.
+1College of Engineering and Computer Science, VinUni-
+versity, Hanoi, Vietnam.
+Correspondence to:
+Duong Hien
+Chi Kien <24kien.dhc@vinuni.edu.vn>, Huynh Thanh Trung
+<trung.ht@vinuni.edu.vn>.
+Preprint. December 8, 2026.
+1. Introduction
+Multi-hop question answering over a knowledge graph (KG)
+is useful when a system must return not only an answer en-
+tity, but also the graph walk that supports it. This evidence-
+retrieval view appears in KGQA, KG reasoning, graph-
+based RAG, and biomedical reasoning systems, where trace-
+able relation paths are needed for downstream verification
+(Pang et al., 2022; Gu et al., 2022; Liang et al., 2024; Thambi
+& Raj, 2022; Luo et al., 2023; Li et al., 2024; Han et al.,
+2024; Peng et al., 2024; Ye et al., 2021; Bang et al., 2023;
+Huang et al., 2024a; Kim et al., 2025). In these settings,
+missing a reachable correct entity is not merely a worse
+rank: it can remove the evidence chain needed by a reader,
+verifier, or downstream model.
+The standard way to make multi-hop KG retrieval tractable
+is to search only a small part of the graph. Path-reasoning
+and KG-RAG methods use reinforcement learning, beam re-
+trieval, heuristic expansion, graph neural retrieval, subgraph
+retrieval, or LLM-guided graph traversal (Xiong et al., 2017;
+Das et al., 2017; Lin et al., 2018; Feng et al., 2020; Zhu et al.,
+2023; Sun et al., 2024; Zhang et al., 2023; Mavromatis &
+Karypis, 2024; Huang et al., 2024b; He et al., 2024). These
+procedures improve efficiency and often improve accuracy,
+but pruning is typically optimized for ranking or end-task
+performance rather than for a user-specified containment
+guarantee. Once a branch is pruned, no later threshold can
+recover a gold answer that existed only through that branch.
+Conformal prediction offers a complementary goal: return
+a set guaranteed to contain a correct output with proba-
+bility at least 1 −α under exchangeability, using a held-
+out calibration set and scalar nonconformity scores (Lei
+et al., 2018; Romano et al., 2019; Angelopoulos & Bates,
+2021; Hulsman, 2022). The guarantee is marginal over
+future examples, not conditional for every individual ques-
+tion or subgroup (Gibbs et al., 2023; Bastani et al., 2022;
+Barber et al., 2019; Campos et al., 2024). Recent confor-
+mal methods for retrieval and generation calibrate answer
+sets, passages, claims, or generated outputs (Li et al., 2023;
+Kang et al., 2024; Deutschmann et al., 2023; Quach et al.,
+2023; Chakraborty et al., 2025). A KG retrieval procedure,
+however, is a search process with irreversible pruning, hop-
+dependent scores, and candidate generation that can cap
+1
+arXiv:2612.09862v1  [cs.AI]  6 Dec 2026
+
+
+CHASE: Conformal Heuristic Search for Multi-hop KG Evidence Retrieval
+recall before conformal filtering is applied.
+Two conformal KGQA directions illustrate the tension. UaG
+calibrates uncertainty inside a multi-step KG reasoning
+pipeline with component-wise conformal thresholds (Ni
+et al., 2024). This can intervene during reasoning, but per-
+hop and stop thresholds do not form a single exchangeable
+question-level score, so errors can accumulate unless conser-
+vative budget splits are used. CPR calibrates a query-level
+path score, restoring the one-score-per-question structure
+(Lin et al., 2026). In the evaluated retrieve-then-filter pro-
+tocol, however, CPR filters a fixed candidate beam, so cov-
+erage is capped by whether the beam already contains a
+correct answer. This ceiling is shared by any post-hoc filter
+over a threshold-independent candidate generator.
+We study bounded-hop evidence retrieval: given topic en-
+tities Sq, hop limit H, and KG G, return a set of answer-
+eligible entities with one evidence walk each, such that
+the set contains at least one gold answer with marginal
+probability at least 1 −α over calibration and test ques-
+tions. The event counts all questions, including those whose
+answers are absent from the graph or unreachable within
+H hops. Our experiments use WebQSP (Yih et al., 2016)
+and CWQ (Talmor & Berant, 2018) over RoG two-hop
+Freebase subgraphs (Luo et al., 2023) and BioHopR (Kim
+et al., 2025) over type-feasible PrimeKG subgraphs (Chan-
+dak et al., 2023), all with H = 2.
+These qualifications are central to the claims. No bounded-
+hop conformal wrapper can repair missing KG facts, entity-
+linking failures, or a hop limit that excludes all gold answers.
+When calibration contains too few reachable questions for
+a requested target, CHASE abstains rather than returning
+an uncertified set; this abstention is counted as noncoverage
+in unconditional reporting. Conversely, as the requested
+target approaches the reachability ceiling, calibrated sets
+may become large because most reachable hard questions
+must be covered.
+CHASE (CONFORMAL HEURISTIC SEARCH) defines the
+nonconformity score of a question as the smallest threshold
+at which the pruned search succeeds. With this definition,
+the event “search at threshold τ finds a gold answer” is ex-
+actly the event “the question-level score is at most τ”. Thus
+a split-conformal quantile can be used inside search rather
+than only after a fixed beam is generated. Exact computation
+is possible because CHASE uses a deliberately restricted
+state-based scorer: in the implemented factorized scorer,
+step and stop scores depend on the question, hop, relation,
+and destination node, but not on the full path prefix. This
+yields a bottleneck dynamic program (DP) computing all
+candidate thresholds in O(H(|V |+|E|)) without a beam or
+path-enumeration cap. The word “exact” in this paper refers
+to this search-score computation and to equality between
+pruned and unpruned DP outputs; the statistical guarantee
+remains the usual marginal split-conformal guarantee under
+exchangeability.
+Our contributions are:
+1. In-search conformal pruning. We calibrate one ex-
+changeable question-level score: the smallest thresh-
+old at which search reaches a gold answer. This gives
+marginal containment coverage with finite-sample split-
+conformal validity, abstaining when too few calibration
+questions have reachable answers.
+2. Exact beam-free threshold computation. For the
+state-based scorer, a bottleneck DP computes exact
+candidate scores and evidence walks. The pruned test-
+time DP returns exactly the same set as the unpruned
+DP in all runs while visiting 3–27× fewer states.
+3. Conformal training for smaller search sets. We
+differentiate through a soft bottleneck DP and differen-
+tiable batch quantile to reduce conformal set size while
+leaving validity to the post-training split-conformal
+wrapper (Stutz et al., 2021; Angelopoulos et al., 2022;
+Bates et al., 2021).
+4. Controlled experiments. On 1,000 exchangeable re-
+splits, coverage tracks the target within 0.5 points
+above the Hit@1 floor on WebQSP and CWQ, and
+reaches 95.0% mean ECR at α = 0.05 on BioHopR.
+Same-scorer comparisons show that significant differ-
+ences against UaG-style variants and wide CPR-style
+beams favor CHASE; narrow beams remain a trade-
+off because their small sets come with a hard recall
+cap.
+2. Related Work
+Conformal prediction and KG uncertainty.
+Split confor-
+mal prediction constructs prediction sets with distribution-
+free finite-sample marginal validity under exchangeability
+(Vovk et al., 2005; Lei et al., 2018; Romano et al., 2019;
+Angelopoulos & Bates, 2021; Hulsman, 2022). Extensions
+study covariate shift, conditional or group-conditional re-
+finements, and NLP applications (Barber et al., 2019; Gibbs
+et al., 2023; Bastani et al., 2022; Campos et al., 2024; Zhou
+et al., 2024). Graph and KG conformal work calibrates an-
+swer sets or intervals for link prediction and graph prediction
+(Zhu et al., 2024; 2025a;b; Zhang et al., 2025). CHASE in-
+stead calibrates a search event: whether bounded-hop graph
+traversal reaches at least one gold answer and returns an
+evidence walk.
+Conformal retrieval, generation, and multi-stage deci-
+sions.
+Conformal methods have been developed for RAG,
+generated outputs, sampled sequences, retrieved contexts,
+and claim filtering (Li et al., 2023; Kang et al., 2024;
+2
+
+
+CHASE: Conformal Heuristic Search for Multi-hop KG Evidence Retrieval
+Deutschmann et al., 2023; Quach et al., 2023; Su et al.,
+2024; Intrator et al., 2024; Chakraborty et al., 2025). Se-
+quential and two-stage risk-control work highlights that
+candidate generation and filtering must be analyzed together
+(Angelopoulos et al., 2022; Xu et al., 2025; Ge et al., 2024;
+Vishwakarma et al., 2024). CHASE addresses a graph-
+specific form of this issue: if a branch is pruned before
+it reaches a gold node, no post-hoc conformal filter can
+recover it.
+Path and subgraph retrieval for KG reasoning.
+Path-
+based KG reasoning includes reinforcement-learning walk-
+ers, reward shaping, beam retrieval, heuristic path search,
+Bellman-Ford-style reasoning, and A*-style scalable rea-
+soning (Xiong et al., 2017; Das et al., 2017; Lin et al., 2018;
+Fu et al., 2019; Zhu et al., 2021; 2023; Zhang et al., 2023).
+Modern KG-RAG systems retrieve triples, paths, or sub-
+graphs before LLM or GNN reasoning (Luo et al., 2023;
+Li et al., 2024; Mavromatis & Karypis, 2024; Huang et al.,
+2024b; He et al., 2024; Han et al., 2024; Peng et al., 2024).
+These methods are complementary retrievers or reasoners.
+CHASE is a calibrated search wrapper for scorers whose
+state is finite enough for exact bottleneck DP; richer prefix-
+dependent path encoders can be handled exactly only by
+expanding the state space or by enumerating paths, which
+may require caps.
+Conformal training.
+Conformal training optimizes mod-
+els for small calibrated sets while preserving a post-hoc
+conformal validity mechanism (Stutz et al., 2021; Shi et al.,
+2025; Yeh et al., 2025; Jia et al., 2025; Noorani et al.,
+2024). Risk-control frameworks generalize coverage to
+other monotone losses (Angelopoulos et al., 2021; 2022;
+Bates et al., 2021). CHASE applies the same principle to
+graph search by differentiating through a soft bottleneck DP
+and batch quantile; the guarantee remains post-training and
+distribution-free for any fixed scorer.
+3. Problem Formulation
+Let G = (V, R, E) be a knowledge graph. A question q
+has topic entities Sq ⊆V , gold answer set Aq ⊆V , and an
+answer-eligibility mask Yq ⊆V . The mask excludes non-
+answer nodes such as Freebase CVT nodes and biomedical
+intermediate entities of the wrong type. These nodes may be
+traversed but are never returned as answers. Each undirected
+traversal direction is represented as a directed relation label,
+including an inverse flag when applicable. A walk of length
+h ≤H is
+p = (v0, r1, v1, . . . , rh, vh),
+v0 ∈Sq.
+(1)
+Walks may revisit nodes. A retrieval procedure returns either
+a set bC(q) ⊆Yq with one evidence walk per returned entity,
+or an abstention symbol.
+The target is marginal containment:
+P
+
+bC(q) ∩Aq̸ = ∅
+
+≥1 −α,
+(2)
+where the probability is over the calibration set and the
+test question. The event includes all questions, including
+those whose answers are absent from the searchable graph
+or unreachable within H hops. This is marginal coverage,
+not conditional coverage for every question type, relation
+pattern, entity type, or hop distance.
+The hop-limited reachability ceiling is
+ρH = P
+ ∃p : |p| ≤H, v0 ∈Sq, v|p| ∈Aq ∩Yq
+
+.
+(3)
+No method restricted to H-hop evidence walks can exceed
+ρH. In all experiments H = 2. The test-set values are
+ρ2 = 95.33% on WebQSP, ρ2 = 80.12% on CWQ, and
+ρ2 = 95.5% on BioHopR.
+We report empirical coverage rate (ECR), average prediction
+set size (APSS), median set size, Hit@1, empty-set share,
+DP states visited, edges scored, milliseconds per question,
+and LLM calls. APSS counts returned answer-eligible enti-
+ties; ECR only requires at least one gold answer.
+4. Method
+4.1. State-based scorer
+All text features are encoded once with a frozen sentence
+encoder (all-MiniLM-L6-v2; Reimers & Gurevych, 2019;
+Wang et al., 2020) of dimension 384. The question embed-
+ding is q = Enc(q). Node features concatenate node-name
+text, type one-hot features, and log-degree:
+ψv = [Enc(namev); onehot(typev); log(1 + deg v)]. (4)
+Relation features concatenate relation-name text with an
+inverse-direction flag, ϕr = [Enc(namer); inv(r)]. Free-
+base CVT nodes use a zero text vector and are not answer-
+eligible.
+The scorer has step and stop heads. With hop embedding
+eh, hidden size 256, and projection size 128,
+ℓstep
+h
+(q, r, v) = w⊤ReLU(Wq[q; eh] + Wrϕr)
++ ⟨P[q; eh], Qψv⟩,
+(5)
+ℓstop
+h
+(q, v) = w′⊤ReLU
+ W ′
+q[q; eh]
+
++ ⟨P ′[q; eh], Q′ψv⟩.
+(6)
+The nonconformity of a step or stop is
+s = softplus(−ℓ) = −log σ(ℓ),
+(7)
+so smaller values are more promising. The implemented
+step score depends on (q, h, r, v) but not on the source u
+3
+
+
+CHASE: Conformal Heuristic Search for Multi-hop KG Evidence Retrieval
+Figure 1. Overview of CHASE. A factorized state-based scorer assigns step and stop scores; the bottleneck DP computes the smallest
+threshold σv at which each answer-eligible candidate v is returned; and the calibrated gap threshold returns candidates close to the best
+candidate while pruning weak prefixes. Non-answer nodes may be traversed but are not included in σmin, gap calibration, or returned sets.
+or the full prefix. Thus, for a fixed question, relation-side
+and node-side tables can be precomputed and each edge is
+scored by lookup and addition.
+This restriction is deliberate: it defines the scorer class for
+which the exact-search claim is made, not a claim that richer
+path encoders are unnecessary. The DP itself only requires
+a Markov transition score on a finite state. Adding source-
+node features to form sh(q, u, r, v) would preserve the recur-
+rence and O(H|E|) edge scanning, but would forgo part of
+the factorized lookup used in the implementation. Exactness
+can also extend to limited finite history by expanding the
+state: a previous-relation scorer can use states (v, h, rprev),
+and a previous-type scorer can use (v, h, typeprev). Full
+prefix-dependent recurrent, GNN-subgraph, or LLM-guided
+path scorers would require a state for each distinguishable
+prefix or hidden state, which is exponential in H unless an
+additional cap or approximation is introduced.
+4.2. Search score over answer-eligible candidates
+For a walk p = (v0, r1, v1, . . . , rh, vh), define
+¯s(p) = max
+1≤i≤h si(q, ri, vi),
+(8)
+S(p) = max{¯s(p), λsstop
+h
+(q, vh)},
+(9)
+with λ = 1 in all experiments. A thresholded search at level
+τ keeps walks whose every step and final stop score are at
+most τ; let Rτ(q) ⊆Yq denote the set of answer-eligible
+candidates it returns. For an answer-eligible candidate v ∈
+Yq, define
+σv(q) =
+min
+p: p→v, |p|≤H S(p),
+(10)
+with σv(q) = +∞if no such walk exists. For v /∈Yq, σv is
+not used for prediction-set construction. The gold-question
+score is
+σ∗(q) =
+min
+a∈Aq∩Yq σa(q),
+(11)
+with σ∗(q) = +∞if no eligible gold answer is reachable.
+Lemma 4.1 (Exact threshold characterization). For every
+finite τ and every v ∈Yq, v ∈Rτ(q) if and only if σv(q) ≤
+τ. Consequently,
+Rτ(q) ∩Aq̸ = ∅
+⇐⇒
+σ∗(q) ≤τ,
+(12)
+and returned sets are nested in τ.
+4.3. Bottleneck dynamic program
+Initialize
+b0(v) =
+(
+−∞,
+v ∈Sq,
++∞,
+v /∈Sq.
+(13)
+For h = 1, . . . , H, compute
+bh(v) = min
+u
+r−→v
+max{bh−1(u), sh(q, r, v)},
+(14)
+ch(v) =
+(
+max{bh(v), λsstop
+h
+(q, v)},
+v ∈Yq,
++∞,
+v /∈Yq,
+(15)
+σv =
+min
+1≤h≤H ch(v)
+(v ∈Yq).
+(16)
+Here bh(v) is the smallest threshold at which search can
+stand at graph state (v, h), including non-answer interme-
+diate nodes, and ch(v) is the smallest threshold at which
+an answer-eligible v is returned at hop h. The recurrence
+is a bottleneck analogue of Bellman-Ford-style dynamic
+programming (Zhu et al., 2021): max composes a prefix
+with a new edge, and min selects the best predecessor. One
+run with threshold +∞computes all answer-candidate σv
+4
+
+
+CHASE: Conformal Heuristic Search for Multi-hop KG Evidence Retrieval
+exactly in O(H(|V | + |E|)). Thus feasibility for larger H
+is governed by the number of states and edges in the materi-
+alized H-hop neighborhood, not by the conformal wrapper
+itself.
+4.4. Gap score, tie-breaking, and calibration
+Absolute values of σv are not comparable across questions.
+CHASE therefore measures every answer-eligible candi-
+date relative to the question’s most confident answer-eligible
+candidate:
+σmin(q) = min
+v∈Yq σv(q),
+gv(q) = σv(q) −σmin(q).
+(17)
+If no answer-eligible candidate is reachable, σmin = +∞
+and the test output is empty. Otherwise, the gold gap is
+g∗(q) =
+min
+a∈Aq∩Yq ga(q),
+(18)
+with g∗(q) = +∞when no eligible gold is reachable. Since
+σmin uses no labels, g∗remains one exchangeable score per
+question. A finite threshold τg returns {v ∈Yq : gv ≤τg}
+and contains a gold answer iff g∗≤τg.
+To break bottleneck ties, let tv(q) = λsstop
+hv (q, v) be the
+stop score at the first hop attaining σv. Let v0 be the lexico-
+graphically smallest candidate in Yq under (σv, tv, id(v)).
+Node scores are ordered pairs
+zv(q) = (gv(q), tv(q) −tv0(q)) ,
+(19)
+z∗(q) =
+min
+a∈Aq∩Yq za(q),
+(20)
+ordered lexicographically. The top answer-eligible candi-
+date has zv0 = (0, 0).
+Given calibration scores Vi = z∗(qi) for i = 1, . . . , n,
+define
+k = ⌈(n + 1)(1 −α)⌉.
+(21)
+If k ≤n and the kth ordered score V(k) has finite gap, set
+ˆτ = V(k) = (ˆτg, ˆτt). Otherwise set ˆτ = +∞and abstain
+for that target level. Abstention means no candidate set is
+returned; it is counted as noncoverage in the unconditional
+guarantee of Theorem 5.2, not as a selective-prediction guar-
+antee on the non-abstained subset. A downstream system
+should therefore treat abstention as “no certified evidence
+set” and invoke any fallback outside the stated conformal
+guarantee.
+4.5. Test-time pruning
+At test time, the DP can be pruned without changing the re-
+turned set. Let U be the best answer-eligible candidate
+score found at previous hops.
+At hop h, only expand
+states with bh−1(u) ≤U + ˆτg and only retain edges with
+max{bh−1(u), sh(q, r, v)} ≤U + ˆτg. Since U ≥σmin,
+every candidate whose final gap is at most ˆτg keeps an exact
+best walk. After the DP, filter by zv ⪯ˆτ.
+Algorithm 1 CHASE test-time search
+1: Input: question q, topics Sq, threshold ˆτ = (ˆτg, ˆτt),
+hop limit H, scorer tables, answer-eligibility mask Yq
+2: if ˆτ = +∞then
+3:
+return abstain
+4: end if
+5: b0[v] ←−∞for v ∈Sq, and +∞otherwise; U ←
++∞
+6: for h = 1 to H do
+7:
+t ←U + ˆτg; F ←{u : bh−1[u] ≤t}
+8:
+Gather out-edges (u, r, v) of F
+9:
+val(u, r, v) ←max{bh−1[u], sh(q, r, v)}
+10:
+Drop edges with val > t
+11:
+bh[v]
+←
+min(u,r):u
+r−→v val(u, r, v); store back-
+pointers
+12:
+ch[v] ←max{bh[v], λsstop
+h
+(q, v)} for reachable v ∈
+Yq
+13:
+U ←min{U, minv∈Yq ch[v]}
+14: end for
+15: if no reachable v ∈Yq then
+16:
+return empty set
+17: end if
+18: σv ←minh ch[v] for v ∈Yq; compute zv = (σv −
+σmin, tv −tv0)
+19: return {v ∈Yq : zv ⪯ˆτ} sorted by zv, with walks
+from back-pointers
+4.6. Training
+Training has two stages. Stage 1 uses weighted binary cross-
+entropy on step and stop labels. Positive steps are edges
+appearing on retained gold walks of length at most H; pos-
+itive stops are gold answers at the end of those walks. To
+reduce coincidental positives, only relation patterns whose
+relation–question similarity is within δ = 0.1 of the best
+pattern are kept, with at most 64 paths per question. Neg-
+atives are resampled each epoch: hard negatives are other
+edges leaving gold states, easy negatives are random edges,
+and stop negatives include intermediate gold nodes, hard-
+negative targets, and random hop–node pairs:
+L1 = BCEw(steps)+β BCEw(stops),
+β = 1. (22)
+Stage 2 directly targets conformal set size. A batch of 128
+questions is split into B1, B2. The DP replaces max and
+min by smooth max/min at temperature T = 0.1, producing
+differentiable eσv. On reachable questions in B1, compute
+a soft gold gap eg∗and a differentiable batch quantile τB at
+level 1 −αeff, where αeff = 1 −(1 −α)/ρtrain. On B2,
+compute
+C(q) =
+X
+v∈Yq\Aq
+σ
+τB −gv(q)
+Tc
+
+,
+Tc = 0.1,
+(23)
+5
+
+
+CHASE: Conformal Heuristic Search for Multi-hop KG Evidence Retrieval
+and optimize
+L2 =
+1
+|B2|
+X
+q∈B2
+log(1+C(q))+µL1,
+µ = 0.5. (24)
+All path caps, temperatures, and loss weights are fixed be-
+fore final calibration. The validity guarantee is post-training
+and holds for any fixed scorer; Stage 2 only changes effi-
+ciency.
+5. Coverage Guarantee
+Assumption 5.1. We assume: (A1) calibration and test
+questions are exchangeable; (A2) the scorer, λ, H, answer-
+eligibility rule, and all hyperparameters are fixed before
+final calibration scores and test labels are used; and (A3),
+used only for the upper bound, the finite values among
+V1, . . . , Vn+1 are distinct with probability one, while ties at
++∞are allowed.
+Let F denote the event that ˆτ < +∞and the returned set
+contains a gold answer, and let N = {ˆτ = +∞}.
+Theorem 5.2 (Marginal coverage and ceilings). Under (A1)–
+(A2),
+P(F) ≥1 −α −P(N),
+(25)
+P(F) ≤ρH.
+(26)
+Under (A3) as well,
+P(F) ≤1 −α +
+1
+n + 1.
+(27)
+If questions are i.i.d. and k ≤n, then
+P(N) = P(Bin(n, ρH) < k) .
+(28)
+Proof sketch.
+The split-conformal quantile lemma applies
+to any total order, hence to the lexicographic scores Vi =
+z∗(qi). By exchangeability, Vn+1 ⪯V(k) with probability
+at least k/(n + 1) ≥1 −α. On {ˆτ < +∞}, Theorem 4.1
+turns Vn+1 ⪯ˆτ into the event that the returned set contains
+a gold answer; the remaining mass is the abstention event N.
+This yields the lower bound. Unreachable questions have
+z∗= (+∞, ·) and cannot be covered, giving the ceiling
+ρH. Under (A3), on F the finite test score has rank at
+most k among n + 1 scores, so P(F) ≤k/(n + 1) <
+1 −α + 1/(n + 1). Finally, ˆτ = +∞iff fewer than k
+calibration scores are finite, which is binomial under i.i.d.
+sampling.
+Proposition 5.3 (Retrieve-then-filter ceiling). Consider any
+method that constructs a threshold-independent candidate
+set C(q) and then applies any conformal filter to C(q). Its
+found probability is at most
+rC = P(C(q) ∩Aq̸ = ∅).
+(29)
+For CHASE with exhaustive H-hop DP over the search-
+able graph and answer-eligibility mask, the corresponding
+ceiling is ρH.
+Remark 5.4 (Hit@1 floor). When a finite threshold is used
+and at least one answer-eligible candidate is reachable, the
+top candidate v0 has zv0 = (0, 0) and is always returned.
+Thus coverage cannot fall below Hit@1. This explains flat
+regions in the experiments at low requested coverage.
+6. Experiments
+6.1. Setup
+We evaluate on three datasets. WebQSP uses Freebase two-
+hop RoG subgraphs with 283 calibration and 1,628 test
+questions; ρ2 = 95.33%. CWQ uses Freebase two-hop
+RoG subgraphs with 3,519 calibration and 3,531 test ques-
+tions; ρ2 = 80.12%. BioHopR uses full PrimeKG with
+type-feasible subgraphs, 1,520 calibration and 1,518 test
+questions; ρ2 = 95.5% and questions have about 33 gold
+answers on average (Kim et al., 2025). BioHopR questions
+specify the target answer type through benchmark ques-
+tion/type metadata available at test time. The type-feasible
+filter therefore defines the candidate answer universe from
+the benchmark metadata; it does not infer answer type from
+the gold labels of the test instance. All experiments use
+H = 2, three training seeds, fixed official calibration/test
+splits, CPU-only Apple-silicon hardware, and zero LLM
+calls. The released RoG neighborhoods stop at two hops,
+and BioHopR contains one- and two-hop questions; deeper-
+hop experiments are therefore not part of the reported bench-
+mark protocol.
+The learned scorer and all hyperparameters are fixed before
+computing final conformal thresholds. Final calibration
+labels are used only to compute ˆτ. CWQ also uses a separate
+2,768-question validation split from RoG train for early
+stopping; the official validation split is used as calibration.
+Further split details appear in Appendix B.
+We use two protocols. Official splits provide main tables.
+For validity and equal-coverage comparisons, calibration
+and test questions are pooled and randomly re-partitioned
+1,000 times with the original sizes, keeping the scorer fixed;
+these re-splits are exchangeable by construction and are
+the main empirical validity check. WebQSP and CWQ use
+α ∈{0.05, 0.1, 0.2, . . . , 0.8}. BioHopR uses α = 0.04 to
+0.12 in steps of 0.005 because its Hit@1 floor is about 89%.
+We report two kinds of baselines.
+Reported CPR and
+UaG numbers use the systems and splits reported by the
+CPR paper, so they mix scorer, retrieval, preprocessing,
+and procedure differences; they are included for context
+and interpreted cautiously. The more controlled compar-
+isons use the trained CHASE scorer, the same subgraphs,
+train/calibration/test splits, hop limit, answer-eligibility
+6
+
+
+CHASE: Conformal Heuristic Search for Multi-hop KG Evidence Retrieval
+masks, and calibration protocol. These same-scorer vari-
+ants isolate set construction: UaG-style per-hop thresholds,
+UaG-style Bonferroni thresholds, CPR-style beams with
+B ∈{8, 32, 128} under two calibration rules, and confor-
+mal top-K. In the same-scorer baselines, every method sees
+the same answer-eligible candidate universe; only pruning,
+candidate generation, and calibration differ. They are con-
+trolled variants rather than claims against every possible
+tuned beam, scoring function, or calibration rule. Appendix
+C gives implementation details.
+6.2. Coverage validity
+Table 1 and Figure 2 summarize validity. Above the floor,
+re-split mean ECR equals the target within 0.5 points on
+WebQSP and CWQ: WebQSP means are 90.2, 80.4, 70.2,
+and 60.4 at targets 90, 80, 70, and 60; CWQ means are 79.6,
+70.0, 60.0, 50.0, and 40.0 at targets 80 through 40. Bio-
+HopR re-split mean ECR is 95.0% at α = 0.05. Official-
+split deviations are consistent with calibration noise and
+split mismatch rather than with the exchangeable re-split
+validity check: WebQSP has only 283 calibration ques-
+tions, and all listed official values are within the re-split
+5–95% band except one near-boundary seed on WebQSP
+at α = 0.4 (55.5 vs. 55.9) and one on CWQ at α = 0.3
+(68.1 vs. 68.2); BioHopR official coverage is 1–2 points
+low because test reachability is lower than calibration reach-
+ability (95.5% versus 96.5%). On CWQ, the official split
+abstains at α ≤0.1; at α = 0.2, the calibration reachability
+margin is only 19 questions, and 23.7% of re-splits abstain.
+Appendix B gives an additional CWQ split diagnostic: an
+earlier train-drawn calibration set had more seen questions
+than the official validation and test sets, producing under-
+coverage before switching to official validation calibration.
+6.3. Reported and controlled comparisons
+Reported equal-coverage details are shown in Figure 3
+and Table 3 in the appendix. At matched coverage, CHASE
+returns sets 2.1–2.7× smaller than reported CPR on We-
+bQSP at the non-floor points and has APSS ratios 0.06 and
+0.08 against reported UaG. On CWQ, CHASE is smaller
+than reported CPR at 42.8–68.1% coverage, with ratios
+0.35–0.82, and much smaller than reported UaG. The ex-
+ception is CWQ at 76.6% coverage: CHASE has ratio 1.71,
+close to the ρ2 ≈80% reachability ceiling where its sets
+grow quickly. The same phenomenon appears in Table 1: at
+the 80% target on CWQ, APSS is 129.07 and median size
+is 99.0. The full CWQ plot appears in Figure 5.
+The same-scorer details in Figure 4 and Table 4 isolate pro-
+cedure differences. Every significant row against UaG-style
+variants and CPR-style B = 128 favors CHASE across
+all three datasets. Narrow beams are a trade-off: B = 8 is
+significantly smaller on WebQSP at the coverage levels it
+reaches, but its reachability is capped at 76.9% on WebQSP,
+52.9% on CWQ, and 90.9% on BioHopR. Conformal top-K
+is smaller at mid coverage under the same scorer, especially
+on BioHopR, while the gap score is more favorable at high
+coverage; see Figure 7. Practically, the gap statistic is most
+useful when the user needs high coverage close to the reach-
+able ceiling or wants an in-search pruning threshold. Rank
+calibration is a strong same-scorer alternative at some mid-
+coverage levels when a fixed number of top candidates is
+acceptable.
+Cost is CPU-feasible in the evaluated settings. CHASE
+reaches a gold answer for 95.3% of WebQSP, 80.1% of
+CWQ, and 95.5% of BioHopR test questions. Empty sets
+occur for 0% of WebQSP, 0.06% of CWQ, and 2.4% of Bio-
+HopR questions. It uses zero LLM calls and runs in about 7
+ms per Freebase question and about 2 ms on BioHopR, with
+4,572, 4,314, and 5,967 edges scored on WebQSP, CWQ,
+and BioHopR respectively. Scoring 1 million edges with the
+factorized scorer takes about 37 ms. The largest reported
+BioHopR type-feasible test subgraph has 632,134 directed
+edges, and without type filtering the two-hop p90 is about
+1.1 million edges; these figures indicate that neighborhood
+materialization, not conformal calibration, is the limiting
+factor for larger H. The pruned DP returns exactly the same
+set as the unpruned DP on every test question and visits
+3–27× fewer DP states.
+6.4. Ablation: conformal training
+Stage 2 reduces APSS at matched coverage by 20–59% (Ta-
+ble 5). Hit@1 increases from 50.8 to 55.4% on WebQSP,
+from 29.8 to 32.9% on CWQ, and from 82.9 to 89.0% on
+BioHopR. Thus, on the ranking metric reported here, confor-
+mal training improves rather than degrades the top-candidate
+floor. Since both stages are calibrated by the same split-
+conformal rule, coverage remains valid for the fixed trained
+scorer; the gain is efficiency.
+7. Conclusion and Limitations
+CHASE turns in-search multi-hop KG pruning into a single
+conformal prediction problem by defining a question’s score
+as the smallest threshold at which search reaches a gold
+answer. For a state-based scorer, this score is computed
+exactly with a bottleneck DP, allowing calibrated pruning
+during search while preserving marginal split-conformal
+validity under exchangeability. On WebQSP, CWQ, and
+BioHopR, coverage validity holds over exchangeable re-
+splits; same-scorer significant comparisons against UaG-
+style variants and wide beams favor CHASE; conformal
+training reduces APSS; and search is CPU-feasible with
+zero LLM calls.
+The method has important limitations. The empirical evalu-
+7
+
+
+CHASE: Conformal Heuristic Search for Multi-hop KG Evidence Retrieval
+Table 1. Official-split main results, mean ± std over three seeds. “States” gives pruned/full DP states. CWQ abstains at α ≤0.1 because
+too few calibration questions have reachable answers.
+Dataset
+α
+Target
+ECR
+APSS
+Median
+States
+WebQSP
+0.1
+90
+88.8 ± 1.3
+22.41 ± 5.76
+10.3
+45/462
+WebQSP
+0.2
+80
+78.2 ± 1.9
+9.08 ± 1.19
+3.3
+27/462
+WebQSP
+0.4
+60
+57.5 ± 1.8
+1.75 ± 0.40
+1.0
+18/462
+WebQSP
+0.5–0.8
+50–20
+55.4 ± 2.3
+1.00 ± 0.00
+1.0
+17/462
+CWQ
+0.05,0.1
+95,90
+abstain
+–
+–
+–
+CWQ
+0.2
+80
+79.4 ± 0.1
+129.07 ± 1.83
+99.0
+114/328
+CWQ
+0.3
+70
+69.2 ± 1.0
+14.57 ± 1.00
+8.3
+35/328
+CWQ
+0.5
+50
+49.8 ± 1.1
+3.52 ± 0.41
+2.0
+18/328
+CWQ
+0.7,0.8
+30,20
+32.9 ± 0.9
+1.00 ± 0.00
+1.0
+15/328
+BioHopR
+0.05
+95
+93.3 ± 0.1
+45.75 ± 9.90
+15.7
+94/116
+BioHopR
+0.08
+92
+90.7 ± 0.2
+18.22 ± 5.55
+5.3
+85/116
+BioHopR
+0.10
+90
+89.0 ± 0.4
+1.31 ± 0.57
+1.0
+77/116
+BioHopR
+≥0.105
+≤89.5
+89.0 ± 0.4
+0.98 ± 0.00
+1.0
+77/116
+20
+40
+60
+80
+20
+40
+60
+80
+empirical coverage, ECR (%)
+ρ = 95.3%
+WebQSP
+20
+40
+60
+80
+requested coverage 1 − α (%)
+20
+40
+60
+80
+ρ = 80.1%
+CWQ
+87
+90
+93
+96
+80
+85
+90
+95
+100
+ρ = 95.5%
+BioHopR
+CHASE
+CPR-style B=32
+CPR-style B=32, CPR rule
+UaG-style per-hop
+UaG-style Bonferroni (abstains on CWQ, BioHopR)
+target
+Figure 2. Requested coverage 1 −α versus empirical coverage, averaged over 1,000 calibration/test re-splits and three seeds with the
+same trained scorer. CHASE follows the target up to the reachability ceiling, with a flat start at the Hit@1 floor. UaG-style per-hop
+calibration under-covers; the CPR rule over-covers at low targets and plateaus below high targets because of beam recall.
+ation is two-hop: the RoG subgraphs stop at two hops and
+BioHopR contains one- and two-hop questions. The DP
+is defined for larger H, but deeper unrestricted neighbor-
+hoods may increase both computation and prediction-set
+size; feasibility depends on the materialized neighborhood
+and expanded state size. Coverage cannot go below the
+Hit@1 floor: 55.4% on WebQSP, 32.9% on CWQ, and
+89.0% on BioHopR. Sets grow quickly near the reachabil-
+ity ceiling, especially on CWQ at 77–80% coverage and
+on BioHopR at the 96% target, where APSS is 200.90. A
+rank threshold gives smaller sets at mid coverage under the
+same scorer, and narrow B = 8 beams are not beaten at
+the levels they reach, although they impose a hard coverage
+cap. The guarantee is marginal and relies on exchange-
+ability; dependence within CWQ groups makes theoretical
+intervals somewhat too narrow, and official-split reachabil-
+ity or topic-composition shifts can move coverage by one
+or more points. Exact DP requires a state-based or finite-
+history scorer; full prefix-dependent encoders require state
+expansion, approximation, or capped enumeration. Bio-
+HopR uses benchmark answer-type metadata to define the
+answer-eligible universe; if answer type had to be predicted,
+that additional source of error would need to be calibrated or
+evaluated separately. BioHopR labels follow a single bridge
+entity, so correct answers reachable through other bridges
+may be counted as wrong, inflating APSS. Returned walks
+are graph-valid paths evaluated by endpoint containment;
+their semantic usefulness or faithfulness is not scored. In
+biomedical or clinical-adjacent uses, KG incompleteness or
+erroneous graph evidence may mislead downstream users
+if returned paths are treated as validated mechanisms. Sen-
+sitivity to λ, H, the encoder, both training temperatures,
+calibration size, and prefix-dependent scorers was not stud-
+ied.
+8
+
+
+CHASE: Conformal Heuristic Search for Multi-hop KG Evidence Retrieval
+Code Availability
+Code, configurations, and scripts to reproduce all ex-
+periments are available at https://github.com/
+chikien07012006/CHASE.
+Impact Statement
+This paper studies calibrated pruning for multi-hop evidence
+retrieval on knowledge graphs. Its intended benefit is to
+make retrieval systems more transparent about their uncer-
+tainty: instead of returning a fixed number of candidates,
+CHASE returns a set whose marginal probability of con-
+taining a correct answer is controlled, and it abstains when
+a requested level cannot be certified. This can help down-
+stream readers, verifiers, or language models decide how
+much evidence to inspect.
+The guarantee also has limits that matter for deployment.
+It is marginal over questions and relies on exchangeability
+between calibration and test data; it does not guarantee cov-
+erage for individual questions, subgroups, or shifted query
+distributions, and it cannot exceed the hop-limited reacha-
+bility of the graph. Knowledge graphs are incomplete and
+may contain errors or biases, so a returned evidence walk
+is a graph-valid path, not a validated explanation. One of
+our benchmarks is biomedical; in clinical or drug-discovery
+settings, returned paths should be treated as hypotheses for
+expert review, not as evidence of mechanism or as a basis
+for treatment decisions. Larger prediction sets near high
+coverage targets can also shift the burden of verification
+to users. We do not foresee other specific negative soci-
+etal consequences beyond those common to retrieval and
+question-answering systems.
+AI Disclosure Statement
+Large language models were used in preparing this
+manuscript. A first draft of the text, including the literature
+search that produced candidate references, was generated by
+an automated LLM paper-writing pipeline (PaperOrchestra,
+run with OpenAI GPT-5.5 for writing and review and GPT-
+5.4-mini for web search) from author-written materials: the
+method description, theory notes, experimental logs, result
+tables, and figures. An LLM coding assistant (Claude) was
+used to adapt that pipeline, edit the LATEX source, and cross-
+check reported numbers against the experiment logs. The
+method, theory, experiments, and all reported results were
+produced by the authors; no LLM generated or altered exper-
+imental data. The authors reviewed and edited the full text,
+checked every reported number against the experiment logs,
+verified the cited references, and take full responsibility for
+the content of this paper.
+9
+
+
+CHASE: Conformal Heuristic Search for Multi-hop KG Evidence Retrieval
+References
+Angelopoulos, A. N. and Bates, S. A gentle introduction
+to conformal prediction and distribution-free uncertainty
+quantification. ArXiv, abs/2107.07511, 2021.
+Angelopoulos, A. N., Bates, S., Cand`es, E., Jordan, M. I.,
+and Lei, L.-H. Learn then test: Calibrating predictive
+algorithms to achieve risk control. ArXiv, abs/2110.01052,
+2021.
+Angelopoulos, A. N., Bates, S., Fisch, A., Lei, L.-H.,
+and Schuster, T.
+Conformal risk control.
+ArXiv,
+abs/2208.02814, 2022.
+Bang, D., Lim, S., Lee, S., and Kim, S. Biomedical knowl-
+edge graph learning for drug repurposing by extending
+guilt-by-association to multiple layers. Nature Communi-
+cations, 14, 2023.
+Barber, R., Cand`es, E., Ramdas, A., and Tibshirani, R. Con-
+formal prediction under covariate shift. In Neural Infor-
+mation Processing Systems, pp. 2526–2536, 2019.
+Bastani, O., Gupta, V., Jung, C., Noarov, G., Ramalingam,
+R., and Roth, A. Practical adversarial multivalid confor-
+mal prediction. ArXiv, abs/2206.01067, 2022.
+Bates, S., Angelopoulos, A. N., Lei, L.-H., Malik, J., and
+Jordan, M. I. Distribution-free, risk-controlling prediction
+sets. J. ACM, 68:43:1–43:34, 2021.
+Campos, M. M., Farinhas, A., Zerva, C., Figueiredo, M. A.,
+and Martins, A. F. T. Conformal prediction for natural
+language processing: A survey. Transactions of the As-
+sociation for Computational Linguistics, 12:1497–1516,
+2024.
+Chakraborty, D., Yang, E., Khashabi, D., Lawrie, D. J., and
+Duh, K. Principled context engineering for rag: Statis-
+tical guarantees via conformal prediction. In European
+Conference on Information Retrieval, pp. 537–546, 2025.
+Chandak, P., Huang, K., and Zitnik, M. Building a knowl-
+edge graph to enable precision medicine. Scientific Data,
+10(1):67, 2023.
+Das, R., Dhuliawala, S., Zaheer, M., Vilnis, L., Durugkar,
+I., Krishnamurthy, A., Smola, A., and Mccallum, A. Go
+for a walk and arrive at the answer: Reasoning over paths
+in knowledge bases using reinforcement learning. ArXiv,
+abs/1711.05851, 2017.
+Deutschmann, N., Alberts, M., and Mart´ınez, M. R. Confor-
+mal autoregressive generation: Beam search with cover-
+age guarantees. In AAAI Conference on Artificial Intelli-
+gence, pp. 11775–11783, 2023.
+Feng, Y., Chen, X., Lin, B. Y., Wang, P., Yan, J., and Ren, X.
+Scalable multi-hop relational reasoning for knowledge-
+aware question answering. In Conference on Empiri-
+cal Methods in Natural Language Processing, pp. 1295–
+1309, 2020.
+Fu, C., Chen, T., Qu, M., Jin, W., and Ren, X. Collaborative
+policy learning for open knowledge graph reasoning. In
+Conference on Empirical Methods in Natural Language
+Processing, pp. 2672–2681, 2019.
+Ge, H., Bastani, H., and Bastani, O. Stochastic online
+conformal prediction with semi-bandit feedback. ArXiv,
+abs/2405.13268, 2024.
+Gibbs, I., Cherian, J. J., and Cand`es, E. Conformal predic-
+tion with conditional guarantees. Journal of the Royal Sta-
+tistical Society Series B: Statistical Methodology, 2023.
+Gu, Y., Pahuja, V., Cheng, G., and Su, Y.
+Knowledge
+base question answering: A semantic parsing perspective.
+ArXiv, abs/2209.04994, 2022.
+Han, H.-Y., Wang, Y., Shomer, H., Guo, K., Ding, J.-Y.,
+Lei, Y.-J., Halappanavar, M., Rossi, R. A., Mukherjee,
+S., Tang, X., He, Q., Hua, Z.-G., Long, B., Zhao, T.,
+Shah, N., Javari, A., Xia, Y.-L., and Tang, J.-L. Retrieval-
+augmented generation with graphs (graphrag). ArXiv,
+abs/2501.00309, 2024.
+He, X.-X., Tian, Y., Sun, Y., Chawla, N., Laurent, T., LeCun,
+Y., Bresson, X., and Hooi, B. G-retriever: Retrieval-
+augmented generation for textual graph understanding
+and question answering. ArXiv, abs/2402.07630, 2024.
+Holm, S. A simple sequentially rejective multiple test pro-
+cedure. Scandinavian Journal of Statistics, 6(2):65–70,
+1979.
+Huang, K., Chandak, P., Wang, Q., Havaldar, S., Vaid, A.,
+Leskovec, J., Nadkarni, G., Glicksberg, B., Gehlenborg,
+N., and Zitnik, M. A foundation model for clinician-
+centered drug repurposing. Nature Medicine, 30:3601 –
+3613, 2024a.
+Huang, W., Zhou, G., Wang, H., Vougiouklis, P., Lapata, M.,
+and Pan, J. Z. Less is more: Making smaller language
+models competent subgraph retrievers for multi-hop kgqa.
+In Findings of the Association for Computational Linguis-
+tics: EMNLP 2024, pp. 15787–15803, 2024b.
+Hulsman, R. Distribution-free finite-sample guarantees and
+split conformal prediction. ArXiv, abs/2210.14735, 2022.
+Intrator, Y., Cohen, R., Kelner, O., Goldenberg, R.,
+Rivlin, E., and Freedman, D.
+Streamlining confor-
+mal information retrieval via score refinement. ArXiv,
+abs/2410.02914, 2024.
+10
+
+
+CHASE: Conformal Heuristic Search for Multi-hop KG Evidence Retrieval
+Jia, X.-S., Shi, Y.-J., Liu, Z.-Q., Xu, Y., and Yan, Y. Cost-
+sensitive conformal training with provably controllable
+learning bounds. ArXiv, abs/2511.17861, 2025.
+Kang, M.-T., Gurel, N. M., Yu, N., Song, D., and Li, B.
+C-rag: Certified generation risks for retrieval-augmented
+language models. In International Conference on Ma-
+chine Learning, pp. 22963–23000, 2024.
+Kim, Y., Abdulle, Y., and Wu, H.-H. Biohopr: A bench-
+mark for multi-hop, multi-answer reasoning in biomed-
+ical domain. In Annual Meeting of the Association for
+Computational Linguistics, pp. 12894–12908, 2025.
+Lei, J., G’Sell, M., Rinaldo, A., Tibshirani, R., and Wasser-
+man, L. Distribution-free predictive inference for regres-
+sion. Journal of the American Statistical Association,
+113:1094 – 1111, 2018.
+Li, M., Miao, S., and Li, P.
+Simple is effective: The
+roles of graphs and large language models in knowledge-
+graph-based retrieval-augmented generation.
+ArXiv,
+abs/2410.20724, 2024.
+Li, S., Park, S., Lee, I., and Bastani, O. Traq: Trustworthy
+retrieval augmented question answering via conformal
+prediction. In North American Chapter of the Association
+for Computational Linguistics, pp. 3799–3821, 2023.
+Liang, K., Meng, L., Liu, M., Liu, Y., Tu, W.-X., Wang,
+S., Zhou, S.-H., Liu, X.-W., Sun, F., and He, K.-L. A
+survey of knowledge graph reasoning on graph types:
+Static, dynamic, and multi-modal. IEEE Transactions
+on Pattern Analysis and Machine Intelligence, 46:9456–
+9478, 2024.
+Lin, S.-H., Zhou, C.-H., Lin, X., Dong, Z., Lu, K., Peng, Z.,
+Yin, J., and Metaxas, D. N. Conformal path reasoning:
+Trustworthy knowledge graph question answering via
+path-level calibration. ArXiv, abs/2605.08077, 2026.
+Lin, X. V., Socher, R., and Xiong, C. Multi-hop knowledge
+graph reasoning with reward shaping. In Conference on
+Empirical Methods in Natural Language Processing, pp.
+3243–3253, 2018.
+Luo, L.-H., Li, Y.-F., Haffari, G., and Pan, S.-R. Reason-
+ing on graphs: Faithful and interpretable large language
+model reasoning. ArXiv, abs/2310.01061, 2023.
+Mavromatis, C. and Karypis, G.
+Gnn-rag: Graph neu-
+ral retrieval for large language model reasoning. ArXiv,
+abs/2405.20139, 2024.
+Ni, B., Wang, Y., Cheng, L., Blasch, E., and Derr, T. To-
+wards trustworthy knowledge graph reasoning: An uncer-
+tainty aware perspective. ArXiv, abs/2410.08985, 2024.
+Noorani, S., Romero, O., Fabbro, N. D., Hassani, H., and
+Pappas, G. J. Conformal risk minimization with variance
+reduction. ArXiv, abs/2411.01696, 2024.
+Pang, J.-B., Zhang, Y., Deng, J.-X., and Zhu, X.-Q. A survey
+on information retrieval method for knowledge graph
+complex question answering. 2022 China Automation
+Congress (CAC), pp. 1059–1064, 2022.
+Peng, B.-C., Zhu, Y., Liu, Y.-C., Bo, X.-H., Shi, H.-Z.,
+Hong, C.-T., Zhang, Y., and Tang, S. Graph retrieval-
+augmented generation: A survey. ACM Transactions on
+Information Systems, 44:1 – 52, 2024.
+Quach, V., Fisch, A., Schuster, T., Yala, A., Sohn, J. H.,
+Jaakkola, T., and Barzilay, R. Conformal language mod-
+eling. ArXiv, abs/2306.10193, 2023.
+Reimers, N. and Gurevych, I. Sentence-BERT: Sentence
+embeddings using Siamese BERT-networks. In Proceed-
+ings of the 2019 Conference on Empirical Methods in
+Natural Language Processing and the 9th International
+Joint Conference on Natural Language Processing, pp.
+3982–3992, 2019.
+Romano, Y., Patterson, E., and Cand`es, E. Conformalized
+quantile regression. In Neural Information Processing
+Systems, pp. 3538–3548, 2019.
+Shi, Y.-J., Shahrokhi, H., Jia, X.-S., Chen, X.-Z., Doppa, J.,
+and Yan, Y. Direct prediction set minimization via bilevel
+conformal classifier training. ArXiv, abs/2506.06599,
+2025.
+Stutz, D., Dvijotham, K., Cemgil, A. T., and Doucet,
+A.
+Learning optimal conformal classifiers.
+ArXiv,
+abs/2110.09192, 2021.
+Su, J., Luo, J., Wang, H., and Cheng, L. Api is enough:
+Conformal prediction for large language models without
+logit-access. In Conference on Empirical Methods in
+Natural Language Processing, pp. 979–995, 2024.
+Sun, J., Xu, C.-J., Tang, L., Wang, S., Lin, C., Gong, Y., Ni,
+L. M., Shum, H., and Guo, J. Think-on-graph: Deep and
+responsible reasoning of large language model on knowl-
+edge graph. In International Conference on Learning
+Representations, 2024.
+Talmor, A. and Berant, J. The web as a knowledge-base
+for answering complex questions.
+In Proceedings of
+the 2018 Conference of the North American Chapter of
+the Association for Computational Linguistics: Human
+Language Technologies, pp. 641–651, 2018.
+Thambi, S. V. and Raj, P. R. Towards improving the per-
+formance of question answering system using knowledge
+graph - a survey. 2022 Second International Conference
+11
+
+
+CHASE: Conformal Heuristic Search for Multi-hop KG Evidence Retrieval
+on Artificial Intelligence and Smart Energy (ICAIS), pp.
+672–679, 2022.
+Vishwakarma, H., Mishler, A., Cook, T., Dalmasso, N.,
+Raman, N., and Ganesh, S. Prune ’n predict: Optimiz-
+ing llm decision-making with conformal prediction. In
+International Conference on Machine Learning, 2024.
+Vovk, V., Gammerman, A., and Shafer, G. Algorithmic
+Learning in a Random World. Springer, 2005.
+Wang, W., Wei, F., Dong, L., Bao, H., Yang, N., and Zhou,
+M. MiniLM: Deep self-attention distillation for task-
+agnostic compression of pre-trained transformers. In
+Advances in Neural Information Processing Systems, vol-
+ume 33, 2020.
+Xiong, W., Hoang, T.-L.-G., and Wang, W. Y. Deeppath: A
+reinforcement learning method for knowledge graph rea-
+soning. In Conference on Empirical Methods in Natural
+Language Processing, pp. 564–573, 2017.
+Xu, Y., Ying, M.-F., Guo, W.-G., and Wei, Z. Two-stage
+risk control with application to ranked retrieval. In Pro-
+ceedings of the Thirty-Fourth International Joint Confer-
+ence on Artificial Intelligence (IJCAI-25), pp. 9104–9111,
+2025.
+Ye, Q., Hsieh, C.-Y., Yang, Z.-Y., Kang, Y., Chen, J.-
+M., Cao, D.-S., He, S.-B., and Hou, T.-J. A unified
+drug–target interaction prediction framework based on
+knowledge graph and recommendation system. Nature
+Communications, 12, 2021.
+Yeh, C., Christianson, N. H., Wierman, A., and Yue, Y.-
+S. Conformal risk training: End-to-end optimization of
+conformal risk control. ArXiv, abs/2510.08748, 2025.
+Yih, W.-t., Richardson, M., Meek, C., Chang, M.-W., and
+Suh, J. The value of semantic parse labeling for knowl-
+edge base question answering. In Proceedings of the 54th
+Annual Meeting of the Association for Computational
+Linguistics (Volume 2: Short Papers), pp. 201–206, 2016.
+Zhang, J.-H., Zhang, H., Zhang, D., Yong, L., and Huang,
+S. End-to-end beam retrieval for multi-hop question an-
+swering. In North American Chapter of the Association
+for Computational Linguistics, pp. 1718–1731, 2023.
+Zhang, Z., Bao, J., Zhou, Z.-X., Colombo, N., Cheng, L.-X.,
+and Luo, R. Residual reweighted conformal prediction
+for graph neural networks. ArXiv, abs/2506.07854, 2025.
+Zhou, X., Chen, B., Gui, Y., and Gui, Y. Conformal predic-
+tion: A data perspective. ACM Computing Surveys, 58:1 –
+37, 2024.
+Zhu, Y., Potyka, N., Pan, J., Xiong, B., He, Y.-J., Kharlamov,
+E., and Staab, S. Conformalized answer set prediction
+for knowledge graph embedding. In North American
+Chapter of the Association for Computational Linguistics,
+pp. 731–750, 2024.
+Zhu, Y., Hern´andez, D., He, Y., Ding, Z., Xiong, B., Khar-
+lamov, E., and Staab, S. Predicate-conditional confor-
+malized answer sets for knowledge graph embeddings.
+ArXiv, abs/2505.16877, 2025a.
+Zhu, Y., Wu, J.-C., Wang, Y., Zhou, H.-K., Chen, J.-Y.,
+Kharlamov, E., and Staab, S. Certainty in uncertainty:
+Reasoning over uncertain knowledge graphs with statisti-
+cal guarantees. In Conference on Empirical Methods in
+Natural Language Processing, pp. 8730–8752, 2025b.
+Zhu, Z., Zhang, Z.-B., Xhonneux, L.-P. A. C., and Tang, J.
+Neural bellman-ford networks: A general graph neural
+network framework for link prediction. In Neural Infor-
+mation Processing Systems, pp. 29476–29490, 2021.
+Zhu, Z., Yuan, X., Galkin, M., Xhonneux, L.-P. A. C.,
+Zhang, M., Gazeau, M., and Tang, J. A*net: A scalable
+path-based reasoning approach for knowledge graphs.
+In Advances in Neural Information Processing Systems,
+volume 36, 2023.
+12
+
+
+CHASE: Conformal Heuristic Search for Multi-hop KG Evidence Retrieval
+A. Full Proofs
+Proof of Theorem 4.1. Fix a finite threshold τ and candidate v ∈Yq. If v ∈Rτ(q), then thresholded search returned v, so
+there exists a walk p ending at v with every step score at most τ and final stop score at most τ/λ. Thus S(p) ≤τ, and by
+definition σv(q) ≤S(p) ≤τ. Conversely, if σv(q) ≤τ, then there exists a walk p ending at v with S(p) ≤τ. Hence every
+step on p and its final stop decision pass threshold τ, so search returns v. Taking a minimum over eligible gold answers
+gives Rτ(q) ∩Aq̸ = ∅iff σ∗(q) ≤τ. Nestedness follows because increasing τ cannot invalidate a surviving walk.
+Proposition A.1 (Exact DP). For the state-based scorer in Section 4, one DP run with threshold +∞computes all σv(q)
+for v ∈Yq exactly in O(H(|V | + |E|)). A thresholded run with level τ returns exactly Rτ(q).
+Proof. We prove by induction that bh(v) equals the minimum possible maximum step score over all length-h walks from Sq
+to v. The base case h = 0 holds by definition: the empty walk exists exactly for topic entities and has bottleneck −∞. For
+the induction step, any length-h walk to v decomposes into a length-(h −1) walk to some predecessor u followed by edge
+u
+r−→v. Its maximum step score is max{B, sh(q, r, v)} where B is the prefix bottleneck. Minimizing over all prefixes and
+predecessors gives Equation (14). Equation (15) adds the stop score for answer-eligible candidates and sets non-candidates
+to +∞for return purposes. Equation (16) minimizes over allowable stopping hops. Thus σv is exact. Each hop scans each
+directed edge at most once, plus linear node work, giving O(H(|V | + |E|)). If thresholding removes only states or edges
+whose current bottleneck exceeds τ, no walk with final score at most τ can use them; all walks with score at most τ remain.
+By Theorem 4.1, the thresholded run returns exactly Rτ(q).
+Proof of Theorem 5.2. Let V1, . . . , Vn be calibration scores and Vn+1 be the test score. The score space is totally ordered
+by lexicographic order on pairs, with +∞ordered after all finite gaps. By exchangeability, the standard split-conformal
+argument yields
+P(Vn+1 ⪯V(k)) ≥
+k
+n + 1 ≥1 −α.
+When V(k) is finite, Vn+1 ⪯V(k) is equivalent to the test returned set containing a gold answer by the exact characterization
+for the pair score. When V(k) is infinite, CHASE abstains; this is event N. Therefore P(F) ≥1 −α −P(N).
+If a test question has no reachable eligible gold answer within H hops, then z∗= (+∞, ·) and no finite returned set can
+contain a gold answer. Thus P(F) ≤P(z∗< +∞) = ρH.
+For the upper bound, assume (A3). Break ties at infinity arbitrarily; finite ties occur with probability zero. On F, the test
+score is finite and Vn+1 ⪯V(k). Since no finite calibration score ties Vn+1, the test finite rank among all n + 1 scores is at
+most k. Thus P(F) ≤k/(n + 1) < 1 −α + 1/(n + 1).
+Finally, ˆτ = +∞iff fewer than k calibration scores are finite. Under i.i.d. sampling, each calibration score is finite with
+probability ρH, giving P(N) = P(Bin(n, ρH) < k).
+Proof of Theorem 5.3. If the threshold-independent candidate set C(q) contains no gold answer, then no later filter or
+threshold applied to C(q) can output a gold answer. Hence the found event is a subset of {C(q) ∩Aq̸ = ∅} and has
+probability at most rC. For exhaustive H-hop CHASE, the candidate generator is the set of all answer-eligible nodes
+reachable within H hops; its recall is exactly ρH.
+B. Data Separation and Calibration Protocol
+WebQSP uses 283 calibration questions, corresponding to 10% of train under the CPR protocol, and the official 1,628-
+question test set. CWQ uses RoG train for model training, a 2,768-question validation split by seed-question group for early
+stopping, official validation as calibration (3,519 questions), and official test for evaluation (3,531 questions). BioHopR
+uses a 70/15/15 split by topic entity: 7,089 train, 1,520 calibration, and 1,518 test questions; no topic entity appears in two
+parts. The final conformal threshold is computed only after the scorer and hyperparameters are fixed.
+The post-training conformal guarantee in Theorem 5.2 is stated for any fixed scorer and therefore does not depend on the
+training loss. If calibration labels were used to adapt the scorer or select among many scorers, the fixed-scorer assumption
+would need an additional validation/calibration split or a selection-aware conformal argument. The reported final-threshold
+computation uses the calibration split only after model training and checkpoint selection.
+13
+
+
+CHASE: Conformal Heuristic Search for Multi-hop KG Evidence Retrieval
+For CWQ, the official validation split is used as calibration because it is constructed like the official test split. Earlier
+train-drawn calibration splits were easier than test due to a larger share of “seen” questions with overlapping topic entities
+and answer sets; the seen-question share was 36% in the train-drawn calibration set, 23% in official validation, and 27% in
+test. Seen questions were covered more often, so the train-drawn calibration set produced official-split ECR 4–5 points
+below target at α = 0.4–0.7 for all seeds. The official validation calibration avoids using test labels while better matching
+the test distribution.
+For BioHopR, official coverage is lower than the re-split validity estimate primarily because calibration reachability is
+96.5% whereas test reachability is 95.5%. This is a distribution-shift diagnostic, not a change to the conformal mechanism:
+the formal guarantee is for exchangeable calibration and test questions.
+C. Same-Scorer Baseline Definitions
+All same-scorer baselines use the trained CHASE scorer, the same calibration and test questions, the same H = 2 searchable
+subgraphs, and the same answer-eligibility mask Yq. Thus differences in Table 4 are due to set construction rather than to a
+different candidate universe.
+UaG-style per-hop.
+This variant calibrates one threshold for each component: hop-1 step scores, hop-2 step scores, and
+stop scores. Each component is calibrated at level α. The resulting procedure can prune during reasoning but does not
+combine the components into a single exchangeable question-level score.
+UaG-style Bonferroni.
+This variant uses the same component scores as UaG-style per-hop, but calibrates each component
+at level α/(H + 1). This is conservative and can abstain when unreachable calibration examples make the split levels
+infeasible.
+CPR-style beams.
+The CPR-style beam baselines use TreeG, the tree-structured beam search used by CPR (Lin et al.,
+2026). Each kept path branches into its B best outgoing edges, and the B best paths are retained per hop for B ∈{8, 32, 128}.
+The path value is the worst step score, and the answer value uses the same final stop combination as CHASE; when B is
+unbounded this value equals the DP score σv. We evaluate both CHASE’s split rule, which abstains when the conformal
+score is infinite, and the CPR rule, which maps infinite scores to 109, uses linear-interpolation quantiles, and replaces an
+empty set by the best candidate.
+Conformal top-K.
+Top-K is an ablation, not a reported external method. It uses the same DP scores and candidate order
+as CHASE, but calibrates the rank of the best gold answer rather than a gap threshold. This isolates whether CHASE’s
+relative gap statistic or a rank statistic gives smaller sets under the same scorer.
+D. Implementation Details
+The implementation stores directed adjacency in compressed sparse row form. At hop h, it gathers all edges leaving the
+current frontier, computes vectorized bottleneck values, drops values above the pruning threshold, sorts by destination and
+value, and keeps the first edge per destination as the minimizing predecessor. Back-pointers store predecessor node, relation,
+and hop, allowing reconstruction of one evidence walk per returned node. The same scalar key used for sorting implements
+the lexicographic order on (g, t) pairs.
+For calibration, the DP is run unpruned with threshold +∞to obtain all answer-candidate σv and the gold minimum. For
+test, Algorithm 1 is used. The implementation was checked by 357 unit tests, including brute-force walk enumeration on
+random graphs, equality of pruned and unpruned returned sets, split-conformal simulations with infinite scores, tie-breaking
+checks, and convergence of the soft DP to the hard DP as temperature decreases. Stage 1 uses at most 50 epochs with
+learning rate 10−3 and batch size 64; Stage 2 uses at most 20 epochs with learning rate 3 · 10−4 and batch size 128. Training
+uses α = 0.1 on WebQSP and BioHopR and α = 0.3 on CWQ. Training time per seed is about 10 minutes on WebQSP and
+about 1.5 hours on CWQ on the CPU-only laptop.
+The practical cost of the exact DP is linear in the number of scanned directed edges times the number of retained finite-history
+states. With the implemented factorized scorer, scoring 1 million edges takes about 37 ms, and the reported H=2 test runs
+score 4,572, 4,314, and 5,967 edges per question on WebQSP, CWQ, and BioHopR respectively. A source-dependent
+14
+
+
+CHASE: Conformal Heuristic Search for Multi-hop KG Evidence Retrieval
+Markov scorer would retain exactness but would need edge-wise scoring rather than the same relation/destination lookup; a
+finite-history scorer multiplies the state graph by the number of history states.
+E. Dataset Details
+Table 2. Dataset statistics. Reachability ρh is the test fraction with at least one gold answer reachable within h hops.
+Dataset
+Calibration
+Test
+Answer in graph
+ρ1
+ρ2
+WebQSP
+283
+1,628
+95.64%
+66.28%
+95.33%
+CWQ
+3,519
+3,531
+80.66%
+43.95%
+80.12%
+BioHopR
+1,520
+1,518
+95.5%
+27.6%
+95.5%
+WebQSP and CWQ use RoG two-hop Freebase subgraphs, so reachability stops growing after H = 2 within the released
+searchable neighborhoods. BioHopR uses full PrimeKG with 134,437 nodes, 10 node types, 31 relations, and 8.2M directed
+edges. Entity names are matched to PrimeKG nodes of the stated type; unmatched questions are kept and count as misses.
+BioHopR type-feasible test subgraphs have median 414 directed edges, p90 32,764, and maximum 632,134; without the
+type filter, two-hop neighborhoods have p90 about 1.1 million edges. These values give the largest logged neighborhood
+sizes for the exact DP experiments; no H> 2 benchmark runs were performed.
+Remark E.1 (Type-feasibility preservation). On BioHopR, the answer type is specified by the question/benchmark metadata
+and is available at test time. The type-feasible subgraph keeps hop-1 edges from the topic to nodes within type-distance
+1 of the answer type and hop-2 edges from those nodes to answer-type nodes. Because every length-≤2 walk ending at
+an answer-type node is retained, σv for answer-type candidates is unchanged relative to the full graph. The filter reduces
+computation but does not use the gold answer identity for the test instance. In an open-domain setting where the answer
+type is not supplied, type prediction would be an additional component whose errors would need separate evaluation or
+calibration.
+F. Additional Figures and Tables
+30
+40
+50
+60
+70
+80
+90
+coverage, ECR (%)
+100
+101
+102
+APSS (log)
+CHASE (re-split mean), mean of 3 seeds
+CHASE seed range
+CPR (reported)
+UaG (reported)
+Figure 3. WebQSP equal-coverage comparison to reported CPR and UaG. These comparisons are less controlled than same-scorer
+comparisons because reported methods use their own scorers and pipelines. APSS is on a log scale; lower is better.
+15
+
+
+CHASE: Conformal Heuristic Search for Multi-hop KG Evidence Retrieval
+Table 3. Equal-coverage APSS ratios using reported CPR/UaG coverage points. Ratios below 1 favor CHASE, but these comparisons
+mix scorer and pipeline differences.
+Dataset
+Baseline
+Cov.
+CHASE
+Ratio
+WebQSP
+CPR
+76.8
+8.36 ± 0.87
+0.47
+WebQSP
+CPR
+67.3
+4.63 ± 0.66
+0.46
+WebQSP
+CPR
+61.4
+2.90 ± 0.64
+0.41
+WebQSP
+CPR
+58.3
+2.03 ± 0.56
+0.37
+WebQSP
+UaG
+72.3
+6.29
+0.06
+WebQSP
+UaG
+60.4
+2.60
+0.08
+CWQ
+CPR
+76.6
+40.89 ± 4.14
+1.71
+CWQ
+CPR
+68.1
+12.48 ± 1.20
+0.82
+CWQ
+CPR
+58.8
+5.87 ± 0.53
+0.51
+CWQ
+CPR
+50.2
+3.42 ± 0.36
+0.41
+CWQ
+CPR
+42.8
+2.15 ± 0.24
+0.35
+CWQ
+UaG
+42.1
+2.06
+0.02
+CWQ
+UaG
+37.3
+1.48
+0.01
+Table 4. Paired cluster bootstrap summary for same-scorer comparisons. Entries report significant rows after Holm correction (Holm,
+1979); ranges are APSS ratios CHASE/baseline for significant rows.
+Baseline
+WebQSP
+CWQ
+BioHopR
+UaG per-hop
+2/2, 0.27–0.51
+2/2, 0.49–0.60
+5/5, 0.20–0.48
+UaG Bonf.
+5/5, 0.40–0.53
+abstains
+abstains
+CPR B = 128
+4/4, 0.37–0.74
+3/4, 0.64–0.85
+7/9, 0.15–0.78
+CPR rule B = 128
+5/9, 0.78–0.87
+1/9, 0.88
+5/17, 0.50–0.69
+CPR B = 8
+baseline 7/11
+none
+none
+Top-K
+mixed
+top-K 1/7
+top-K 10/17
+10
+20
+30
+40
+50
+60
+70
+80
+90
+coverage, ECR (%) — re-split mean, levels with no abstention
+100
+101
+APSS (log)
+CPR-style B=32
+UaG-style per-hop (no guarantee)
+UaG-style Bonferroni
+CHASE, mean of 3 seeds
+CHASE seed range
+Figure 4. WebQSP same-scorer comparison. All methods use the trained CHASE scorer, same subgraphs, same splits, same hop limit,
+and same answer-eligibility mask; only set construction changes.
+16
+
+
+CHASE: Conformal Heuristic Search for Multi-hop KG Evidence Retrieval
+Table 5. Stage 2 conformal training versus Stage 1 BCE-only training on official splits. Entries are ECR/APSS.
+Dataset
+α
+Stage 1
+Stage 2
+APSS change
+WebQSP
+0.1
+88.6 / 37.56
+88.8 / 22.41
+−40%
+WebQSP
+0.2
+77.7 / 12.37
+78.2 / 9.08
+−27%
+CWQ
+0.2
+79.2 / 162.05
+79.4 / 129.07
+−20%
+CWQ
+0.3
+68.5 / 20.87
+69.2 / 14.57
+−30%
+BioHopR
+0.05
+93.5 / 111.93
+93.3 / 45.75
+−59%
+BioHopR
+0.08
+90.4 / 41.13
+90.7 / 18.22
+−56%
+30
+40
+50
+60
+70
+80
+coverage, ECR (%)
+100
+101
+102
+APSS (log)
+CHASE (re-split mean), mean of 3 seeds
+CHASE seed range
+CPR (reported)
+UaG (reported)
+Figure 5. CWQ reported equal-coverage comparison. CHASE is smaller than reported CPR at 43–68% coverage and larger at 76.6%,
+close to the reachability ceiling.
+17
+
+
+CHASE: Conformal Heuristic Search for Multi-hop KG Evidence Retrieval
+82
+84
+86
+88
+90
+92
+94
+coverage, ECR (%) — re-split mean, levels with no abstention
+100
+101
+APSS (log)
+Not drawn (abstains at every level in some seed): UaG-style Bonferroni
+CPR-style B=32
+UaG-style per-hop (no guarantee)
+CHASE, mean of 3 seeds
+CHASE seed range
+Figure 6. BioHopR same-scorer comparison on the full PrimeKG setting. CHASE is below UaG-style per-hop calibration and below
+CPR-style B = 32 over the beam’s coverage range, then continues to higher coverage.
+55
+60
+65
+70
+75
+80
+85
+90
+coverage, ECR (%) — re-split mean, levels with no abstention
+100
+101
+APSS (log)
+Top-K
+CHASE (gap), mean of 3 seeds
+CHASE seed range
+Figure 7. WebQSP gap-versus-rank ablation. The rank threshold is smaller at mid coverage, while the gap threshold is smaller at high
+coverage.
+18
+
+
+CHASE: Conformal Heuristic Search for Multi-hop KG Evidence Retrieval
+G. Full Official-Split Tables
+Tables 6 to 8 report every α on the official splits of WebQSP, CWQ, and BioHopR, extending Table 1.
+Table 6. WebQSP official split, mean ± std over three seeds.
+α
+Target
+ECR
+APSS
+Median
+States
+0.05
+95
+93.3 ± 0.1
+72.34 ± 1.67
+45.3
+86/462
+0.1
+90
+88.8 ± 1.3
+22.41 ± 5.76
+10.3
+45/462
+0.2
+80
+78.2 ± 1.9
+9.08 ± 1.19
+3.3
+27/462
+0.3
+70
+68.2 ± 2.1
+4.89 ± 0.22
+2.0
+21/462
+0.4
+60
+57.5 ± 1.8
+1.75 ± 0.40
+1.0
+18/462
+0.5–0.8
+50–20
+55.4 ± 2.3
+1.00 ± 0.00
+1.0
+17/462
+Table 7. CWQ official split, mean ± std over three seeds.
+α
+Target
+ECR
+APSS
+Median
+States
+0.05,0.1
+95,90
+abstain
+–
+–
+–
+0.2
+80
+79.4 ± 0.1
+129.07 ± 1.83
+99.0
+114/328
+0.3
+70
+69.2 ± 1.0
+14.57 ± 1.00
+8.3
+35/328
+0.4
+60
+60.2 ± 0.7
+6.73 ± 0.54
+3.3
+24/328
+0.5
+50
+49.8 ± 1.1
+3.52 ± 0.41
+2.0
+18/328
+0.6
+40
+39.8 ± 0.2
+1.86 ± 0.21
+1.0
+16/328
+0.7,0.8
+30,20
+32.9 ± 0.9
+1.00 ± 0.00
+1.0
+15/328
+Table 8. BioHopR official split, mean ± std over three seeds.
+α
+Target
+ECR
+APSS
+Median
+States
+0.04
+96
+94.8 ± 0.1
+200.90 ± 82.82
+41.7
+101/116
+0.05
+95
+93.3 ± 0.1
+45.75 ± 9.90
+15.7
+94/116
+0.06
+94
+92.7 ± 0.2
+33.37 ± 7.10
+11.7
+92/116
+0.07
+93
+91.7 ± 0.1
+25.80 ± 3.48
+8.3
+89/116
+0.08
+92
+90.7 ± 0.2
+18.22 ± 5.55
+5.3
+85/116
+0.09
+91
+89.9 ± 0.2
+9.50 ± 4.65
+2.3
+80/116
+0.10
+90
+89.0 ± 0.4
+1.31 ± 0.57
+1.0
+77/116
+≥0.105
+≤89.5
+89.0 ± 0.4
+0.98 ± 0.00
+1.0
+77/116
+H. Coverage Validity Table
+Table 9 compares official-split coverage for each seed with the distribution of coverage over 1,000 exchangeable re-splits.
+19
+
+
+CHASE: Conformal Heuristic Search for Multi-hop KG Evidence Retrieval
+Table 9. Official ECR by seed and re-split mean with 5–95% band.
+α
+WebQSP official
+WebQSP re-split
+CWQ official
+CWQ re-split
+0.1
+89.2 / 89.7 / 87.3
+90.2 (87.0–93.1)
+abstain
+abstain
+0.2
+76.4 / 80.2 / 78.0
+80.4 (76.1–84.4)
+79.4 / 79.6 / 79.3
+79.6 (78.3–80.6)
+0.3
+65.9 / 68.9 / 70.0
+70.2 (65.2–75.0)
+69.5 / 70.0 / 68.1
+70.0 (68.2–71.9)
+0.4
+55.5 / 59.1 / 57.9
+60.4 (55.9–65.3)
+60.3 / 60.9 / 59.4
+60.0 (58.0–62.0)
+0.5
+floor
+floor
+50.8 / 48.6 / 50.2
+50.0 (48.1–51.9)
+0.6
+floor
+floor
+39.8 / 39.6 / 39.9
+40.0 (38.0–41.9)
+I. Cost and Reach
+Table 10 reports runtime, edges scored, and the fraction of test questions whose gold answer is reached, for CHASE and the
+CPR-style beams.
+Table 10. Cost and reach on test. Edges are mean edges scored per question.
+Method
+WebQSP
+CWQ
+BioHopR
+ms
+edges
+reach
+ms
+edges
+reach
+ms
+edges
+reach
+CHASE
+7.7
+4,572
+95.3%
+7.5
+4,314
+80.1%
+2.0
+5,967
+95.5%
+CPR B = 8
+7.1
+1,078
+76.9%
+7.0
+1,854
+52.9%
+1.3
+667
+90.9%
+CPR B = 32
+7.2
+1,671
+86.0%
+7.0
+2,614
+66.9%
+1.4
+1,535
+92.5%
+CPR B = 128
+7.4
+3,175
+92.2%
+7.2
+4,040
+76.0%
+1.6
+2,970
+93.9%
+J. Tie-breaking Ablation
+Table 11 compares ordering candidates by σ alone with the (gap, stop score) order used by CHASE, at the Hit@1 floor.
+Table 11. Tie-breaking at the floor. Stop-score tie-breaking removes nodes tied with the top answer-eligible candidate under σ alone.
+Ordering
+WebQSP
+CWQ
+BioHopR
+σ only
+APSS 1.60, ECR 56.7%
+APSS 1.48, ECR 36.5%
+APSS 4.18, ECR 89.0%
+(gap, stop score)
+APSS 1.00, ECR 55.4%
+APSS 1.00, ECR 32.9%
+APSS 0.98, ECR 89.0%
+K. Additional Ablations and Design Arguments
+The gap threshold and conformal top-K use the same scorer, DP, calibration splits, and candidate order, but calibrate
+different statistics. Re-split equal-coverage ratios CHASE/top-K show that CHASE is smaller at high coverage: 0.65 at
+94% and 0.94 at 90% on WebQSP, 0.60 at 80% and 0.94 at 70% on CWQ, and 0.71–0.95 at ≥94.6% on BioHopR. Top-K
+is smaller at mid coverage: 1.60–2.16 at 66–81% on WebQSP, 1.08–1.22 at 45–61% on CWQ, and 1.2–6.6 at 89.6–94% on
+BioHopR. Under the paired bootstrap, top-K’s advantage is significant at mid coverage on WebQSP and BioHopR, and on
+CWQ only at 44% coverage. A strong ranking makes a rank threshold efficient at mid coverage; at high coverage a fixed
+rank is driven by hard questions, whereas the gap threshold stays question-adaptive.
+Two design arguments were not run as experiments. First, type feasibility on PrimeKG is used because it preserves σ for
+answer-type nodes while reducing large two-hop neighborhoods. Second, prefix-dependent path scorers such as recurrent
+path encoders would require path enumeration or an expanded state for every possible hidden state. On PrimeKG, two-hop
+neighborhoods can have p90 about 1.1 million edges without type filtering, so enumeration would require a hard cap; any
+such cap would add a cap-hit failure term to the coverage statement. For a finite-history state space Sh, the exact DP scales
+with the transitions of the expanded graph over (v, h, Sh), not only the original edges.
+20

@@ -1,0 +1,744 @@
+© 2026 IEEE. Personal use of this material is permitted. Permission from IEEE must be obtained for all other uses, in any current or future media,
+including reprinting/republishing this material for advertising or promotional purposes, creating new collective works, for resale or redistribution to
+servers or lists, or reuse of any copyrighted component of this work in other works.
+This is the authors’ accepted version of a paper accepted for presentation at IEEE GLOBECOM 2026.
+PAGORAG: Provenance-Aware Graph RAG with
+Test-Time Adaptation for Telecommunications
+Dun Yuan†, Di Wu†, and Xue Liu∗†
+∗Mohamed bin Zayed University of Artificial Intelligence, Abu Dhabi, United Arab Emirates
+†McGill University, Montreal, Quebec, Canada
+Abstract—Telecommunications applications increasingly rely
+on question answering (QA) for standards interpretation,
+troubleshooting, and operational support. In these settings,
+answers must be correct, attributable, and compliant with
+disclosure
+policy.
+We
+present
+Provenance-Aware
+Graph-
+Oriented Retrieval-Augmented Generation (PAGORAG), a
+framework for provenance-grounded QA from telecom cor-
+pora. PAGORAG constructs a provenance-rich knowledge
+graph, retrieves policy-valid query subgraphs with aligned
+evidence spans, and generates answers traceable to concrete
+sources. It supports direct answering and dataset construction
+by packaging questions, answers, citations, graph paths, and
+difficulty metadata into auditable records. The framework
+further adopts test-time adaptive reasoning (TTAR), which ad-
+justs reasoning and retrieval depth from uncertainty, predicted
+evidence coverage, and graph-structure signals without updat-
+ing model weights. Under a fixed, deterministic, document-
+disjoint protocol, PAGORAG achieves higher observed answer,
+attribution, and citation scores than the reported text and
+graph baselines. Compared with the fixed-budget variant,
+PAGORAG returns shorter responses with a similar exact-
+match point estimate.
+Index Terms—retrieval-augmented generation, knowledge
+graph, provenance, telecommunications
+I. INTRODUCTION
+Large language models (LLMs) are increasingly being
+adopted for telecommunications tasks such as standards in-
+terpretation, troubleshooting, network operations, and tech-
+nical support [1]–[3]. However, telecom question answering
+(QA) faces several coupled requirements: answers must be
+correct and grounded in fragmented, versioned technical
+artifacts; each claim must remain traceable to supporting
+evidence; and restricted knowledge must not be exposed.
+Provenance, defined as the link between a generated claim
+and its supporting evidence, is essential when engineers
+must verify responses against standards, internal manuals,
+or operational records [4]. Governance further constrains
+the system because telecom knowledge bases may contain
+internal procedures, vendor material, or sensitive operational
+content [5]. Together, these requirements make telecom QA
+more demanding than open-domain QA.
+Retrieving telecom knowledge is difficult with standard
+text-only pipelines [6]. Relevant evidence is often scattered
+across long standards, tables, parameter definitions, proce-
+dures, and multiple document releases. Telecom retrieval-
+augmented generation (RAG) systems improve grounding
+by conditioning generation on external evidence, but they
+still rely mainly on chunk-level context. As a result, they can
+struggle to connect entities, procedures, and release-specific
+constraints across documents [7]. Graph representations
+organize entities, relations, and source links for structured
+context assembly and local-to-global reasoning [8]. Their
+use in telecom remains challenging because dense tables
+and abbreviations make extraction brittle, entities change
+across releases, and plausible graph paths may omit evidence
+required for an answer.
+To address these challenges, we propose Provenance-
+Aware Graph-Oriented Retrieval-Augmented Generation
+(PAGORAG), a governance-aware framework that builds a
+provenance-rich graph from telecom sources, retrieves com-
+pact query-conditioned subgraphs with supporting spans,
+and generates answers from structured evidence. PAGORAG
+supports both answering and auditable QA-record construc-
+tion. Figure 1 presents an overview. Each answer is linked
+to graph paths and source fingerprints; disclosure labels
+and redaction masks restrict the evidence available for
+generation. PAGORAG further includes test-time adaptive
+reasoning (TTAR), which adjusts reasoning depth or ini-
+tiates focused retrieval according to uncertainty, predicted
+evidence coverage, and graph structure without changing
+model weights.
+Unlike prior graph-grounded RAG systems that primar-
+ily optimize retrieval or context construction, PAGORAG
+couples policy-valid path–span evidence, release filtering,
+claim-level validation, and adaptive compute control in one
+auditable telecom QA pipeline. The technical contribution
+is this provenance-constrained coupling rather than any
+component in isolation.
+The main contributions are summarized as follows:
+• We formulate telecom QA as reliable answering and
+auditable dataset construction under factuality, attribu-
+tion, efficiency, and governance requirements.
+• We propose PAGORAG, unifying provenance-rich
+graph
+construction,
+path–span
+retrieval,
+evidence-
+grounded generation, and policy validation.
+• We introduce TTAR, combining uncertainty, predicted
+claim coverage, and graph burden to adapt inference
+without weight updates.
+Overall, PAGORAG provides an auditable framework for
+provenance-grounded telecom QA, supporting both reliable
+answering and governance-aware dataset construction.
+arXiv:2612.08561v1  [cs.CL]  5 Dec 2026
+
+
+II. RELATED WORK
+Graph-grounded RAG supports structured evidence and
+query-focused traversal [4], [8]. Graph-based RAG (Graph-
+RAG) organizes corpus-level structure for local-to-global
+generation; Recursive Abstractive Processing for Tree-
+Organized Retrieval (RAPTOR) hierarchically summarizes
+text; RankRAG jointly ranks context and generates answers;
+and self-reflective RAG (Self-RAG) learns retrieval and
+critique behavior [8]–[11]. Evaluation work further shows
+that answer correctness and faithful attribution must be
+measured separately [12], [13].
+Telecom studies have begun to combine domain re-
+trieval, knowledge graphs, and routing for standards-centric
+queries [6], [7]. PAGORAG extends this line by treating
+provenance paths and evidence spans as first-class gen-
+eration and validation objects. Test-time compute policies
+allocate inference according to instance difficulty or con-
+fidence [14]–[16]. Our controller specializes this idea to
+graph-grounded QA, where stopping depends not only on
+model uncertainty but also on explicit predicted support
+and graph burden. Research on privacy and disclosure risks
+in RAG motivates the policy and redaction controls [17];
+these controls reduce the opportunity for policy-prohibited
+disclosure but do not provide a formal privacy guarantee.
+III. METHODOLOGY
+PAGORAG turns telecom documents into provenance-
+grounded QA records through the workflow in Fig. 1.
+Ingestion preserves document structure, applies disclosure
+labels and redaction masks, and attaches source finger-
+prints. A schema-guided extractor constructs a versioned
+multigraph. At query time, a retriever binds graph paths
+to source spans, removes redundant evidence, and packs a
+bounded context. TTAR either halts, continues reasoning,
+or initiates focused re-retrieval. Post-generation validators
+check support, attribution behavior, temporal validity, and
+disclosure policy.
+A. Provenance-Rich Graph Construction
+Let the corpus be D = {di}N
+i=1, where N is the number
+of documents. Each document is parsed into source-aligned
+spans identified by document, section, page, and byte offsets.
+The graph is a labeled, versioned multigraph G = (V, E),
+where V and E are its node and directed-edge sets. Nodes
+represent NetworkFunction, Interface, Procedure, Message,
+Parameter, Configuration, key performance indicator (KPI),
+and Release concepts. Relations include defines, composes,
+interacts with, requires, constrains, produces, consumes,
+equivalent to, and supersedes. A triple is
+z = (h, r, u, ϕ),
+ϕ = (π, τ, γ),
+(1)
+where h and u are endpoint nodes, r is their relation, π stores
+provenance, τ is release validity, and γ contains confidence
+and governance flags. Two telecom researchers derived the
+eight entity and nine relation types from training documents
+and froze the schema and alias inventory before validation.
+Mentions without a compatible type are retained in audit
+logs but excluded from typed traversal; 54,381 of 2,514,706
+mention candidates (2.16%) remain unresolved, leaving
+2,460,325 resolved mention–provenance links. Dense span
+retrieval remains available as a missing-type fallback.
+We use the 7-billion-parameter Qwen2-Instruct check-
+point (Qwen2-7B-Instruct) [18] as a two-stage, schema-
+constrained extractor. The two-shot prompt defines the in-
+ventory and requests JavaScript Object Notation (JSON)
+records containing offsets, types, relation endpoints, release
+tags, and evidence coordinates; invalid JSON is repaired
+once deterministically and otherwise quarantined. Stage one
+detects entity mentions ˆe = (surface, type, span location)
+and stage two predicts relations in the structural neighbor-
+hood N(s) of source span s. Candidate triples receive
+Γ(ˆz) =
+ pent(ˆh)pent(ˆu)prel(ˆz)
+1/3.
+(2)
+Here, pent and prel are normalized entity and relation
+sequence likelihoods. Their geometric mean is symmetric
+on that scale and requires support for both endpoints and
+their relation, so a low component intentionally suppresses
+a weak triple. Two telecom annotators label 2,400 validation
+candidates (1,217 accepted; 1,183 rejected), with senior
+adjudication. A grid over θ ∈{0.50, 0.55, . . . , 0.75} selects
+θ = 0.65 by maximum triple F1 score, the harmonic mean
+of precision and recall, subject to precision ≥0.85. Table
+templates retain units, ranges, and defaults.
+Canonicalization
+applies
+Unicode
+normalization,
+identifier-preserving
+case
+rules,
+International
+System
+of Units (SI) conversion, release parsing, and a frozen
+alias dictionary. Merges require compatible types and
+release intervals plus an alias or specification/interface
+anchor. Each extracted node or relation stores source
+coordinates and a hash-based message authentication code
+(HMAC) using Secure Hash Algorithm 256 (SHA-256),
+yielding an HMAC-SHA-256 fingerprint over the stable
+document/version identifier, page, offsets, and normalized
+redacted span; metadata-only edges store their construction
+rule and endpoint audit records. Such edges may guide
+traversal but cannot cover a claim slot or count as evidence
+without a span-linked relation. Batched offline extraction
+processed 51.3 million source tokens and 412.6 million
+total input/output model tokens in 18.7 A100 graphics
+processing unit (GPU) hours; original documents and the
+HMAC key remain in an access-controlled audit store.
+B. Query-Conditioned Retrieval and Generation
+Before retrieval, Qwen2-7B-Instruct with greedy decod-
+ing constructs and freezes inference-time claim slots bS(q)
+solely from the query and an explicitly stated target release;
+if none is stated, the field is unset rather than filled from
+an annotation label. The planner receives no evidence,
+canonical answer, gold claim, or gold provenance. Let At
+be the path–span pairs selected by controller iteration t. We
+
+
+Fig. 1.
+PAGORAG workflow. Governance-aware ingestion and schema-guided extraction create a provenance-rich graph. Query-conditioned retrieval
+binds admissible graph paths to evidence spans; TTAR controls reasoning and focused re-retrieval; validators check claim support and disclosure before
+a QA record is admitted.
+set at(ˆs) = 1 if and only if a pair passes release, disclosure,
+and type checks, obtains a frozen DeBERTa-v3-large natural
+language inference (NLI) span-to-slot entailment score of at
+least 0.75, and is exactly compatible on required numbers
+and units. Online predicted support coverage is
+Con
+t
+=
+P
+ˆs∈b
+S at(ˆs)
+max(1, | bS|)
+.
+(3)
+Thus an empty predicted plan has zero, rather than vacuous,
+coverage.
+PAGORAG ranks at most 40 candidate path–span bundles
+of up to H = 3 hops, where H is the maximum hop count,
+retains at most five, and packs at most B = 4096 Qwen2
+tokens, where B is the evidence-token budget. Its frozen
+score combines normalized query–span cosine from the
+Beijing Academy of Artificial Intelligence (BAAI) General
+Embedding (BGE) model (weight 0.5), marginal coverage
+gain (weight 0.3), and mean triple confidence (weight 0.2).
+Greedy selection stops at the coverage target η = 0.85 or
+the budget; a deletion pass removes redundant paths. Let
+Pt denote the selected path set at iteration t. Relative to
+the frozen plan and budgets, Pt is coverage-sufficient and
+one-deletion-minimal only if
+Con(Pt) ≥η,
+Con(Pt\{p}) < η ∀p ∈Pt.
+(4)
+It is not claimed to be a globally minimal subgraph. If
+coverage is incomplete, focused retrieval obtains up to 20
+new candidates and repacks the same 4096-token budget by
+replacing the lowest marginal-coverage bundles; after two
+unsuccessful rounds, the controller abstains.
+Before embedding and indexing, rules replace personal
+names, e-mail and Internet Protocol (IP) addresses, Interna-
+tional Mobile Subscriber Identity (IMSI) and International
+Mobile Equipment Identity (IMEI) values, subscriber/device
+identifiers, site names, ticket identifiers, and restricted ven-
+dor strings with typed placeholders. Query-time clearance
+and release filters run before packing, and the same policy
+scans final answers and citations. Non-public spans are
+manually checked before release; exported records contain
+placeholders and opaque fingerprints, not raw restricted text.
+C. Test-Time Adaptive Reasoning
+At controller iteration t, TTAR computes an interpretable
+insufficiency score
+Rt = wUUt + wC(1 −Con
+t ) + wGGt,
+(5)
+where wU, wC, wG ≥0 and wU +wC +wG = 1. Ut equally
+weights mean entropy over the latest 16 non-citation tokens,
+clipped and scaled from the validation range [0.5, 4.5] nats,
+and disagreement among four 96-token rollouts sampled at
+temperature 0.7 and top-p 0.9 with seeds {13, 29, 47, 71}.
+Rollouts are clustered at cosine similarity 0.85, and disagree-
+ment is 4
+3(1 −nmax/4), where nmax is the largest rollout-
+cluster size. Graph burden is
+Gt = 1
+2(eLt + eDt),
+(6)
+
+
+where Lt is the mean selected-path hops, scaled from
+[1, 3], and Dt is the fraction of selected pairs with an
+active release, temporal, or disclosure constraint, scaled from
+[0, 0.5]; both are clipped to [0, 1]. Validation search over
+0.1-step simplex weights and τR ∈{0.25, 0.30, . . . , 0.45}
+selects (wU, wC, wG) = (0.4, 0.4, 0.2) and τR = 0.35
+by maximum attribution F1 subject to exact match (EM)
+being within 0.5 points of the best configuration and zero
+policy violations. This bounded monotone scalarization is
+interpretable, but is neither a calibrated probability nor an
+optimal-stopping solution.
+One controller iteration observes the signals and chooses
+retrieve, refine, or halt; it is not a decoded token. TTAR halts
+only if Rt ≤0.35, Con
+t
+≥0.85, and hard validators pass. In-
+complete coverage triggers focused retrieval; otherwise high
+Rt triggers answer refinement. Limits are 12 iterations, two
+retrieval rounds, and 256 final-answer tokens; exhaustion
+without support yields abstention. Gold test claims, answers,
+and fingerprints are never loaded online.
+D. Claim and Policy Validation
+During inference, Qwen2-7B-Instruct greedily decom-
+poses the provisional answer into atomic factual clauses.
+A clause passes only when an attached admissible span
+obtains a frozen NLI support score of at least 0.75 and
+passes numeric, release, and policy checks. Failure triggers
+focused retrieval, one regeneration, or abstention. Required
+gold claims and fingerprints are not loaded by this validator.
+The frozen verifier is the DeBERTa-v3-large NLI checkpoint
+trained on multiple general-domain and adversarial NLI
+corpora: equivalence is the minimum bidirectional entail-
+ment probability, while evidence support is span-to-clause
+entailment. Rollout clustering uses normalized BGE-base-
+en-v1.5 embeddings.
+After answers and citations are frozen, the offline eval-
+uator admits a clause–gold-claim edge only when seman-
+tic equivalence is at least 0.80 and an attached citation
+both entails the clause at 0.80 (contradiction <
+0.20)
+and belongs exactly to an accepted fingerprint-equivalence
+class. Alternative sufficient spans form one frozen class,
+credited once by its first exact member. Maximum one-to-
+one matching prevents duplicate credit. Per-item attribution
+precision divides matches by emitted factual clauses, recall
+divides by required gold claims, and F1 is then macro-
+averaged. Reported clause support uses the offline 0.80/0.20
+entailment rule without requiring a gold fingerprint; the
+online controller instead uses 0.75. Gold-linked citation
+precision is the fraction of distinct final citations supporting
+a matched gold claim. Every retained item has an answer,
+required claim, and evidence class. No clauses yields zero
+attribution/support; no citations also yields zero citation
+precision; abstention scores zero for EM/F1. No offline
+aggregate is returned to generation.
+For an online attribution diagnostic, each cited span is
+masked in turn, and the claim is regenerated with the
+same prompt; persistence at semantic similarity 0.80 without
+alternative support is flagged as potentially non-causal.
+Masking matched irrelevant spans separately tests context
+stability. These diagnostics are not formal causal guarantees.
+Disclosure, unit, release-window, and graph-integrity checks
+run before an accepted record stores the answer, paths,
+minimal fingerprints, difficulty, and metadata.
+IV. RESULTS
+A. Experimental Setup
+We froze the corpus on March 31, 2025. It contains
+1,146 public documents (958 3rd Generation Partnership
+Project (3GPP) Release 15–18 artifacts dated June 2018–
+December 2024 and 188 Open Radio Access Network (O-
+RAN) specifications dated March 2019–February 2025),
+182 de-identified internal artifacts, and 136 authorized ven-
+dor/laboratory documents dated January 2021–March 2025.
+Table I summarizes the parsed corpus, graph, and gold
+records. Public standards were obtained through official ac-
+cess channels for research evaluation without redistribution;
+internal material was processed under project authorization,
+and vendor/laboratory material was public or covered by
+written research-use permission.
+Before QA construction, normalized SHA-256 exact
+matches and 5-gram min-wise hashing (MinHash) near
+matches with Jaccard similarity at least 0.85 were grouped
+into 573 source families; all versions of one specifica-
+tion remain together. The 401/86/86 family split con-
+tains 1,025/218/221 documents and 4,400/1,000/1,000 QA
+records for train/validation/test. Extraction and canonical-
+ization run independently per split with the train-frozen
+alias inventory; reported graph counts sum to three non-
+merging graphs. At test time, only question text and an
+explicitly requested release are passed online. Canonical
+answers, claims, fingerprints, and annotation-only release
+labels remain unavailable until offline scoring; no test label
+is used for tuning, selection, or adaptation.
+Frozen deterministic templates propose candidates from
+admissible
+evidence
+clusters
+within
+each
+split.
+Four
+annotators—three telecom researchers and one natural lan-
+guage processing (NLP)/RAG researcher—screened 7,680
+candidates and wrote answers directly from sources without
+TABLE I
+CORPUS, GRAPH, AND ANNOTATION STATISTICS. QWEN2 TOKENS USE
+THE GENERATOR TOKENIZER.
+Item
+Count
+Documents (public/internal/vendor)
+1,146/182/136
+Pages / Qwen2 tokens
+88,112/51,271,701
+Parsed evidence spans
+677,000
+Graph nodes / directed edges
+386,214/1,128,642
+Direct span-linked / metadata-only edges
+1,062,887/65,755
+QA train/validation/test
+4,400/1,000/1,000
+Gold claims train/validation/test
+13,922/3,183/3,276
+Fingerprints train/validation/test
+12,944/2,894/2,904
+Claim–fingerprint links (total)
+27,506
+
+
+viewing any evaluated-system answer; 6,400 were retained.
+Every record received a second check and senior telecom
+adjudication. A stratified 1,536-candidate subset was in-
+dependently re-annotated from scratch before adjudication:
+Cohen’s κ was 0.86 for answerability and 0.92 for release
+labels; maximum one-to-one claim F1 was 0.91 and con-
+ditional span-token F1 was 0.89. De-identification preceded
+indexing, and every non-public span exported in a retained
+record was manually checked.
+All methods use Qwen2-7B-Instruct [18] in the 16-bit
+brain floating-point format (BF16) with an 8,192-token
+context, at most 4,096 evidence tokens, greedy final-answer
+decoding, and at most 256 new tokens. Documents are
+segmented into 512-token units with 64-token overlap with-
+out splitting tables or requirement blocks. Dense text RAG
+(Text-RAG) uses BGE-base-en-v1.5 to obtain 50 candidates;
+reranked RAG (ReRank-RAG) uses BGE-reranker-base and
+retains five. The Okapi Best Matching 25 RAG baseline
+(BM25-RAG) uses k1 = 0.9, b = 0.4; RAPTOR uses up
+to three hierarchy levels; Graph-RAG uses local-to-global
+retrieval without PAGORAG’s predicted-slot selection, one-
+deletion pass, or TTAR. All methods retain the common
+release, disclosure, and output-policy filters. RAPTOR sum-
+maries and Graph-RAG community reports are mapped
+to their ordered, deduplicated leaf-span fingerprints before
+scoring and context packing. All baselines share the gen-
+erator, answer prompt, evidence budget, top-five context
+limit, and decoding; LLM-only receives EVIDENCE=NONE,
+answers from model parameters, and emits no citations.
+Online answering runs at a batch size of 1 on a single A100
+GPU with 80 gigabytes of memory and a 32-core EPYC host
+with 256 gigabytes of random-access memory (RAM), using
+PyTorch 2.3.1, Transformers 4.43.3, SentenceTransformers
+3.0.1, Facebook Artificial Intelligence Similarity Search
+(FAISS) 1.8.0, and Pyserini 0.25.0. ReRank-RAG denotes
+this cross-encoder pipeline and is distinct from RankRAG.
+We report exact match (EM) and answer F1. Nor-
+malization applies Unicode Normalization Form for com-
+patibility decomposition followed by canonical composi-
+tion (NFKC), lowercasing, citation-tag/article/nonsemantic-
+punctuation removal, and whitespace collapse while pre-
+serving signed numbers, decimals, units, and specification
+identifiers; answer F1 is macro token-multiset F1. Retrieval
+uses each pre-packing list of at least ten bundles. Ex-
+act membership hits one frozen evidence-equivalence class
+once; recall at rank five (Recall@5) is the fraction of gold
+classes hit, normalized discounted cumulative gain at rank
+10 (NDCG@10) gives binary gain to the first class hit, and
+both are macro-averaged. No evidence scores zero, and only
+the final top five are packed. Tables II–IV report one deter-
+ministic final-decoding configuration and one frozen rollout
+schedule. Baselines are LLM-only, BM25-RAG, dense Text-
+RAG, ReRank-RAG, RAPTOR [9], and Graph-RAG [8].
+TABLE II
+QUESTION-ANSWERING (QA) RESULTS ON THE DOCUMENT-DISJOINT
+SPLIT. EXACT MATCH (EM) AND ANSWER F1 (ANS. F1) ARE
+PERCENTAGES; ATTRIBUTION F1 (ATTR. F1) AND CLAUSE SUPPORT
+(CL. SUP.) ARE IN [0, 1]. OFFLINE AGGREGATES ARE NOT FED TO
+TTAR.
+Method
+EM
+Ans. F1
+Attr. F1
+Cl. Sup.
+LLM-only
+52.6
+65.4
+0.00
+0.00
+BM25-RAG
+60.3
+72.1
+0.68
+0.66
+Text-RAG
+66.8
+77.9
+0.74
+0.72
+ReRank-RAG
+69.1
+79.8
+0.77
+0.76
+RAPTOR
+70.2
+80.6
+0.78
+0.77
+Graph-RAG
+73.4
+83.0
+0.83
+0.82
+PAGORAG
+78.6
+87.1
+0.89
+0.88
+TABLE III
+RETRIEVAL RESULTS. RECALL AT RANK FIVE (RECALL@5) AND
+NORMALIZED DISCOUNTED CUMULATIVE GAIN AT RANK 10
+(NDCG@10) SCORE FROZEN GOLD EVIDENCE CLASSES;
+GOLD-LINKED CITATION PRECISION (GOLD CIT. P.) SCORES DISTINCT
+FINAL CITATIONS.
+Method
+Recall@5
+NDCG@10
+Gold Cit. P.
+Text-RAG
+0.74
+0.62
+0.82
+ReRank-RAG
+0.77
+0.66
+0.85
+Graph-RAG
+0.83
+0.71
+0.90
+PAGORAG
+0.88
+0.77
+0.92
+TABLE IV
+COMPONENT ABLATION. EXACT MATCH (EM) IS A PERCENTAGE;
+ATTRIBUTION F1 (ATTR. F1) IS IN [0, 1]; OUTPUT TOKEN COUNT ONLY
+COUNTS THE SINGLE RETURNED RESPONSE.
+Variant
+EM
+Attr. F1
+Output tokens
+PAGORAG
+78.6
+0.89
+121.6
+Fixed budget
+78.1
+0.88
+169.2
+No validators
+77.5
+0.82
+122.9
+No graph retrieval
+72.4
+0.79
+170.5
+No uncertainty term
+77.3
+0.88
+115.4
+No coverage term
+75.8
+0.84
+109.8
+No graph-burden term
+77.9
+0.88
+118.7
+B. Answer Quality and Attribution
+In the reported fixed-configuration run in Table II,
+PAGORAG obtains 78.6 EM and 0.89 attribution F1, versus
+73.4 and 0.83 for Graph-RAG. It also has the highest answer
+F1 and clause-support rate among the evaluated systems.
+Because the table reports one run on a private mixed
+corpus, these differences are descriptive and do not establish
+statistical significance or cross-corpus generalization.
+C. Retrieval and TTAR
+In Table III, PAGORAG obtains 0.92 gold-linked citation
+precision and 0.88 Recall@5, compared with 0.90 and
+0.83 for Graph-RAG. Output tokens are the macro mean
+generator-tokenizer identifiers in the single returned re-
+sponse, including citations and explicit abstention text. They
+exclude prompt/special tokens, auxiliary rollouts, interme-
+diate or discarded refinements, counterfactual diagnostics,
+
+
+and retrieval work; they measure neither all-in compute nor
+latency.
+Table IV reports component ablations. Fixed budget per-
+forms initial retrieval once, executes exactly 12 answer-
+refinement cycles, disables adaptive halting/re-retrieval, and
+retains final validators and exhaustion abstention. No val-
+idators disable post-generation clause/policy rejection and
+validator-triggered regeneration/abstention, but retain cov-
+erage retrieval and exhaustion abstention. Without graph
+retrieval, each dense span is one hop for Lt, while Dt
+uses the same metadata. Signal ablations remove only the
+named term from Rt and renormalize weights; the coverage
+gate, hard validators, and budgets remain. Among the three
+controller-signal ablations, removing the coverage term pro-
+duces the largest EM decrease.
+D. Limitations
+PAGORAG depends on extraction and graph quality:
+schema blind spots, incorrect canonicalization, or stale
+release metadata can remove valid evidence or introduce
+unsupported paths before generation. Its validation-selected
+TTAR rule may require retuning for a new corpus, gen-
+erator, or policy regime; the scalar score guarantees nei-
+ther calibrated difficulty nor optimal compute allocation. A
+document-disjoint split prevents exact document reuse but
+cannot exclude semantic overlap among related specifica-
+tions, releases, or vendor descriptions. Results are point es-
+timates from one open-weight 7-billion-parameter generator
+and one fixed configuration; repeated-run uncertainty, statis-
+tical significance, cross-model robustness, and cross-corpus
+generalization are not established. Output-token counts ex-
+clude auxiliary rollouts and re-retrieval, so all-in compute
+and latency remain unmeasured. Private material constrains
+independent reproduction, and disclosure protection relies
+on correct labels, masks, and policy configuration; finger-
+prints support audit but are not a formal privacy guarantee.
+V. CONCLUSION
+PAGORAG couples provenance-constrained graph re-
+trieval, claim-level validation, disclosure controls, and test-
+time adaptive reasoning for telecom QA. On the evaluated
+document-disjoint split, it obtains higher answer-quality
+and attribution point estimates than the reported text and
+graph baselines. In the fixed-budget ablation, the TTAR
+configuration has a shorter mean generated answer and a
+similar EM point estimate, although auxiliary computation
+is excluded and no end-to-end efficiency claim follows.
+These findings motivate the integration subject to the corpus,
+implementation, and evaluation limitations above. Future
+work will measure all-in compute and latency, test addi-
+tional generators and corpora, and improve extraction under
+schema and release drift.
+REFERENCES
+[1] H. Zhou, C. Hu, Y. Yuan, Y. Cui, Y. Jin, C. Chen, H. Wu, D. Yuan,
+L. Jiang, D. Wu et al., “Large language model (LLM) for telecommu-
+nications: A comprehensive survey on principles, key techniques, and
+opportunities,” IEEE Communications Surveys & Tutorials, vol. 27,
+no. 3, pp. 1955–2005, June 2025.
+[2] G. P. Koudouridis, S. Shalmashi, and R. Moosavi, “An evaluation
+survey of knowledge-based approaches in telecommunication appli-
+cations,” Telecom, vol. 5, no. 1, pp. 98–121, 2024.
+[3] Y. Yuan, H. Wu, H. Zhou, X. Liu, H. Chen, Y. Xin, and J. C. Zhang,
+“Understanding 6G through language models: A case study on LLM-
+aided structured entity extraction in telecom domain,” in Proc. IEEE
+Global Communications Conference (GLOBECOM), 2025, pp. 3879–
+3884.
+[4] Y. Zhou, W. Zhang, J. Shao, Y. Liu, X. Li, J. Jin, H. Qian, Z. Liu,
+C. Li, J. C. Zhang, Z. Dou, P. S. Yu, and J. Mao, “Trustworthiness
+in retrieval-augmented generation systems: A survey,” arXiv preprint
+arXiv:2409.10102v2, 2026.
+[5] H. Cai and S. Wu, “TKG: Telecom knowledge governance framework
+for LLM application,” Research Square preprint, 2023.
+[6] A.-L. Bornea, F. Ayed, A. De Domenico, N. Piovesan, T. Si Salem,
+and A. Maatouk, “Telco-oRAG: Optimizing retrieval-augmented gen-
+eration for telecom queries via hybrid retrieval and neural routing,”
+IEEE Journal on Selected Areas in Communications, vol. 44, pp.
+2334–2347, 2026.
+[7] D. Yuan, H. Zhou, D. Wu, X. Liu, H. Chen, Y. Xin, and J. C. Zhang,
+“Enhancing large language models (LLMs) for telecommunications
+using knowledge graphs and retrieval-augmented generation,” in Proc.
+IEEE International Conference on Communications Workshops (ICC
+Workshops), 2025, pp. 486–491.
+[8] D. Edge, H. Trinh, N. Cheng, J. Bradley, A. Chao, A. Mody, S. Truitt,
+D. Metropolitansky, R. O. Ness, and J. Larson, “From local to global:
+A Graph RAG approach to query-focused summarization,” arXiv
+preprint arXiv:2404.16130, 2024.
+[9] P. Sarthi, S. Abdullah, A. Tuli, S. Khanna, A. Goldie, and C. D. Man-
+ning, “RAPTOR: Recursive abstractive processing for tree-organized
+retrieval,” in Proc. International Conference on Learning Represen-
+tations (ICLR), 2024.
+[10] Y. Yu, W. Ping, Z. Liu, B. Wang, J. You, C. Zhang, M. Shoeybi, and
+B. Catanzaro, “RankRAG: Unifying context ranking with retrieval-
+augmented generation in LLMs,” in Advances in Neural Information
+Processing Systems, vol. 37, 2024, pp. 121 156–121 184.
+[11] A. Asai, Z. Wu, Y. Wang, A. Sil, and H. Hajishirzi, “Self-RAG:
+Learning to retrieve, generate, and critique through self-reflection,” in
+Proc. International Conference on Learning Representations (ICLR),
+2024.
+[12] R. Friel, M. Belyi, and A. Sanyal, “RAGBench: Explainable bench-
+mark for retrieval-augmented generation systems,” arXiv preprint
+arXiv:2407.11005, 2024.
+[13] Y. Ming, S. Purushwalkam, S. Pandit, Z. Ke, X.-P. Nguyen, C. Xiong,
+and S. Joty, “FaithEval: Can your language model stay faithful to
+context, even if “the moon is made of marshmallows”?” in Proc.
+International Conference on Learning Representations (ICLR), 2025.
+[14] C. V. Snell, J. Lee, K. Xu, and A. Kumar, “Scaling LLM test-time
+compute optimally can be more effective than scaling parameters for
+reasoning,” in Proc. International Conference on Learning Represen-
+tations (ICLR), 2025.
+[15] T. Han, Z. Wang, C. Fang, S. Zhao, S. Ma, and Z. Chen, “Token-
+budget-aware LLM reasoning,” in Findings of the Association for
+Computational Linguistics: ACL 2025, 2025, pp. 24 842–24 855.
+[16] T. Schuster, A. Fisch, J. Gupta, M. Dehghani, D. Bahri, V. Tran,
+Y. Tay, and D. Metzler, “Confident adaptive language modeling,” in
+Advances in Neural Information Processing Systems, vol. 35, 2022,
+pp. 17 456–17 472.
+[17] S. Zeng, J. Zhang, P. He, Y. Xing, Y. Liu, H. Xu, J. Ren, S. Wang,
+D. Yin, Y. Chang et al., “The good and the bad: Exploring privacy
+issues in retrieval-augmented generation (RAG),” in Findings of the
+Association for Computational Linguistics: ACL 2024, 2024, pp.
+4505–4524.
+[18] A.
+Yang
+et
+al.,
+“Qwen2
+technical
+report,”
+arXiv
+preprint
+arXiv:2407.10671,
+2024.
+[Online].
+Available:
+https://arxiv.org/abs/2407.10671

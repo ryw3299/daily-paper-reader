@@ -1,0 +1,2374 @@
+NaviDrive: Navigation Reasoning with Intent-Specific Experts for
+End-to-End Autonomous Driving
+Jungho Kim1∗
+Jiyong Oh1∗
+Seunghoon Yu1∗
+Heecheol Yoo1∗
+Jeongseok Moon1
+Geonho Bang1
+Sungoh Jeong2
+Soonmin Hwang2
+Jun Won Choi1†
+1Seoul National University
+2Hanyang University
+https://iamjiyong.github.io/NaviDrive-Page/
+Abstract
+End-to-end (E2E) autonomous driving has advanced
+rapidly, with growing emphasis on ensuring driving safety.
+However, reaching a destination along a prescribed route
+also requires navigation reasoning, such as choosing the
+right lane well before an upcoming turn, which has been
+largely overlooked as an explicit decision in E2E planning.
+To this end, we propose NaviDrive, an E2E framework that
+first decides the navigation intent and then plans the trajec-
+tory to realize it. Specifically, IntentGuide predicts a navi-
+gation meta-action from the standard-definition (SD) route
+and sensor observations, and IntentExpert executes it with
+a dedicated trajectory expert under Safety Guardrail. Fur-
+thermore, to address the scarcity of lane changes and turns
+in real-world logs, Counterfactual Navigation Augmenta-
+tion renders photorealistic demonstrations of the maneu-
+vers required under alternative lanes or routes. As a result,
+NaviDrive achieves state-of-the-art performance, with a
+RouteDS of 74.4 in closed-loop evaluation on Odyssey and
+an EPDMS of 90.8 in open-loop evaluation on NAVSIM.
+1. Introduction
+Autonomous driving requires a vehicle to reach its destina-
+tion along a prescribed route while interacting safely with
+surrounding traffic. Traditional modular systems address
+this task through separately developed perception [36, 58],
+prediction [7, 47], and planning [9, 68] modules, leav-
+ing downstream decisions vulnerable to errors propagated
+across modules.
+To address this limitation, end-to-end
+(E2E) autonomous driving adopts a unified learning frame-
+work that takes sensor observations and navigation guid-
+ance as input and directly produces driving trajectories [19,
+24].
+Trained on large-scale expert demonstrations, E2E
+models learn driving actions that account for surrounding
+*Equal contribution.
+†Corresponding author.
+Safety Reasoning
+Navigation Reasoning
+(a) Task-coordinated Planning
+Command or
+Target Point
+Joint Optimization
+Perception
+Prediction
+Planning
+Shared Scene Representation
+Trajectory
+Safety Reasoning
+Navigation Reasoning
+(b) Safety-oriented Planning
+Command or
+Target Point
+Driving
+Policy
+Safety Scoring
+Safety Reward
+or
+Select
+Trajectory
+RL Update
+Safety Reasoning
+Navigation Reasoning
+(c) Intent-guided Planning (Ours)
+SD Route
+IntentGuide
+Meta-action
+Prediction
+Right Lane
+Change
+IntentExpert
+Left Turn
+Left Lane Change
+Lane Keeping
+Right Lane Change
+Right Turn
+Safety
+Guardrail
+Trajectory
+Figure 1. Comparison of E2E driving approaches. (a) Task-
+coordinated planning jointly learns scene representations without
+explicit safety or navigation reasoning. (b) Safety-oriented plan-
+ning incorporates safety reasoning while leaving navigation rea-
+soning implicit. (c) NaviDrive integrates explicit navigation rea-
+soning with safety reasoning, guiding intent-specific trajectory ex-
+perts and filtering out candidates predicted to be unsafe.
+traffic and follow the given navigation guidance.
+Within this paradigm, existing E2E research has pri-
+marily focused on improving planning quality and driving
+safety. Task-coordinated planning jointly optimizes percep-
+tion, prediction, and planning to align scene representations
+with the driving objective [5, 19, 23, 24, 51, 59], as illus-
+trated in Figure 1(a). Safety-oriented planning further ac-
+counts for potential risks by evaluating candidate trajecto-
+ries against safety criteria [15, 27, 29, 34, 37, 38, 66] or
+fine-tuning policies with safety-related rewards [35, 64, 67,
+1
+arXiv:2612.07032v1  [cs.RO]  4 Dec 2026
+
+
+71, 73], as shown in Figure 1(b). In contrast, the naviga-
+tion capabilities of E2E models have received limited at-
+tention. Most driving benchmarks provide navigation guid-
+ance as high-level commands [2, 10, 63, 70] or nearby tar-
+get points [11, 22]. Commands such as “turn right” can be
+ambiguous at successive exits, whereas target points typi-
+cally rely on lane-level route information derived from high-
+definition (HD) maps, which are costly to build and main-
+tain.
+Reaching a destination on complex road networks there-
+fore requires navigation guidance that does not rely on HD
+maps. Standard-definition (SD) maps offer a practical alter-
+native by providing road-level routes at scale [17, 28, 45].
+Accordingly, recent studies have adopted SD routes to guide
+E2E driving models [1, 20, 46, 55, 57].
+However, SD
+routes provide only road-level guidance without specify-
+ing which lanes to follow or when to change lanes. There-
+fore, E2E models must infer the appropriate lane-level ma-
+neuvers from sensor observations and SD-route informa-
+tion. This poses a challenge for conventional E2E plan-
+ners, which typically predict trajectories only a few seconds
+ahead. For instance, a lane change required for an upcoming
+turn may need to be initiated well before the turn enters the
+trajectory prediction horizon. Consequently, effective nav-
+igation along SD routes requires explicit reasoning about
+upcoming maneuvers beyond the short-term planning hori-
+zon.
+In this paper, we propose NaviDrive, an E2E driving
+framework that explicitly reasons about navigation intent
+before trajectory planning. As illustrated in Figure 1(c),
+NaviDrive adopts a hierarchical decision-making process
+consisting of three stages. First, it determines the navigation
+intent required to follow the prescribed SD route. Second,
+it generates trajectories that execute the intended maneuver
+while accounting for surrounding traffic conditions. Finally,
+the Safety Guardrail filters out unsafe trajectory candidates
+to ensure safe execution. This hierarchy is implemented
+through two modules, IntentGuide and IntentExpert, and
+further supported by Counterfactual Navigation Augmen-
+tation (CFN Aug) during training.
+IntentGuide infers navigation intent using sensor obser-
+vations and SD-route information, determining the maneu-
+ver required to follow the prescribed route. We represent
+this decision with five navigation meta-actions: left turn,
+left lane change, lane keeping, right lane change, and right
+turn. These meta-actions capture only the route-driven de-
+cision, which depends on the road structure and the pre-
+scribed route rather than on surrounding traffic. The pre-
+dicted meta-action activates the corresponding expert in In-
+tentExpert, which then executes the intended action under
+current traffic conditions, including traffic-dependent re-
+sponses such as braking and yielding. Beyond guiding tra-
+jectory generation, the explicit intent enables NaviDrive to
+0%
+25%
+50%
+75%
+100%
+PandaSet
+Waymo
+OpenScene
+Argoverse2
+nuScenes
+NAVSIM
++SimScale (65k)
++Ours Aug. (65k)
+94.5
+5.5%
+92.8
+7.2%
+89.1
+10.9%
+85.7
+14.3%
+84.8
+15.2%
+73.4
+26.6%
+75.8
+24.2%
+52.7
+14.9 10.4 11.6 10.4 47.3%
+Turn &
+Lane Change
+Lane keeping
+Left turn
+Right turn
+Left lane change
+Right lane change
+Figure 2.
+Distribution of navigation meta-actions.
+Existing
+driving datasets are dominated by lane keeping.
+Unlike Sim-
+Scale [52], our augmentation substantially increases the propor-
+tion of lane changes and turns, alleviating this imbalance.
+signal upcoming maneuvers to surrounding road users via
+turn indicators before execution, a capability largely over-
+looked by trajectory-only E2E planners.
+IntentExpert executes the predicted navigation intent us-
+ing two types of trajectory experts: dedicated experts and
+a generalist expert. Each dedicated expert employs a sepa-
+rate planning decoder trained on samples of a specific meta-
+action, allowing it to specialize in the motion patterns as-
+sociated with that maneuver (e.g., lateral shifts for lane
+changes and curved trajectories for turns). In contrast, the
+generalist expert is trained on samples of all meta-actions
+and generates trajectories without committing to a particu-
+lar maneuver. IntentExpert selects the dedicated expert cor-
+responding to the predicted meta-action and falls back to
+the generalist expert when the prediction confidence is low,
+following the principle of confidence-gated decision rout-
+ing [54]. Finally, the Safety Guardrail evaluates the gen-
+erated trajectory candidates for collision risk and drivable-
+area compliance, selecting the candidate with the highest
+imitation score among those deemed safe.
+Learning effective navigation reasoning is further chal-
+lenged by the imbalance in real-world driving demonstra-
+tions. As shown in Figure 2, lane keeping dominates exist-
+ing driving datasets [2, 44, 50, 60, 62], while lane changes
+and turns are substantially underrepresented. To address
+this imbalance, we introduce CFN Aug, which generates
+alternative driving scenarios requiring navigation maneu-
+vers not demonstrated in the original driving logs. Specifi-
+cally, CFN Aug modifies the ego vehicle’s lane or the pre-
+scribed SD route within a recorded driving scene, creating
+counterfactual situations in which different lane changes or
+turns are required to reach the destination. Using 3D Gaus-
+sian Splatting (3DGS) [26, 31], CFN Aug renders cam-
+era observations from these modified scenarios and pairs
+2
+
+
+them with corresponding navigation meta-action labels and
+route-following trajectories.
+This enables NaviDrive to
+learn navigation decisions from diverse route-dependent sit-
+uations that are rarely encountered in the original demon-
+strations.
+We evaluate NaviDrive on Odyssey [28], a long-horizon
+closed-loop benchmark under SD-route guidance, and
+NAVSIM [10].
+On Odyssey, NaviDrive outperforms the
+previous best method by a substantial margin of 20.0
+RouteDS points and achieves a Pre-Lane Change Score
+of 93.0, suggesting that explicit navigation reasoning en-
+ables the vehicle to prepare for upcoming turns in advance.
+NaviDrive also achieves a state-of-the-art EPDMS of 90.8
+on NAVSIM.
+Our main contributions are summarized as follows:
+• We present NaviDrive, which closes the gap between
+road-level routes and lane-level maneuvers by elevating
+navigation intent to an explicit decision of the planner.
+• We propose a hierarchical decision scheme that first de-
+cides the navigation intent required by the SD route, then
+executes it with a dedicated trajectory expert, or with a
+generalist expert when the intent is uncertain, and finally
+selects a safe trajectory with the Safety Guardrail.
+• We introduce Counterfactual Navigation Augmentation,
+which changes the ego lane or the SD route to generate
+route-grounded counterfactual scenarios and renders pho-
+torealistic demonstrations of the maneuvers they require.
+• NaviDrive achieves a new state of the art on Odyssey and
+NAVSIM. Its explicit navigation reasoning guides the ve-
+hicle into the correct lane well ahead of upcoming turns.
+2. Related Work
+2.1. End-to-End Planning
+E2E planners map onboard sensor observations to future
+trajectories. Task-coordinated planners such as UniAD [19]
+jointly learn perception, prediction, and planning from ex-
+pert demonstrations in a planning-oriented manner [23, 24,
+51, 59]. Beyond imitation, trajectory scoring methods [29,
+34, 37, 38, 66] learn to evaluate candidate trajectories for
+safety. Building on trajectory scoring, SafeDrive [27] per-
+forms fine-grained safety reasoning to identify agent- and
+timestep-level risks. Reinforcement learning methods [35,
+64, 71] incorporate safety criteria into policy optimization,
+and DiffusionDriveV2 [73] prioritizes high-reward trajecto-
+ries over low-quality modes.
+2.2. Route Guidance with SD Maps
+Route information is typically given as directional com-
+mands [19, 24, 37, 39] or target points [6, 21, 61].
+In
+contrast, low-cost SD maps provide explicit route guid-
+ance with road-level information [1, 17, 20, 28, 45, 46].
+ONR [57] associates the SD route with lanes perceived by
+onboard sensors, refining road-level guidance down to indi-
+vidual lanes. SD-RouteFusion [55] uses the SD route as a
+long-horizon prior for camera-based ego-trajectory predic-
+tion, gating between route-led and image-led hypotheses for
+robustness to route errors.
+2.3. Discrete Modeling for Planning
+Meta-action planners predict high-level driving actions be-
+fore trajectory generation [8, 48, 53, 69]. Senna [25] pre-
+dicts lateral (e.g., left, straight) and longitudinal (e.g., ac-
+celerate, stop) meta-actions to guide E2E planning, using
+a VLM. Mixture-of-experts planners branch planning into
+situation-specific experts [43, 56, 68, 72]. ARTEMIS [14]
+learns expert gating through the planning loss, so that ex-
+perts implicitly specialize to the driving context.
+Drive-
+MoE [65] classifies driving skills (e.g., merging, over-
+taking) to select experts, mitigating mode averaging.
+NaviDrive instead classifies route-driven decisions into nav-
+igation meta-actions (e.g., lane change, turn) to select ex-
+perts that handle traffic-dependent responses.
+2.4. Data Augmentation for Autonomous Driving
+DriveSuprim [66] and GTRS [38] use rotation-based view
+augmentation to make trajectory scoring robust to rare head-
+ings. RAP [13] extends training data with other agents’
+trajectories, rendering annotated 3D boxes and map poly-
+lines into camera views via lightweight rasterization. Sim-
+Scale [52] improves robustness to state deviations by learn-
+ing to plan from perturbed ego states, using photorealistic
+3DGS renderings. ReconDreamer-RL [42] modifies logged
+future trajectories with a customized generator to diversify
+ego actions (e.g., lane change, sharp turn). NaviDrive in-
+stead varies the driving conditions (i.e., ego lane and SD
+route) to augment navigation intents, each paired with its
+lane-change or turning action.
+3. NaviDrive
+3.1. Overview
+NaviDrive is an E2E autonomous driving framework that
+translates global route guidance into local trajectories by
+inferring navigation meta-actions. As shown in Figure 3,
+NaviDrive consists of three components: the Scene En-
+coder, IntentGuide, and IntentExpert. The Scene Encoder
+constructs bird’s-eye-view (BEV) features from sensor in-
+puts and SD-map information. IntentGuide infers a navi-
+gation meta-action by jointly processing the route and BEV
+features. IntentExpert generates the final trajectory using an
+expert selected by the predicted meta-action, with the Safety
+Guardrail filtering out candidates predicted to be unsafe.
+3.2. Scene Encoder
+The Scene Encoder constructs a unified BEV feature map
+from multi-view camera inputs. An image backbone [12]
+3
+
+
+Meta-Action Query
+Plan Queries
+BEV Feature
+Route Tokens
+Object Queries
+LT
+Expert
+LK
+Expert
+RLC
+Expert
+RT
+Expert
+BEV
+Cross-Attn
+Self-Attn
+FFN
+Safety Guardrail
+Safety Filtering
+Safety Head
+LT
+LLC
+RT
+RLC
+LK
+Routing
+Lane-Level Navigation Reasoning
+Confidence
+IntentGuide
+Route
+Cross-Attn
+BEV
+Cross-Attn
+FFN
+Meta-Action
+Classifier
+Meta-Action Head
+Auxiliary Perception
+3D Detection
+BEV Segmentation
+Scene Encoder
+Image 
+Encoder
+SD-map
+Fusion
+Camera images
+Multi-view & temporal
+SD map
+OSM road polylines
+BEV
+Cross-Attn
+Route
+Cross-Attn
+Self-Attn
+FFN
+Planning Decoder
+Reg. 
+Head
+Cls. 
+Head
+LLC
+Expert
+IntentExpert
+Generalist
+Expert
+Figure 3. Overall architecture of NaviDrive. The Scene Encoder fuses multi-view images and SD-map polylines into BEV features.
+IntentGuide predicts a meta-action and its confidence from the SD route and BEV features. IntentExpert generates candidate trajectories
+with the corresponding expert, or the generalist expert under low confidence. The Safety Guardrail filters out candidates predicted to be
+unsafe and selects the one with the highest imitation score.
+extracts features from each view, which are lifted into BEV
+by sampling them at projected 3D points [16].
+Learn-
+able BEV queries aggregate these sampled features through
+cross-attention, yielding a BEV feature map. SD-map in-
+formation is then injected into the BEV features, provid-
+ing road-level context for interpreting the prescribed route
+within the surrounding road layout.
+Rasterized SD-map
+polylines are encoded into a feature grid with a convolu-
+tional network, and deformable cross-attention integrates
+this grid with the BEV features. Subsequently, a temporal
+transformer fuses the resulting BEV map with those of past
+frames, applying spatial attention within each frame and
+temporal attention across frames to produce the final BEV
+feature map FBEV. Lastly, the Scene Encoder conducts 3D
+object detection and BEV segmentation using FBEV to en-
+hance the learned BEV representation.
+3.3. IntentGuide
+IntentGuide focuses on lane-level navigation reasoning,
+mapping the global route to one of five navigation meta-
+actions: left turn, left lane change, lane keeping, right lane
+change, and right turn.
+Navigation Meta-action Label Generation.
+We apply a
+rule-based procedure to HD vector maps and logged expert
+trajectories to assign each frame a meta-action label α from
+A = {LT, LLC, LK, RLC, RT}. We identify turns when
+the vehicle’s cumulative heading change at an intersection
+exceeds a threshold. For lane changes, we assign labels by
+tracking the vehicle’s lane over time and checking whether
+its lateral displacement exceeds a threshold. All remaining
+frames receive lane-keeping labels. Details are provided in
+the supplement.
+Navigation Meta-action Prediction.
+IntentGuide takes
+the SD route as an ego-centric polyline sampled at 1 m inter-
+vals over the next 120 m. We encode each non-overlapping
+group of five consecutive points into a route segment to-
+ken using a pointwise MLP followed by max pooling. In-
+tentGuide uses a transformer decoder to update a learnable
+meta-action query by applying route cross-attention to the
+route segment tokens and BEV cross-attention to FBEV.
+An MLP followed by softmax converts the resulting meta-
+action query into a probability distribution {pα}α∈A for ex-
+pert selection in IntentExpert.
+3.4. IntentExpert
+IntentExpert generates candidate trajectories using an ex-
+pert selected according to the predicted meta-action distri-
+bution. The Safety Guardrail then selects the final plan by
+filtering out candidates with collision or off-road risks and
+choosing the remaining candidate with the highest imitation
+score.
+Intent-guided Expert Selection.
+IntentExpert comprises
+five dedicated experts {Eα}α∈A and one generalist expert
+Egen. Each Eα specializes in trajectory generation for its
+corresponding meta-action α, while Egen serves as a fall-
+back when the predicted meta-action is uncertain, reducing
+reliance on a potentially incorrect prediction. We train each
+Eα only on samples labeled α, and Egen on samples from
+all meta-action categories.
+At inference, we compute a confidence score C to de-
+cide whether to use Egen as a fallback. The score quantifies
+the certainty of the navigation intent based on the predicted
+meta-action probability distribution. Inspired by Jev [54],
+4
+
+
+we define
+C = max
+(
+0, 1 −1
+Z
+X
+α∈A
+pα |ℓα −ℓα⋆|
+)
+,
+(1)
+where α⋆= arg maxα∈A pα is the most probable meta-
+action, ℓα is the directional level assigned to meta-action
+α, and Z > 0 is a normalization constant. We assign lev-
+els (ℓLT, ℓLLC, ℓLK, ℓRLC, ℓRT) = (−2, −1, 0, 1, 2). Con-
+fidence is high when probability is concentrated on a sin-
+gle meta-action and low when it is spread across multiple
+meta-actions. Confidence decreases more when probabil-
+ity is assigned to meta-actions whose levels ℓα differ more
+from ℓα⋆. We select the expert according to
+Eselected =
+(
+Eα⋆,
+C ≥τ,
+Egen,
+C < τ,
+(2)
+where τ is a confidence threshold.
+Expertized Trajectory Generation.
+Each expert consists
+of a separate planning decoder, trajectory regression head,
+and imitation classification head. To model interactions be-
+tween candidate ego motions and surrounding objects, each
+decoder adopts Sparse World Network (SWNet) [27]. We
+first initialize plan queries from predefined trajectory an-
+chors and construct one world per plan query by concate-
+nating it with the object queries. Within each world, the
+decoder updates the plan query and object queries through
+BEV cross-attention and self-attention. Each plan query
+additionally attends to route segment tokens to incorporate
+route guidance into trajectory generation. The updated plan
+and object queries are then decoded into candidate ego tra-
+jectories with classification scores and future motions of
+surrounding objects, respectively.
+Safety Guardrail.
+The Safety Guardrail adopts the ar-
+chitecture of the planning decoder but omits route cross-
+attention, as the safety targets of a trajectory depend on the
+surrounding scene rather than the prescribed route. To rea-
+son about fine-grained safety [27], the Safety Guardrail pre-
+dicts no at-fault collision (NC) and drivable area compli-
+ance (DAC) scores, along with pair-wise NC (PwNC) and
+time-wise DAC (TwDAC) scores. We filter out candidates
+if any predicted safety score falls below its corresponding
+threshold. Among the remaining candidates, we select the
+trajectory with the highest imitation score as the final plan.
+3.5. Loss Function
+NaviDrive is trained end-to-end by minimizing a weighted
+sum of task-specific losses:
+L = λdetLdet + λsegLseg + λmetaLmeta
++ λplanLplan + λmotLmot + λsafeLsafe,
+(3)
+SD route
+Redirected route
+Pseudo GT trajectory
+Goal lane
+Non-goal lane
+Ego vehicle
+(i) Lane Deviation
+(ii) Route Redirection
+Lane Change
+Turn
+Original Log Data
+3DGS Scene Reconstruction
+Lane Keeping
+Figure 4. Overview of the CFN augmentation pipeline. Lane
+Deviation and Route Redirection create lane-change and turn sce-
+narios with rendered images and pseudo-ground-truth trajectories.
+where each coefficient λ controls the contribution of its
+corresponding loss term. We use Ldet for 3D object de-
+tection and Lseg for BEV segmentation. Navigation meta-
+action prediction uses a focal loss [40], denoted by Lmeta.
+The planning objective Lplan combines trajectory regres-
+sion and imitation-score prediction losses, while Lmot su-
+pervises object-motion prediction. Finally, Lsafe covers the
+Safety Guardrail’s scene-level NC and DAC scores and fine-
+grained PwNC and TwDAC scores.
+4. Counterfactual Navigation Augmentation
+Expert driving logs are heavily dominated by lane-keeping
+scenarios, while lane changes and turns are underrepre-
+sented (see Figure 2). To address this imbalance, we pro-
+pose CFN Aug, which generates counterfactual scenarios
+grounded in the SD route. The required navigation action
+depends on the relationship between the current ego lane
+and the SD route. We exploit this relationship to generate
+counterfactual scenarios that require lane changes or alter-
+native turns. As shown in Figure 4, we realize these sce-
+narios by repositioning the ego vehicle within reconstructed
+3DGS scenes and rendering camera images from the mod-
+ified poses. Each scenario is then annotated with a naviga-
+tion meta-action label and paired with an intent-conditioned
+pseudo-ground-truth trajectory. These scenarios provide ex-
+plicit supervision for lane-level navigation reasoning.
+5
+
+
+Table 1. Closed-loop driving performance on Odyssey. Baselines are trained on navtrain and only NaviDrive additionally uses CFN
+Aug data. SafeDrive∗selects the final trajectory by imitation score after safety filtering.
+Method
+Non-reactive traffic
+Reactive traffic
+RouteDS↑
+RC
+SDC
+PLCA
+PLCS
+Pcol
+Poff
+RouteDS↑
+RC
+SDC
+PLCA
+PLCS
+Pcol
+Poff
+LTF [6]
+20.1
+99.1
+95
+57.1
+56.1
+0.43
+0.63
+23.0
+99.3
+93
+53.6
+52.6
+0.48
+0.63
+ReCogDrive [35]
+21.5
+53.5
+83
+74.4
+55.8
+0.69
+0.83
+26.3
+55.9
+84
+75.6
+56.7
+0.77
+0.83
+DiffusionDrive [39]
+35.9
+96.1
+100
+82.0
+80.5
+0.51
+0.76
+41.0
+97.6
+100
+81.2
+80.2
+0.57
+0.76
+DrivoR [29]
+36.5
+83.6
+90
+72.8
+66.0
+0.65
+0.86
+41.4
+82.9
+89
+71.8
+66.0
+0.74
+0.88
+SafeDrive [27]
+44.4
+84.7
+82
+75.0
+69.8
+0.75
+0.89
+48.9
+83.6
+79
+73.8
+69.5
+0.85
+0.89
+SafeDrive∗[27, 28]
+54.4
+93.6
+96
+76.7
+72.7
+0.74
+0.90
+56.1
+91.0
+96
+77.7
+74.1
+0.79
+0.89
+NaviDrive (Ours)
+74.4
+98.8
+100
+94.7
+93.0
+0.81
+0.97
+78.1
+98.8
+99
+93.6
+93.0
+0.86
+0.97
+Table 2. Closed-loop performance on 217 HUGSIM scenarios.
+All methods are trained on navtrain with CFN Aug data.
+HD-Score↑
+Method
+Easy
+Medium
+Hard
+Extreme
+Avg.
+DiffusionDrive
+65.0
+23.5
+9.9
+25.1
+26.5
+LTF
+67.1
+30.4
+13.2
+26.4
+30.3
+DrivoR
+65.6
+43.1
+12.1
+25.7
+34.2
+SafeDrive
+60.8
+46.5
+22.5
+22.9
+36.6
+NaviDrive (Ours)
+74.9
+49.4
+23.3
+27.0
+40.9
+Counterfactual
+Scenario
+Generation.
+We
+construct
+counterfactual navigation scenarios using two operations:
+Lane Deviation and Route Redirection, which expand su-
+pervision for lane changes and turns, respectively. When
+relocating the ego vehicle, we discard samples in which the
+relocated vehicle overlaps surrounding agents. Camera ob-
+servations at the modified ego poses are rendered from re-
+constructed 3DGS scenes [31, 32]. Details are provided in
+the supplement.
+• Lane Deviation. We define lanes compatible with the SD
+route as goal lanes and the remaining lanes as non-goal
+lanes. We shift the ego vehicle from its original goal lane
+to a non-goal lane without changing the SD route. Each
+scenario is then assigned a left or right lane-change meta-
+action based on the relative position of the goal lane.
+• Route Redirection. We change the SD route to specify
+an alternative left or right turn at an upcoming intersec-
+tion. If the current lane does not permit the new turn, we
+relocate the ego vehicle to the corresponding turn lane.
+Intent-conditioned Trajectory Generation.
+For each
+counterfactual scenario, we generate a pseudo-ground-truth
+trajectory toward a target point on the goal lane. We po-
+sition this point along the lane based on the logged ego
+progress, using PDM-Closed [9] to account for surrounding
+traffic. To keep the trajectory realistic, we take the closest
+human driving trajectory that satisfies kinematic and safety
+constraints [10]. Details are provided in the supplement.
+Table 3. Open-loop planning performance on NAVSIM. All
+methods are trained on navtrain with CFN Aug data.
+Method
+NC
+DAC
+DDC
+EP
+TTC
+LK
+EC
+EPDMS↑
+LTF
+97.7
+95.8
+99.6
+87.6
+96.8
+96.6
+86.9
+87.4
+DiffusionDrive
+97.9
+95.9
+99.5
+87.7
+97.1
+96.5
+87.1
+87.7
+SafeDrive
+98.6
+98.1
+99.3
+87.0
+98.1
+96.1
+80.4
+89.0
+DrivoR
+98.9
+98.8
+98.8
+92.3
+98.3
+94.9
+78.9
+90.5
+NaviDrive (Ours)
+99.3
+98.7
+99.8
+85.0
+98.7
+97.0
+87.3
+90.8
+5. Experiments
+5.1. Training Dataset
+We train NaviDrive on NAVSIM [3, 10, 44], which pro-
+vides real-world driving logs with 2 Hz annotations, includ-
+ing ego states, HD maps, and bounding boxes. We use the
+85k navtrain samples from the training logs and extend
+them with 65k samples generated by CFN Aug. All sam-
+ples, both real and augmented, are paired with an SD route
+generated using Odyssey’s pipeline [28] and labeled with
+one of our five navigation meta-actions.
+5.2. Benchmarks & Metrics
+Odyssey.
+Odyssey
+[28]
+provides
+100
+long-horizon
+closed-loop scenarios from nuPlan with SD-route guid-
+ance.
+RouteDS multiplies route completion (RC) by
+navigation and safety penalty factors.
+SD-route Com-
+pliance (SDC) is the percentage of rollouts entirely on
+the SD route.
+Pre-Lane Change Accuracy (PLCA) and
+Score (PLCS) assess pre-turn lane positioning over reached
+intersections and all route intersections, respectively. Pcol
+and Poff are the collision and off-road penalty factors
+averaged over scenarios, where 1 indicates no penalty. We
+report main results under both non-reactive and reactive
+traffic, and ablations under non-reactive traffic.
+HUGSIM.
+We evaluate closed-loop driving on 217 pho-
+torealistic HUGSIM [70] scenarios from the 345-scenario
+test set used in DrivoR [29], excluding Waymo scenarios
+that lack GPS data required for SD routes. We report the
+HUGSIM Driving Score (HD-Score), which scales route
+completion by NC, DAC, TTC, and COM.
+6
+
+
+Table 4. Effect of main components.
+Configuration
+RouteDS↑
+RC
+SDC PLCA PLCS Pcol
+Poff
+Baseline
+48.4
+96.9
+99
+76.5
+73.8
+0.63
+0.89
++ CFN Aug
+62.9
+98.2
+99
+92.3
+90.7
+0.71
+0.95
++ Meta-action
+58.8
+98.9
+100
+92.4
+91.9
+0.66
+0.96
++ Expert
+69.1
+97.1
+100
+92.2
+89.0
+0.78
+0.96
++ Fallback
+72.5
+97.8
+99
+94.6
+92.4
+0.80
+0.96
++ Safety Guardrail
+74.4
+98.8
+100
+94.7
+93.0
+0.81
+0.97
+Table 5. Effect of explicit lane-level navigation reasoning.
+Input
+Variant
+RouteDS↑RC SDC PLCA PLCS Pcol Poff
+Driving cmd. Command-guided
+55.3
+83.1
+76
+93.5
+79.4
+0.81 0.95
+SD route
+Learnable
+67.3
+95.6
+94
+90.6
+86.3
+0.80 0.95
+Meta-action-3
+71.2
+92.8
+99
+92.9
+88.1
+0.84 0.97
+Meta-action-5 (Ours)
+74.4
+98.8 100
+94.7
+93.0
+0.81 0.97
+Table 6. Effect of expert separation. None shares one decoder
+across all meta-actions. Latency is measured on one B200 GPU.
+Separation
+RouteDS↑RC SDC PLCA PLCS Pcol Poff Latency
+(ms)↓
+None
+66.2
+97.9
+99
+92.3
+90.7
+0.75 0.96
+73.4
+Head
+72.7
+98.7
+99
+93.0
+92.4
+0.81 0.97
+74.8
+Head + FFN
+66.2
+95.3
+97
+92.0
+89.8
+0.77 0.96
+75.8
+Decoder (Ours)
+74.4
+98.8 100
+94.7
+93.0
+0.81 0.97
+75.7
+NAVSIM.
+For open-loop evaluation, we report results on
+the navtest split (12k samples) of NAVSIM. We report
+the Extended PDM Score (EPDMS), a closed-loop-derived
+metric that assesses safety (NC, DAC, and TTC), rule com-
+pliance (DDC and TLC), ego progress (EP), lane keeping
+(LK), and comfort (HC and EC).
+5.3. Implementation Details
+NaviDrive uses a pretrained DINOv3 [49] ViT-S backbone
+to encode three 480 × 270 camera views per frame and in-
+corporates two past frames sampled at 0.5 s intervals for
+temporal fusion. The IntentExpert planning decoder uses
+256 anchors obtained by k-means clustering of navtrain
+trajectories. Both IntentGuide and the IntentExpert plan-
+ning decoder use two transformer layers. The fallback con-
+fidence threshold τ and normalization constant Z are set to
+0.7 and 1.2, respectively. We train the model end-to-end
+for 15 epochs on 8 NVIDIA B200 GPUs using AdamW,
+with a batch size of 8 per GPU and an initial learning rate
+of 1.4 × 10−4. For a fair comparison, all baselines are re-
+trained to use the same SD-route inputs and camera-only
+observations, following Odyssey [28].
+5.4. Main Results
+Results on Odyssey.
+As shown in Table 1, NaviDrive
+substantially outperforms all compared methods, achieving
+the highest RouteDS under both non-reactive and reactive
+traffic.
+Under non-reactive traffic, NaviDrive achieves a
+RouteDS of 74.4, surpassing the previous best, SafeDrive∗,
+Table 7. Comparison of augmentation methods across plan-
+ners.
+Each augmentation adds 65k samples to navtrain.
+SafeDrive∗selects by imitation score after safety filtering.
+Method
+Aug.
+RouteDS↑
+SDC
+PLCA
+PLCS
+Pcol
+Poff
+DrivoR
+–
+36.5
+90
+72.8
+66.0
+0.65
+0.86
+SimScale
+45.2
+88
+73.9
+65.7
+0.75
+0.90
+CFN Aug
+47.7
+92
+77.0
+73.8
+0.73
+0.91
+SafeDrive∗
+–
+54.4
+96
+76.7
+72.7
+0.74
+0.90
+SimScale
+62.7
+95
+81.7
+76.5
+0.79
+0.96
+CFN Aug
+64.5
+97
+90.6
+84.3
+0.79
+0.96
+NaviDrive
+–
+55.9
+96
+76.6
+67.7
+0.82
+0.91
+SimScale
+62.4
+93
+80.1
+75.0
+0.85
+0.95
+CFN Aug
+74.4
+100
+94.7
+93.0
+0.81
+0.97
+by 20.0 points. NaviDrive also delivers strong lane-level
+route-following performance, with PLCA and PLCS reach-
+ing 94.7 and 93.0, exceeding DiffusionDrive by 12.7 and
+12.5 points, respectively. These results show that NaviDrive
+effectively translates road-level route guidance into lane-
+level navigation decisions, enabling timely preparation for
+upcoming turns during long-horizon driving.
+Results on HUGSIM and NAVSIM.
+On HUGSIM,
+NaviDrive demonstrates its ability to handle diverse ad-
+versarial dynamic scenarios, achieving the highest average
+HD-Score of 40.9 and ranking first at every difficulty level
+(Table 2). NaviDrive also achieves the highest EPDMS of
+90.8 in open-loop evaluation on NAVSIM (Table 3).
+5.5. Ablation Studies
+Contribution of Main Components.
+Table 4 shows the
+contribution of each NaviDrive component. The baseline
+is trained on navtrain with a single planning decoder,
+without IntentGuide or the Safety Guardrail. CFN Aug sig-
+nificantly strengthens lane-level route following, improving
+PLCA and PLCS by 15.8 and 16.9 points, respectively. In-
+tentGuide alone does not improve RouteDS, but combin-
+ing it with IntentExpert raises RouteDS from 62.9 to 69.1,
+showing the benefit of linking navigation reasoning to lo-
+cal planning. The fallback mechanism yields a further gain
+of 3.4 RouteDS points, highlighting the importance of ac-
+counting for intent uncertainty in expert selection. Finally,
+the Safety Guardrail improves both collision and off-road
+penalty factors, increasing the final RouteDS to 74.4.
+Expert Selection Strategies.
+We investigate how to se-
+lect the appropriate trajectory expert for effective route
+following (Table 5).
+The command-guided variant uses
+rule-based left/right/straight commands for expert selection
+without SD-route input or meta-action prediction. Its low
+RouteDS of 55.3 and SDC of 76 indicate that coarse di-
+rectional commands are insufficient for reliable route fol-
+lowing. To assess explicit navigation reasoning, the learn-
+able variant trains IntentGuide to select the expert whose
+7
+
+
+(a)
+Head Separation
+Decoder Separation
+Intended
+Traj. Generation
+NaviDrive w/o CFN Aug
+(b)
+Incorrect Meta-action
+Prediction
+Correct Meta-action
+Prediction
+NaviDrive w/ CFN Aug
+Left Turn
+Left LC
+Lane Keeping
+Right LC
+Right Turn
+Intended
+Traj. Generation
+Figure 5.
+Qualitative comparison of expert separation and
+CFN Aug. (a) Visualization of predicted trajectories under head
+and decoder separation. (b) Comparison of meta-action predic-
+tions with and without CFN Aug.
+predicted trajectory is closest to the demonstration, with-
+out predicting meta-actions. This reduces RouteDS from
+74.4 to 67.3, suggesting that NaviDrive’s gains stem from
+explicit navigation reasoning rather than increased model
+capacity alone. Finally, we examine intent granularity by
+reducing the five meta-actions to three classes: left (turn or
+lane change), lane keeping, and right (turn or lane change).
+Separating these behaviors into five meta-actions improves
+RouteDS from 71.2 to 74.4 and PLCS from 88.1 to 93.0.
+This gain underscores the importance of fine-grained lane-
+level navigation reasoning.
+Extent of Expert Separation.
+We investigate how much
+of the planning network should be separated into dedicated
+experts. As shown in Table 6, separating the full decoder
+raises RouteDS from 72.7 to 74.4 compared with separat-
+ing only the planning heads, with a marginal increase in
+inference latency. Figure 5(a) further shows that head-only
+separation produces overlapping trajectories across differ-
+ent meta-actions, suggesting that the shared decoder limits
+maneuver-specific feature learning. Separating both heads
+and FFNs also fails to improve performance, underscoring
+the benefit of allowing each expert to learn its own decoding
+representations.
+Left Turn
+Left LC
+Lane Keeping
+Right LC
+Right Turn
+SD Route
+Fallback
+(b)
+Fallback
+Fallback
+Confidence = 0.58
+Confidence = 0.58
+Lane Keeping P = 0.75
+Left Turn
+P = 0.25
+Left LC
+P = 0.50
+Lane Keeping P = 0.50
+Human
+DiffusionDrive
+SafeDrive
+Ours (NaviDrive)
+Past trajectory
+Future trajectory
+Goal lane
+Non-goal lane
+Lane Change
+Lane Change
+Fail
+Lane Change
+Lane Change
+Fail
+(a)
+Figure 6. Qualitative results of NaviDrive. (a) Comparison of
+pre-lane-change behavior before an upcoming right turn across
+driving methods. (b) Visualization of generalist fallback under un-
+certain meta-action predictions.
+Augmentation across Planners.
+We test whether CFN
+Aug also improves navigation performance in planners
+other than NaviDrive and compare CFN Aug with Sim-
+Scale [52] (Table 7).
+CFN Aug outperforms SimScale
+across the three planners, with the largest RouteDS margin
+of 12.0 points on NaviDrive, suggesting that NaviDrive’s
+intent-guided architecture benefits particularly from the ad-
+ditional lane-change and turning demonstrations. This ben-
+efit is also reflected in Figure 5(b), where CFN Aug stabi-
+lizes meta-action predictions along a straight road, reducing
+oscillations between lane keeping and lane changes.
+5.6. Qualitative Results
+Figure 6(a) shows a pre-lane change before a right turn:
+like the human driver, NaviDrive reasons that the turn re-
+quires the goal lane and changes lanes early, whereas Dif-
+fusionDrive and SafeDrive stay in a non-goal lane. Fig-
+ure 6(b) illustrates the effectiveness of the fallback mech-
+anism, where low confidence under uncertain meta-action
+predictions triggers a switch to the generalist expert, allow-
+ing NaviDrive to follow the SD route where the most prob-
+able dedicated expert fails.
+8
+
+
+6. Conclusion
+We presented NaviDrive, which closes the gap between
+road-level SD routes and the lane-level maneuvers they re-
+quire. Rather than leaving the lane-level decision implicit
+in trajectory imitation, NaviDrive explicitly reasons about
+navigation intent and delegates its execution to a dedicated
+trajectory expert. Counterfactual Navigation Augmentation
+addresses the data imbalance by rendering lane changes
+and turns that are underrepresented in real-world driving
+logs. As a result, NaviDrive achieves SOTA performance
+on Odyssey and NAVSIM, demonstrating enhanced naviga-
+tion capabilities through explicit lane-level reasoning.
+LLM Usage Statement
+We used LLM-based assistants (Claude and ChatGPT)
+for editing and grammar correction of the manuscript
+text, and for searching and summarizing related literature.
+Figures 1 and 2 were created with Claude (Anthropic),
+and the authors verified their technical accuracy. We also
+used Claude Code (Anthropic) as a coding assistant to
+implement and debug parts of the training and evaluation
+code, write experiment scripts, and run and monitor
+experiments; all methods and experiments were designed
+by the authors, who reviewed the code and verified the
+results. All technical content, claims, and citations were
+written or verified by the authors against the original papers.
+References
+[1] Alexander Amini, Guy Rosman, Sertac Karaman, and
+Daniela Rus. Variational end-to-end navigation and local-
+ization. In IEEE International Conference on Robotics and
+Automation, pages 8958–8964, 2019. 2, 3
+[2] Holger Caesar, Varun Bankiti, Alex H. Lang, Sourabh Vora,
+Venice Erin Liong, Qiang Xu, Anush Krishnan, Yu Pan, Gi-
+ancarlo Baldan, and Oscar Beijbom.
+nuScenes: A multi-
+modal dataset for autonomous driving. In Proceedings of
+the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition, pages 11621–11631, 2020. 2
+[3] Holger Caesar, Juraj Kabzan, Kok Seang Tan, Whye Kit
+Fong, Eric Wolff, Alex Lang, Luke Fletcher, Oscar Beijbom,
+and Sammy Omari. nuPlan: A closed-loop ML-based plan-
+ning benchmark for autonomous vehicles.
+arXiv preprint
+arXiv:2106.11810, 2021. 6
+[4] Wei Cao, Marcel Hallgarten, Tianyu Li, Daniel Dauner,
+Xunjiang Gu, Caojun Wang, Yakov Miron, Marco Aiello,
+Hongyang Li, Igor Gilitschenski, Boris Ivanovic, Marco
+Pavone, Andreas Geiger, and Kashyap Chitta.
+Pseudo-
+simulation for autonomous driving.
+In Proceedings of
+The 9th Conference on Robot Learning, pages 4709–4722.
+PMLR, 2025. 13
+[5] Zhili Chen, Maosheng Ye, Shuangjie Xu, Tongyi Cao, and
+Qifeng Chen. PPAD: Iterative interactions of prediction and
+planning for end-to-end autonomous driving. In Proceedings
+of the European Conference on Computer Vision, pages 239–
+256, 2024. 1
+[6] Kashyap Chitta, Aditya Prakash, Bernhard Jaeger, Zehao Yu,
+Katrin Renz, and Andreas Geiger.
+TransFuser: Imitation
+with transformer-based sensor fusion for autonomous driv-
+ing. IEEE Transactions on Pattern Analysis and Machine
+Intelligence, 45(11):12878–12895, 2023. 3, 6
+[7] Sehwan Choi, Jungho Kim, Junyong Yun, and Jun Won
+Choi. R-Pred: Two-stage motion prediction via tube-query
+attention-based trajectory refinement. In Proceedings of the
+IEEE/CVF International Conference on Computer Vision,
+pages 8525–8535, 2023. 1
+[8] Erfei Cui, Wenhai Wang, Zhiqi Li, Jiangwei Xie, Haom-
+ing Zou, Hanming Deng, Gen Luo, Lewei Lu, Xizhou Zhu,
+and Jifeng Dai.
+DriveMLM: Aligning multi-modal large
+language models with behavioral planning states for au-
+tonomous driving. Visual Intelligence, 3:22, 2025. 3
+[9] Daniel Dauner, Marcel Hallgarten, Andreas Geiger, and
+Kashyap Chitta. Parting with misconceptions about learning-
+based vehicle motion planning.
+In Conference on Robot
+Learning, pages 1268–1281. PMLR, 2023. 1, 6, 14
+[10] Daniel Dauner, Marcel Hallgarten, Tianyu Li, Xinshuo
+Weng, Zhiyu Huang, Zetong Yang, Hongyang Li, Igor
+Gilitschenski, Boris Ivanovic, Marco Pavone, Andreas
+Geiger, and Kashyap Chitta.
+NAVSIM: Data-driven non-
+reactive autonomous vehicle simulation and benchmarking.
+In Advances in Neural Information Processing Systems,
+pages 28706–28719, 2024. 2, 3, 6, 14, 15
+[11] Alexey Dosovitskiy, German Ros, Felipe Codevilla, Antonio
+Lopez, and Vladlen Koltun. CARLA: An open urban driving
+simulator. In Conference on Robot Learning, pages 1–16.
+PMLR, 2017. 2
+[12] Alexey Dosovitskiy, Lucas Beyer, Alexander Kolesnikov,
+Dirk Weissenborn, Xiaohua Zhai, Thomas Unterthiner,
+Mostafa Dehghani, Matthias Minderer, Georg Heigold, Syl-
+vain Gelly, Jakob Uszkoreit, and Neil Houlsby. An image is
+worth 16x16 words: Transformers for image recognition at
+scale. In International Conference on Learning Representa-
+tions, 2021. 3, 14
+[13] Lan Feng, Yang Gao, ´Eloi Zablocki, Quanyi Li, Wuyang Li,
+Sichao Liu, Matthieu Cord, and Alexandre Alahi.
+RAP:
+3D rasterization augmented end-to-end planning.
+In In-
+ternational Conference on Learning Representations, pages
+37722–37737, 2026. 3
+[14] Renju Feng, Ning Xi, Duanfeng Chu, Rukang Wang, Zejian
+Deng, Anzheng Wang, Liping Lu, Jinxiang Wang, and Yan-
+jun Huang.
+ARTEMIS: Autoregressive end-to-end trajec-
+tory planning with mixture of experts for autonomous driv-
+ing. IEEE Robotics and Automation Letters, 11(1):226–233,
+2026. 3
+[15] Ke Guo, Haochen Liu, Xiaojun Wu, Jia Pan, and Chen Lv.
+iPad: Iterative proposal-centric end-to-end autonomous driv-
+ing. IEEE Robotics and Automation Letters, 11(10):11142–
+11149, 2026. 1
+[16] Adam W. Harley, Zhaoyuan Fang, Jie Li, Rares Ambrus,
+and Katerina Fragkiadaki. Simple-BEV: What really mat-
+ters for multi-sensor BEV perception? In IEEE International
+9
+
+
+Conference on Robotics and Automation, pages 2759–2765,
+2023. 4
+[17] Simon Hecker, Dengxin Dai, and Luc Van Gool. End-to-end
+learning of driving models with surround-view cameras and
+route planners. In Proceedings of the European Conference
+on Computer Vision, pages 449–468, 2018. 2, 3
+[18] Dan Hendrycks and Kevin Gimpel. A baseline for detect-
+ing misclassified and out-of-distribution examples in neural
+networks. In International Conference on Learning Repre-
+sentations (ICLR), 2017. 15
+[19] Yihan Hu, Jiazhi Yang, Li Chen, Keyu Li, Chonghao Sima,
+Xizhou Zhu, Siqi Chai, Senyao Du, Tianwei Lin, Wenhai
+Wang, Lewei Lu, Xiaosong Jia, Qiang Liu, Jifeng Dai, Yu
+Qiao, and Hongyang Li. Planning-oriented autonomous driv-
+ing. In Proceedings of the IEEE/CVF Conference on Com-
+puter Vision and Pattern Recognition, pages 17853–17862,
+2023. 1, 3
+[20] Zhihua Hua, Junli Wang, Pengfei Li, Qihao Jin, Bo Zhang,
+Kehua Sheng, Yilun Chen, Zhongxue Gan, and Wenchao
+Ding.
+Unveiling the surprising efficacy of navigation un-
+derstanding in end-to-end autonomous driving. In IEEE In-
+ternational Conference on Robotics and Automation, pages
+10227–10234, 2026. 2, 3
+[21] Bernhard Jaeger, Kashyap Chitta, and Andreas Geiger. Hid-
+den biases of end-to-end driving models.
+In Proceedings
+of the IEEE/CVF International Conference on Computer Vi-
+sion, pages 8240–8249, 2023. 3
+[22] Xiaosong Jia, Zhenjie Yang, Qifeng Li, Zhiyuan Zhang, and
+Junchi Yan.
+Bench2Drive: Towards multi-ability bench-
+marking of closed-loop end-to-end autonomous driving. In
+Advances in Neural Information Processing Systems, pages
+819–844, 2024. 2
+[23] Xiaosong Jia, Junqi You, Zhiyuan Zhang, and Junchi Yan.
+DriveTransformer: Unified transformer for scalable end-to-
+end autonomous driving.
+In International Conference on
+Learning Representations, pages 67227–67243, 2025. 1, 3
+[24] Bo Jiang, Shaoyu Chen, Qing Xu, Bencheng Liao, Jiajie
+Chen, Helong Zhou, Qian Zhang, Wenyu Liu, Chang Huang,
+and Xinggang Wang.
+VAD: Vectorized scene representa-
+tion for efficient autonomous driving. In Proceedings of the
+IEEE/CVF International Conference on Computer Vision,
+pages 8340–8350, 2023. 1, 3
+[25] Bo Jiang, Shaoyu Chen, Bencheng Liao, Xingyu Zhang, Wei
+Yin, Qian Zhang, Chang Huang, Wenyu Liu, and Xinggang
+Wang. Senna: Bridging large vision-language models and
+end-to-end autonomous driving.
+International Journal of
+Computer Vision, 134:407, 2026. 3
+[26] Bernhard Kerbl, Georgios Kopanas, Thomas Leimk¨uhler,
+and George Drettakis. 3D Gaussian splatting for real-time
+radiance field rendering. ACM Transactions on Graphics, 42
+(4):139:1–139:14, 2023. 2
+[27] Jungho Kim, Jiyong Oh, Seunghoon Yu, Hongjae Shin,
+Donghyuk Kwak, and Jun Won Choi.
+SafeDrive: Fine-
+grained safety reasoning for end-to-end driving in a sparse
+world. In Proceedings of the IEEE/CVF Conference on Com-
+puter Vision and Pattern Recognition, pages 24854–24864,
+2026. 1, 3, 5, 6, 18
+[28] Jungho Kim, Hongjae Shin, Seunghoon Yu, Heecheol Yoo,
+Myeongjun Kim, Jiyong Oh, Donghyuk Kwak, Seunghyeop
+Nam, Haesung Oh, Hyunju Kim, Hyungchan Cho, Jaehyun
+Park, Soo Won Seo, and Jun Won Choi. Odyssey: A closed-
+loop benchmark for long-horizon real-world driving with ex-
+plicit navigation routes. arXiv preprint arXiv:2610.06469,
+2026. 2, 3, 6, 7
+[29] Ellington Kirby, Alexandre Boulch, Yihong Xu, Yuan Yin,
+Gilles Puy, ´Eloi Zablocki, Andrei Bursuc, Spyros Gidaris,
+Renaud Marlet, Florent Bartoccioni, Anh-Quan Cao, Nermin
+Samet, Tuan-Hung Vu, and Matthieu Cord. Driving on reg-
+isters. In Proceedings of the IEEE/CVF Conference on Com-
+puter Vision and Pattern Recognition, pages 32058–32069,
+2026. 1, 3, 6, 19, 20
+[30] Balaji Lakshminarayanan, Alexander Pritzel, and Charles
+Blundell.
+Simple and scalable predictive uncertainty esti-
+mation using deep ensembles. In Advances in Neural Infor-
+mation Processing Systems (NeurIPS), 2017. 15
+[31] Tianyu
+Li,
+Yihang
+Qiu,
+Zhenhua
+Wu,
+Carl
+Lind-
+str¨om, Peng Su, Matthias Nießner, and Hongyang Li.
+MTGS: Multi-traversal Gaussian splatting. arXiv preprint
+arXiv:2503.12552, 2025. 2, 6
+[32] Tianyu Li, Li Chen, Caojun Wang, Haochen Liu, Kashyap
+Chitta, Zhenjie Yang, Yuhang Lu, Naisheng Ye, Yihang Qiu,
+Yufei Wang, Luoxi Zou, Jiaxin Peng, Jin Pan, Zhaoyu Su,
+Andrei Bursuc, Shengbo Eben Li, Andreas Geiger, Peng
+Su, and Hongyang Li.
+World Engine: Towards the era
+of post-training for autonomous driving.
+arXiv preprint
+arXiv:2606.19836, 2026. 6
+[33] Yanghao Li, Hanzi Mao, Ross Girshick, and Kaiming He.
+Exploring plain vision transformer backbones for object de-
+tection. In European Conference on Computer Vision, pages
+280–296, 2022. 14
+[34] Yingyan Li, Yuqi Wang, Yang Liu, Jiawei He, Lue Fan,
+and Zhaoxiang Zhang. End-to-end driving with online tra-
+jectory evaluation via BEV world model.
+In Proceedings
+of the IEEE/CVF International Conference on Computer Vi-
+sion, pages 27137–27146, 2025. 1, 3
+[35] Yongkang Li, Kaixin Xiong, Xiangyu Guo, Fang Li, Sixu
+Yan, Gangwei Xu, Lijun Zhou, Long Chen, Haiyang Sun,
+Bing Wang, Kun Ma, Guang Chen, Hangjun Ye, Wenyu
+Liu, and Xinggang Wang. ReCogDrive: A reinforced cog-
+nitive framework for end-to-end autonomous driving. In In-
+ternational Conference on Learning Representations, pages
+157518–157556, 2026. 1, 3, 6
+[36] Zhiqi Li, Wenhai Wang, Hongyang Li, Enze Xie, Chong-
+hao Sima, Tong Lu, Yu Qiao, and Jifeng Dai. BEVFormer:
+Learning bird’s-eye-view representation from multi-camera
+images via spatiotemporal transformers. In Proceedings of
+the European Conference on Computer Vision, pages 1–18,
+2022. 1
+[37] Zhenxin Li, Kailin Li, Shihao Wang, Shiyi Lan, Zhiding Yu,
+Yishen Ji, Zhiqi Li, Ziyue Zhu, Jan Kautz, Zuxuan Wu, Yu-
+Gang Jiang, and Jose M. Alvarez. Hydra-MDP: End-to-end
+multimodal planning with multi-target Hydra-Distillation.
+arXiv preprint arXiv:2406.06978, 2024. 1, 3
+[38] Zhenxin Li, Wenhao Yao, Zi Wang, Xinglong Sun, Joshua
+Chen, Nadine Chang, Maying Shen, Zuxuan Wu, Shiyi
+10
+
+
+Lan, and Jose M. Alvarez.
+Generalized trajectory scor-
+ing for end-to-end multimodal planning.
+arXiv preprint
+arXiv:2506.06664, 2025. 1, 3
+[39] Bencheng Liao, Shaoyu Chen, Haoran Yin, Bo Jiang, Cheng
+Wang, Sixu Yan, Xinbang Zhang, Xiangyu Li, Ying Zhang,
+Qian Zhang, and Xinggang Wang. DiffusionDrive: Trun-
+cated diffusion model for end-to-end autonomous driving. In
+Proceedings of the IEEE/CVF Conference on Computer Vi-
+sion and Pattern Recognition, pages 12037–12047, 2025. 3,
+6, 18
+[40] Tsung-Yi Lin, Priya Goyal, Ross Girshick, Kaiming He,
+and Piotr Doll´ar. Focal loss for dense object detection. In
+Proceedings of the IEEE/CVF International Conference on
+Computer Vision, pages 2980–2988, 2017. 5, 14
+[41] Paul Newson and John Krumm. Hidden Markov map match-
+ing through noise and sparseness. In Proceedings of the 17th
+ACM SIGSPATIAL International Conference on Advances in
+Geographic Information Systems, pages 336–343, 2009. 13
+[42] Chaojun Ni, Guosheng Zhao, Xiaofeng Wang, Zheng Zhu,
+Wenkang Qin, Xinze Chen, Guanghong Jia, Guan Huang,
+and Wenjun Mei. ReconDreamer-RL: Enhancing reinforce-
+ment learning via diffusion-based reconstruction.
+In Pro-
+ceedings of the European Conference on Computer Vision,
+2026. 3
+[43] Eshed Ohn-Bar, Aditya Prakash, Aseem Behl, Kashyap
+Chitta, and Andreas Geiger.
+Learning situational driving.
+In Proceedings of the IEEE/CVF Conference on Computer
+Vision and Pattern Recognition, pages 11293–11302, 2020.
+3
+[44] OpenScene Contributors.
+OpenScene: The largest up-to-
+date 3D occupancy prediction benchmark in autonomous
+driving.
+https://github.com/OpenDriveLab/
+OpenScene, 2023. 2, 6, 14
+[45] Teddy Ort, Krishna Murthy, Rohan Banerjee, Sai Krishna
+Gottipati, Dhaivat Bhatt, Igor Gilitschenski, Liam Paull, and
+Daniela Rus. MapLite: Autonomous intersection navigation
+without a detailed prior map. IEEE Robotics and Automation
+Letters, 5(2):556–563, 2020. 2, 3
+[46] Qucheng Peng, Chen Bai, Guoxiang Zhang, Bo Xu, Xiao-
+tong Liu, Xiaoyin Zheng, Chen Chen, and Cheng Lu. Nav-
+igScene: Bridging local perception and global navigation for
+beyond-visual-range autonomous driving.
+In Proceedings
+of the ACM International Conference on Multimedia, pages
+4193–4202, 2025. 2, 3
+[47] Shaoshuai Shi, Li Jiang, Dengxin Dai, and Bernt Schiele.
+Motion transformer with global intention localization and lo-
+cal movement refinement. In Advances in Neural Informa-
+tion Processing Systems, pages 6531–6543, 2022. 1
+[48] Chonghao Sima, Katrin Renz, Kashyap Chitta, Li Chen,
+Hanxue Zhang, Chengen Xie, Jens Beißwenger, Ping Luo,
+Andreas Geiger, and Hongyang Li. DriveLM: Driving with
+graph visual question answering. In Proceedings of the Eu-
+ropean Conference on Computer Vision, 2024. 3
+[49] Oriane Sim´eoni, Huy V. Vo, Maximilian Seitzer, Federico
+Baldassarre, Maxime Oquab, Cijo Jose, Vasil Khalidov,
+Marc Szafraniec, Seungeun Yi, Micha¨el Ramamonjisoa,
+Francisco Massa, Daniel Haziza, Luca Wehrstedt, Jianyuan
+Wang, Timoth´ee Darcet, Th´eo Moutakanni, Leonel Sentana,
+Claire Roberts, Andrea Vedaldi, Jamie Tolan, John Brandt,
+Camille Couprie, Julien Mairal, Herv´e J´egou, Patrick La-
+batut, and Piotr Bojanowski.
+DINOv3.
+arXiv preprint
+arXiv:2508.10104, 2025. 7, 14
+[50] Pei Sun, Henrik Kretzschmar, Xerxes Dotiwalla, Aurelien
+Chouard, Vijaysai Patnaik, Paul Tsui, James Guo, Yin Zhou,
+Yuning Chai, Benjamin Caine, Vijay Vasudevan, Wei Han,
+Jiquan Ngiam, Hang Zhao, Aleksei Timofeev, Scott Et-
+tinger, Maxim Krivokon, Amy Gao, Aditya Joshi, Yu Zhang,
+Jonathon Shlens, Zhifeng Chen, and Dragomir Anguelov.
+Scalability in perception for autonomous driving: Waymo
+Open Dataset. In Proceedings of the IEEE/CVF Conference
+on Computer Vision and Pattern Recognition, pages 2446–
+2454, 2020. 2
+[51] Wenchao Sun, Xuewu Lin, Yining Shi, Chuang Zhang,
+Haoran Wu, and Sifa Zheng.
+SparseDrive:
+End-to-end
+autonomous driving via sparse scene representation.
+In
+IEEE International Conference on Robotics and Automation,
+pages 8795–8801, 2025. 1, 3
+[52] Haochen Tian, Tianyu Li, Haochen Liu, Jiazhi Yang, Yihang
+Qiu, Guang Li, Junli Wang, Yinfeng Gao, Zhang Zhang,
+Liang Wang, Hangjun Ye, Long Chen, and Hongyang Li.
+SimScale: Learning to drive via real-world simulation at
+scale. In Proceedings of the IEEE/CVF Conference on Com-
+puter Vision and Pattern Recognition, pages 36365–36374,
+2026. 2, 3, 8
+[53] Xiaoyu Tian, Junru Gu, Bailin Li, Yicheng Liu, Yang Wang,
+Zhiyong Zhao, Kun Zhan, Peng Jia, Xianpeng Lang, and
+Hang Zhao. DriveVLM: The convergence of autonomous
+driving and large vision-language models. In Conference on
+Robot Learning, pages 4698–4726. PMLR, 2024. 3
+[54] TypeSafe.
+Jev:
+Confidence.
+https : / / docs .
+typesafe.ai/confidence, 2026.
+Accessed: 2026-
+11-11. 2, 4
+[55] Sviatoslav Voloshyn, Bruno K. W. Martens, Wangxin Liu,
+Jakob Vink˚as, and Junsheng Fu.
+SD-RouteFusion: Ego-
+trajectory prediction with SD-map route conditioning. In In-
+ternational Conference on Information Fusion, pages 1–9,
+2026. 2, 3
+[56] Chi Wan, Yixin Cui, Jiatong Du, Shuo Yang, Yulong
+Bai, Peng Yi, Nan Li, and Yanjun Huang.
+GEMI-
+NUS: Dual-aware global and scene-adaptive mixture-of-
+experts for end-to-end autonomous driving. arXiv preprint
+arXiv:2507.14456, 2025. 3
+[57] Jiaxu Wan, Xu Wang, Mengwei Xie, Xinyuan Chang, Xin-
+ran Liu, Zheng Pan, Mu Xu, Hong Zhang, Ding Yuan, and
+Yifan Yang. Online navigation refinement: Achieving lane-
+level guidance by associating standard-definition and online
+perception maps. In International Conference on Learning
+Representations, pages 84672–84707, 2026. 2, 3
+[58] Yue Wang, Vitor Campagnolo Guizilini, Tianyuan Zhang,
+Yilun Wang, Hang Zhao, and Justin Solomon. DETR3D:
+3D object detection from multi-view images via 3D-to-2D
+queries. In Conference on Robot Learning, pages 180–191.
+PMLR, 2022. 1
+[59] Xinshuo Weng, Boris Ivanovic, Yan Wang, Yue Wang,
+and Marco Pavone.
+PARA-Drive: Parallelized architec-
+11
+
+
+ture for real-time autonomous driving.
+In Proceedings of
+the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition, pages 15449–15458, 2024. 1, 3
+[60] Benjamin Wilson, William Qi, Tanmay Agarwal, John Lam-
+bert, Jagjeet Singh, Siddhesh Khandelwal, Bowen Pan, Rat-
+nesh Kumar, Andrew Hartnett, Jhony Kaesemodel Pontes,
+Deva Ramanan, Peter Carr, and James Hays. Argoverse 2:
+Next generation datasets for self-driving perception and fore-
+casting. In Proceedings of the Neural Information Process-
+ing Systems Track on Datasets and Benchmarks, 2021. 2
+[61] Penghao Wu, Xiaosong Jia, Li Chen, Junchi Yan, Hongyang
+Li, and Yu Qiao. Trajectory-guided control prediction for
+end-to-end autonomous driving: A simple yet strong base-
+line. In Advances in Neural Information Processing Systems,
+pages 6119–6132, 2022. 3
+[62] Pengchuan Xiao, Zhenlei Shao, Steven Hao, Zishuo Zhang,
+Xiaolin Chai, Judy Jiao, Zesong Li, Jian Wu, Kai Sun, Kun
+Jiang, Yunlong Wang, and Diange Yang.
+PandaSet: Ad-
+vanced sensor suite dataset for autonomous driving. In IEEE
+International Intelligent Transportation Systems Conference,
+pages 3095–3101, 2021. 2
+[63] Runsheng Xu, Hubert Lin, Wonseok Jeon, Hao Feng, Yu-
+liang Zou, Liting Sun, John Gorman, Ekaterina Tolstaya,
+Sarah Tang, Brandyn White, Ben Sapp, Mingxing Tan, Jyh-
+Jing Hwang, and Dragomir Anguelov. WOD-E2E: Waymo
+Open Dataset for end-to-end driving in challenging long-tail
+scenarios. In Proceedings of the IEEE/CVF Conference on
+Computer Vision and Pattern Recognition, 2026. 2
+[64] Pengxuan Yang, Ben Lu, Zhongpu Xia, Chao Han, Yin-
+feng Gao, Teng Zhang, Kun Zhan, Xianpeng Lang, Yupeng
+Zheng, and Qichao Zhang. WorldRFT: Latent world model
+planning with reinforcement fine-tuning for autonomous
+driving. In Proceedings of the AAAI Conference on Artifi-
+cial Intelligence, pages 11649–11657, 2026. 1, 3
+[65] Zhenjie Yang, Yilin Chai, Xiaosong Jia, Qifeng Li, Yuqian
+Shao, Xuekai Zhu, Haisheng Su, and Junchi Yan. DriveMoE:
+Mixture-of-experts for vision-language-action model in end-
+to-end autonomous driving. In Proceedings of the IEEE/CVF
+Conference on Computer Vision and Pattern Recognition,
+pages 10678–10688, 2026. 3
+[66] Wenhao Yao, Zhenxin Li, Shiyi Lan, Zi Wang, Xinglong
+Sun, Jose M. Alvarez, and Zuxuan Wu. DriveSuprim: To-
+wards precise trajectory selection for end-to-end planning.
+In Proceedings of the AAAI Conference on Artificial Intelli-
+gence, pages 11910–11918, 2026. 1, 3
+[67] Yuqi Ye, Zijian Zhang, Junhong Lin, Shangkun Sun, Chang-
+hao Peng, and Wei Gao.
+AutoDrive-P3: Unified chain
+of perception-prediction-planning thought via reinforcement
+fine-tuning. In International Conference on Learning Repre-
+sentations, 2026. 1
+[68] Junyong Yun, Jungho Kim, ByungHyun Lee, Dongyoung
+Lee, Sehwan Choi, Seunghyeop Nam, Kichun Jo, and
+Jun Won Choi. CarPLAN: Context-adaptive and robust plan-
+ning with dynamic scene awareness for autonomous driving.
+arXiv preprint arXiv:2603.12607, 2026. 1, 3
+[69] Weicheng Zheng, Yixin Huang, Qiao Sun, Derun Li,
+and Hang Zhao.
+DriveMA: Driving vision-language-
+action models with verifiable meta-actions. arXiv preprint
+arXiv:2605.31271, 2026. 3
+[70] Hongyu Zhou, Longzhong Lin, Jiabao Wang, Yichong Lu,
+Dongfeng Bai, Bingbing Liu, Yue Wang, Andreas Geiger,
+and Yiyi Liao. HUGSIM: A real-time, photo-realistic and
+closed-loop simulator for autonomous driving. IEEE Trans-
+actions on Pattern Analysis and Machine Intelligence, 48(4):
+4673–4691, 2026. 2, 6, 13
+[71] Zewei Zhou, Tianhui Cai, Seth Z. Zhao, Yun Zhang, Zhiyu
+Huang, Bolei Zhou, and Jiaqi Ma.
+AutoVLA: A vision-
+language-action model for end-to-end autonomous driving
+with adaptive reasoning and reinforcement fine-tuning. In
+Advances in Neural Information Processing Systems, 2025.
+2, 3
+[72] Hongbiao Zhu, Liulong Ma, Xian Wu, Xin Deng, and Xi-
+aoyao Liang.
+Scene-adaptive motion planning with ex-
+plicit mixture of experts and interaction-oriented optimiza-
+tion. arXiv preprint arXiv:2505.12311, 2025. 3
+[73] Jialv Zou, Shaoyu Chen, Bencheng Liao, Zhiyu Zheng, Yue-
+hao Song, Lefei Zhang, Qian Zhang, Wenyu Liu, and Xing-
+gang Wang.
+DiffusionDriveV2: Reinforcement learning-
+constrained truncated diffusion modeling in end-to-end au-
+tonomous driving. arXiv preprint arXiv:2512.07745, 2025.
+2, 3
+12
+
+
+Supplementary Materials for NaviDrive
+Contents
+A Metric Definitions and Model Details . . . . . . . . . . . . . . . . . . 13
+A.1 Odyssey Metrics . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 13
+A.2 HUGSIM Metric . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 13
+A.3 NAVSIM Metric . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 13
+A.4 Architecture and Training Details . . . . . . . . . . . . . . . . . . . . 14
+B Navigation Supervision and Augmentation . . . . . . . . . . . . . 14
+B.1 Navigation Meta-Action Labels. . . . . . . . . . . . . . . . . . . . . .14
+B.2 Counterfactual Navigation Augmentation . . . . . . . . . . . . . 14
+C Additional Analyses . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 14
+C.1 Extended Ablation Studies . . . . . . . . . . . . . . . . . . . . . . . . . . 14
+C.2 Extended Qualitative Results . . . . . . . . . . . . . . . . . . . . . . . . 15
+A. Metric Definitions and Model Details
+A.1. Odyssey Metrics
+SD-route Compliance (SDC). We map-match the exe-
+cuted trajectory to the road network using a hidden Markov
+model [41]. SDC is the percentage of rollouts that remain
+entirely on the designated SD route:
+SDC = 100
+N
+N
+X
+i=1
+ci,
+(4)
+where ci = 1 only if every matched road segment in rollout
+i belongs to the route.
+Pre-Lane Change Accuracy and Score (PLCA/PLCS).
+At each evaluated intersection, lane preparation receives
+sij = 1 if the ego remains in a route-compatible lane over
+the final 10 m before the stop line, 0.5 if it enters such a lane
+within that interval, and 0 otherwise. Both positive scores
+require crossing the stop line in a compatible lane. Let Ii
+be the evaluated intersections on route i and Ei ⊆Ii those
+encountered in the rollout. Then
+PLCA = 100
+P
+i
+P
+j∈Ei sij
+P
+i |Ei|
+,
+PLCS = 100
+P
+i
+P
+j∈Ei sij
+P
+i |Ii|
+.
+(5)
+PLCS additionally penalizes intersections not reached.
+Evaluation intersections are selected where the logged
+driver remains in a route-compatible lane over the final
+10 m.
+RouteDS. RouteDS combines SD-route completion with
+navigation and safety penalties:
+RouteDS = 100
+N
+N
+X
+i=1
+RCSD
+i
+PPLC,iPSD,iPcol,iPoff,iPTL,i,
+(6)
+Table 8. Odyssey RouteDS penalties. Factors are multiplied for
+repeated violations.
+Factor
+Value / penalty
+PPLC
+×0.9 (s = 0.5); ×0.7 (s = 0)
+PSD
+0 if off-route; 1 otherwise
+Pcol
+×0.5 pedestrian; ×0.6 vehicle/bicycle
+Poff
+1 −Doff/Dtotal
+PTL
+×0.7 per red-light violation
+where N is the number of rollouts and RCSD
+i
+is the route
+completion before the first route deviation. The penalties
+P cover pre-lane changes (PLC), route deviation (SD), at-
+fault collisions (col), off-road or wrong-way travel (off), and
+traffic-light violations (TL), as defined in Table 8. Doff and
+Dtotal are the off-road or wrong-way distance and the total
+traveled distance. Unreached intersections incur no PPLC
+penalty. A rollout ends at the destination, after 200 s, or
+after deviating more than 30 m from the route.
+A.2. HUGSIM Metric
+The HUGSIM [70] Driving Score (HD-Score) averages
+frame-wise safety and comfort scores, weighted by route
+completion Rc:
+HD-Score = Rc
+T
+T
+X
+t=1
+NCtDACt
+5TTCt + 2COMt
+7
+, (7)
+where T is the number of frames, and NC, DAC, TTC, and
+COM denote no collision, drivable area compliance, time
+to collision, and comfort. NC and TTC also consider colli-
+sions with static background objects.
+A.3. NAVSIM Metric
+The Extended PDM Score (EPDMS) [4] multiplies rule-
+compliance scores by a weighted average of progress,
+safety, and comfort scores:
+EPDMS =
+ Y
+m∈P
+esm
+! P
+m∈W wmesm
+P
+m∈W wm
+,
+(8)
+where P
+=
+{NC, DAC, DDC, TLC} and W
+=
+{EP, TTC, LK, HC, EC}. DDC, TLC, EP, LK, HC, and
+EC denote driving direction compliance, traffic light com-
+pliance, ego progress, lane keeping, history comfort, and
+extended comfort. We use wEP = wTTC = 5 and wLK =
+wHC = wEC = 2. Human-reference filtering sets esm = 1
+when the human score is zero and otherwise uses the pre-
+dicted score.
+13
+
+
+A.4. Architecture and Training Details
+Image inputs are padded to 480 × 272 and encoded by DI-
+NOv3 [49] ViT-S/16 [12]. A ViTDet-style [33] pyramid
+produces four 256-channel feature maps. The BEV cov-
+ers 64 × 64 m at 1 m resolution; three temporally aligned
+BEV frames are fused with four transformer blocks. Intent-
+Guide applies focal loss [40] (γ = 2) to the output of each
+of its two decoder layers. Dedicated and generalist experts
+are trained with the planning and motion losses, which are
+weighted equally. The Safety Guardrail is trained to predict
+NC, PwNC, DAC, and TwDAC scores using PDM-derived
+targets [10]. At inference, a candidate trajectory is rejected
+when its predicted NC or PwNC falls below 0.92 or its pre-
+dicted DAC or TwDAC falls below 0.1. If all candidates are
+rejected, safety filtering is bypassed.
+B. Navigation Supervision and Augmentation
+B.1. Navigation Meta-Action Labels
+We define five meta-actions (left/right turn, left/right
+lane change, lane keeping) and generate labels for 1,310
+trainval logs [44]. Each maneuver is identified from
+the ego trajectory and the lane occupied by the ego vehicle
+in each frame as follows.
+• Turn. A heading change of at least 25◦is required to-
+gether with a transition to a different road.
+Heading
+changes along a curved road are excluded.
+• Lane change. A transition between adjacent lanes with
+similar orientations is required, supported by sustained
+lateral motion of at least 1.25 m.
+• Lane keeping. Frames outside detected turns and lane
+changes are labeled as lane keeping.
+Geometric checks recover maneuvers with incomplete map
+annotations, and ambiguous cases are visually reviewed.
+B.2. Counterfactual Navigation Augmentation
+To enrich rare lane-change and turn scenarios, CFN Aug
+modifies logged navtrain scenes [10] in three steps: 1)
+it identifies the goal lanes that determine the intent of each
+sample, 2) creates counterfactual scenarios by relocating the
+ego vehicle or redirecting its route, and 3) generates pseudo-
+ground-truth trajectories that follow the new intent.
+Goal Lane Identification. Goal lanes are the lanes the ego
+vehicle should drive in to follow the SD route. For example,
+before a right turn, lanes leading into the right-turn connec-
+tor are goal lanes, where the ego vehicle can keep its lane.
+The other lanes are non-goal lanes, where the ego vehicle
+must change lanes toward the nearest goal lane. We map the
+logged route onto the HD lane graph and trace it backward
+from the route end, marking each lane that leads into a goal
+lane of the next route segment as a goal lane. Lane changes
+are required only when the route-relevant turn or road split
+lies within 110 m, a hyperparameter set to remain within the
+120 m SD-route input. Beyond this range, all lanes leading
+to that location are considered goal lanes.
+Counterfactual Scenario Generation.
+We detail how
+Lane Deviation and Route Redirection modify the ego pose
+and the SD route:
+• Lane Deviation. We move the ego vehicle, together with
+its history, onto the HD-map centerline of a non-goal lane
+at the same route progress, either on the same road or on
+a parallel lane inside an intersection.
+• Route Redirection. We redirect the SD route at the up-
+coming intersection to an exit that the human driver did
+not take and that requires a turn of at least 30◦.
+To diversify the initial states, we further perturb both relo-
+cated and logged ego poses by up to ±4 m longitudinally,
+±2.5 m laterally, and ±10◦in heading. The resulting 65k
+samples are evenly distributed across the five meta-actions
+(1:1:1:1:1, 13k each), which mitigates the dominance of
+lane keeping in the logged data.
+Intent-conditioned Trajectory Generation.
+For each
+sample, we first place a target point on the goal lane based
+on the logged ego progress, which determines the path the
+reference follows: the goal lane for Lane Deviation and the
+redirected route for Route Redirection. The reference is
+planned by PDM-Closed [9] toward this point over 8 s and
+then truncated to 4 s, so that it already slows down for red
+lights and leading vehicles just beyond the 4 s horizon. We
+then use the reference to retrieve a realistic human trajec-
+tory from navtrain as the pseudo-ground truth. Specifi-
+cally, we consider human trajectories that follow the refer-
+ence path and remain safe and comfortable in the modified
+scene, with full scores on NC, DAC, DDC, TLC, TTC, and
+comfort and EP ≥0.5. Among them, we select the one
+whose end pose is closest to that of the reference.
+Qualitative examples. Figures 7 and 8 show the rendered
+lane-change and turn scenarios.
+The augmented views
+largely maintain the surrounding scene while the pseudo-
+ground-truth trajectories follow the counterfactual naviga-
+tion objective.
+C. Additional Analyses
+C.1. Extended Ablation Studies
+Contribution of the SD Map. To examine the effect of the
+SD map, we train a variant whose Scene Encoder does not
+fuse the SD-map polylines into the BEV features (Table 9).
+Without the SD map, RouteDS and RC drop and collisions
+increase, but PLCA and PLCS remain similar.
+Effect of Augmentation Scale. Increasing CFN Aug from
+0 to 65k samples steadily improves RouteDS and PLCS (Ta-
+ble 10). The 65k setting attains 74.4 RouteDS and 93.0
+PLCS.
+14
+
+
+Table 9. Effect of the SD map on Odyssey.
+SD map
+RouteDS
+RC SDC PLCA PLCS Pcol
+Poff
+w/o
+69.8 97.1
+99
+95.0
+93.9
+0.78
+0.96
+w/ (Ours)
+74.4 98.8
+100
+94.7
+93.0
+0.81
+0.97
+Table 10. Effect of CFN Aug scale on Odyssey.
+Samples
+RouteDS
+SDC
+PLCS
+0
+55.9
+96
+67.7
+30k
+64.0
+97
+87.5
+65k (Ours)
+74.4
+100
+93.0
+Table 11. Ablation study on expert fallback on Odyssey.
+Setting
+RouteDS
+RC SDC PLCA PLCS Pcol
+Poff
+(a) Confidence measure
+Max. probability
+73.9 97.5
+98
+93.2
+91.0
+0.83
+0.97
+Entropy
+74.1 97.2
+97
+93.2
+91.0
+0.82
+0.97
+Ours
+74.4 98.8
+100
+94.7
+93.0
+0.81
+0.97
+(b) Expert fallback
+Dedicated only
+73.0 95.5
+100
+93.3
+88.4
+0.83
+0.97
+Generalist only
+71.7 97.1
+99
+93.2
+91.0
+0.81
+0.97
+Ours
+74.4 98.8
+100
+94.7
+93.0
+0.81
+0.97
+Comparison of Confidence Measures. Table 11(a) com-
+pares the directional confidence in Eq. 1 of the main pa-
+per with two alternatives, using the same trained model and
+τ = 0.7. Both alternatives are normalized to [0, 1] over the
+K = 5 meta-actions.
+• Max. Probability [18]. The max. probability considers
+only the most probable meta-action. Cmax = pα⋆−1/K
+1−1/K
+measures how much the highest probability exceeds the
+uniform probability 1/K.
+• Entropy [30]. The entropy accounts for the probabilities
+of all meta-actions. Cent = 1 +
+1
+log K
+P
+α pα log pα mea-
+sures how concentrated the whole distribution is.
+The directional confidence achieves the highest RouteDS,
+RC, and PLCS, which suggests that considering the direc-
+tion of competing meta-actions is beneficial for expert se-
+lection.
+Role of Expert Fallback. Table 11(b) compares NaviDrive
+with using only the dedicated experts or only the generalist
+expert. NaviDrive achieves the highest RouteDS, RC, and
+PLCS, which suggests that the fallback reduces incorrect
+expert selection under uncertain predictions and retains the
+benefit of the dedicated experts otherwise.
+Accuracy of Meta-Action Prediction. NaviDrive selects
+an expert based on the predicted meta-action, so accurate
+prediction is important. We evaluate this prediction on CFN
+Aug samples generated from the held-out NAVSIM [10]
+navtrain validation logs. Because several actions can
+be valid in the same scene, we accept any meta-action that
+Table 12. Meta-action prediction accuracy on held-out valida-
+tion logs.
+Training
+Accuracy (%)
+w/o CFN Aug
+75.6
+w/ CFN Aug (65k)
+90.6
+keeps the ego on the route. NaviDrive achieves 90.6% ac-
+curacy, compared with 75.6% without CFN Aug (Table 12).
+This suggests that the predicted meta-action is reliable in
+most scenes, and the fallback further improves RouteDS by
+handling uncertain predictions (Table 11(b)).
+C.2. Extended Qualitative Results
+We provide additional qualitative results on route following
+and the individual components of NaviDrive. Figures 9–11
+compare NaviDrive with other planners on pre-lane changes
+and counterfactual navigation scenarios. Figures 12 and 13
+examine the effects of CFN Aug and expert separation. Fig-
+ures 14 and 15 present driving behavior under uncertain and
+incorrect meta-action predictions.
+15
+
+
+Right lane change
+Right lane change
+Left lane change
+Left lane change
+Left lane change
+Original log · front camera
+Augmented · front camera
+BEV
+Goal lane
+Non-goal lane
+SD route
+Redirected route
+Ego (augmented)
+Pseudo GT trajectory
+Ego (original log)
+Logged trajectory
+Figure 7. Lane Deviation samples of CFN Aug. Each row shows the original front view with the logged trajectory, the augmented front
+view after the ego is relocated to a non-goal lane, and the BEV. The pseudo-ground-truth trajectory changes lanes from the relocated ego
+position to the goal lane on the SD route.
+16
+
+
+Left turn
+Left turn
+Right turn
+Right turn
+Right turn
+Goal lane
+Non-goal lane
+SD route
+Redirected route
+Ego (augmented)
+Pseudo GT trajectory
+Ego (original log)
+Logged trajectory
+Original log · front camera
+Augmented · front camera
+BEV
+Figure 8. Route Redirection samples of CFN Aug. The SD route is changed to a turn the human driver did not take. The pseudo-ground-
+truth trajectory turns along the redirected route. The ego is relocated only when its original lane does not permit the redirected turn. The
+layout follows Figure 7.
+17
+
+
+Past trajectory
+Future trajectory
+Goal lane
+Non-goal lane
+Human
+DiffusionDrive
+SafeDrive
+Ours (NaviDrive)
+Lane Change
+Lane Change
+Lane Change
+Fail
+Lane Change
+Fail
+Lane Change
+Lane Change
+Lane Change
+Fail
+Lane Change
+Fail
+Lane Change
+Lane Change
+Lane Change
+Fail
+Lane Change
+Fail
+Figure 9. Pre-lane change behavior of different planners before intersection turns. NaviDrive moves into the goal lane in advance,
+consistent with the human driver. In contrast, DiffusionDrive [39] and SafeDrive [27] approach the turn from non-goal lanes.
+18
+
+
+Left lane change
+Left lane change
+Right lane change
+Right lane change
+Right lane change
+Goal lane
+Non-goal lane
+SD route
+Ego (augmented)
+Pseudo GT trajectory
+DrivoR · front camera
+NaviDrive · front camera
+BEV
+DrivoR
+NaviDrive
+Figure 10. Comparison of DrivoR and NaviDrive on Lane Deviation scenarios. In held-out validation logs, the ego is relocated to a
+non-goal lane and must return to the goal lane. Both models are trained with CFN Aug. DrivoR [29] remains in its current lane, whereas
+NaviDrive changes lanes in line with the pseudo-ground-truth trajectory.
+19
+
+
+Left turn
+Left turn
+Left turn
+Right turn
+Right turn
+Goal lane
+Non-goal lane
+SD route
+Ego (augmented)
+Pseudo GT trajectory
+DrivoR · front camera
+NaviDrive · front camera
+BEV
+DrivoR
+NaviDrive
+Figure 11. Planned trajectories of DrivoR and NaviDrive under Route Redirection. In held-out validation logs, the SD route is
+redirected to a left or right turn. Both models are trained with CFN Aug. DrivoR [29] tends to continue along its original direction, whereas
+NaviDrive follows the redirected route.
+20
+
+
+Left Turn
+Left LC
+Lane Keeping
+Right LC
+Right Turn
+Incorrect Meta-action
+Prediction
+Correct Meta-action
+Prediction
+NaviDrive w/o CFN Aug
+NaviDrive w/ CFN Aug
+Incorrect Meta-action
+Prediction
+Correct Meta-action
+Prediction
+Incorrect Meta-action
+Prediction
+Correct Meta-action
+Prediction
+Figure 12. Impact of CFN Aug on the consistency of meta-action predictions. Trajectory colors denote the predicted meta-actions.
+Without CFN Aug, predictions often switch to actions inconsistent with the route. CFN Aug yields more consistent predictions throughout
+the maneuver.
+21
+
+
+Head Separation
+Decoder Separation
+Intended
+Traj. Generation
+Intended
+Traj. Generation
+Left Turn
+Left LC
+Lane Keeping
+Right LC
+Right Turn
+Intended
+Traj. Generation
+Intended
+Traj. Generation
+Intended
+Traj. Generation
+Intended
+Traj. Generation
+Figure 13. Intent-conditioned trajectories under different expert separation strategies. For each scene, trajectories are generated from
+the same ego state under different meta-actions. Head separation produces largely overlapping trajectories, whereas decoder separation
+produces trajectories that reflect each intended maneuver and remain within the road structure.
+22
+
+
+Left turn
+Left LC
+Lane Keeping
+Right LC
+Right turn
+SD Route
+Fallback
+Confidence = 0.65
+Confidence = 0.66
+Lane keeping P = 0.79
+Right turn
+P = 0.21
+Right turn
+P = 0.78
+Lane keeping P = 0.18
+Fallback
+Fallback
+Confidence = 0.51
+Lane keeping P = 0.70
+Left turn
+P = 0.29
+Confidence = 0.65
+Left LC
+P = 0.58
+Lane keeping P = 0.42
+Fallback
+Fallback
+Figure 14. Examples of generalist fallback under uncertain meta-action predictions. Each scene shows the two most probable meta-
+actions and the resulting confidence. When the confidence is below τ = 0.7, NaviDrive replaces the selected dedicated expert with the
+generalist expert, whose trajectory better follows the SD route.
+23
+
+
+Front camera
+Front camera
+Incorrect Meta-action
+Prediction
+Incorrect Meta-action
+Prediction
+Left Turn
+Left LC
+Lane Keeping
+Right LC
+Right Turn
+Fallback
+Valid Traj.
+Valid Traj.
+Left LC
+P = 0.72
+LK
+P = 0.28
+Confidence = 0.77
+Right Turn P = 0.83
+LK
+P = 0.16
+Confidence = 0.73
+Figure 15. Robustness of NaviDrive to incorrect meta-action predictions. Each scene shows an incorrect prediction that does not trigger
+the fallback. The selected dedicated expert still generates a valid trajectory, and NaviDrive remains on the road and continues along the
+route.
+24
