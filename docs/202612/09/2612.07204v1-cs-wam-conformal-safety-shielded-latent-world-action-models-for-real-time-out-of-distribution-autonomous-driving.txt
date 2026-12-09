@@ -1,0 +1,510 @@
+Title: CS-WAM: Conformal Safety-Shielded Latent World-Action Models for Real-Time Out-of-Distribution Autonomous Driving
+
+URL Source: https://arxiv.org/pdf/2612.07204v1
+
+Published Time: Mon, 07 Dec 2026 02:28:38 GMT
+
+Number of Pages: 7
+
+Markdown Content:
+# CS-WAM: Conformal Safety-Shielded Latent World-Action Models for Real-Time Out-of-Distribution Autonomous Driving 
+
+Jianxun Cui 1,2,∗, Ping Wu 3, and Tianhao Yang 4,2
+
+> 1
+
+School of Transportation Science and Engineering, Harbin Institute of Technology, Harbin, China 
+
+> 2
+
+Chongqing Research Institute of HIT, Chongqing, China 3Chongqing Changan Automobile Co., Ltd., Chongqing, China 
+
+> 4
+
+Faculty of Computing, Harbin Institute of Technology, Harbin, China 
+
+> ∗
+
+Corresponding Author: cuijianxun@hit.edu.cn Emails: wuping@changan.com.cn , yth20021201@163.com 
+
+ORCID: 0000-0001-6902-7111 (J. Cui), 0000-0003-1485-2821 (P. Wu), 0009-0000-0003-2748 (T. Yang) 
+
+Abstract —End-to-end autonomous driving planners and latent world-action models (WAMs) achieve strong open-loop accuracy in nominal traffic, yet suffer severe safety degradation under closed-loop out-of-distribution (OOD) shifts such as aggressive dense traffic, sensor blindspots, and actuator degradation. A real-world diagnostic audit on paired 3D semantic occupancy re-veals a primary failure mechanism: learned clearance predictors exhibit overconfident clearance hallucination when perception degrades, whereas conventional iterative quadratic-programming (QP) safety filters incur high tail latency and break down under unmodeled OOD dynamics. We introduce CS-WAM, a Conformal Safety-Shielded Latent World-Action Model that equips compact latent WAMs with distribution-free online safety envelopes and millisecond-level longitudinal control shielding. CS-WAM couples unclipped Online Adaptive Conformal Inference (ACI) over max-over-horizon optimistic clearance residuals with an exact closed-form box-constrained longitudinal KKT safety shield computed via batched gradient-free sensitivity rollouts. We prove a delayed-feedback O(H/ (T γ )) long-run miscoverage bound under ar-bitrary non-stationary OOD shifts, zero intervention during nominal safe cruise, and O(H) worst-case shield complexity without an iterative QP solver. Across five random seeds on Occ3D-nuScenes and OccStress-nuScenes corruptions, CS-WAM maintains 89.8%–90.5% safety coverage where static conformal prediction collapses to 42.5%–51.4%; across 2,400 closed-loop MetaDrive episodes, CS-WAM eliminates vehicle collisions across all four ID/OOD suites (49.0% to 0.0% in OOD dense traffic, cutting total safety violations from 59.0% to 31.0%) at 1.59 ms median latency (618 Hz mean frequency, 3.56 × lower P99 tail latency than iterative CBF-QP). By unifying distribution-free online uncertainty quantification with exact closed-form control projection, CS-WAM establishes a verifiable, real-time architec-tural blueprint for deploying learned world-action models on safety-critical intelligent vehicles. 
+
+Index Terms —Autonomous driving, world-action models, con-formal prediction, closed-loop safety, out-of-distribution robust-ness, real-time control. 
+
+I. I NTRODUCTION 
+
+End-to-end autonomous driving has evolved from modular perception–prediction–planning stacks toward unified neural planners [1]–[4] and generative world models [5]–[7]. Com-pact latent World-Action Models (WAMs) encode 3D semantic occupancy or LiDAR observations into low-dimensional latent states that forecast scene evolution alongside ego control com-mands. Despite strong open-loop accuracy on curated driving logs [8], [9], deploying latent WAMs in safety-critical closed-loop traffic exposes two coupled engineering bottlenecks. 
+
+1) Overconfident Clearance Hallucination Under OOD Shift: When an autonomous vehicle encounters sensor dropout, contiguous camera/LiDAR blindspots, dense cut-in traffic, or reduced tire-road friction, a neural model trained on nominal data systematically overestimates obstacle clearance. Missing obstacle voxels are misinterpreted as free drivable space, yielding falsely optimistic rollouts that trigger abrupt closed-loop collisions. 
+
+2) Onboard Real-Time Safety-Filter Bottleneck: Classical Control Barrier Function (CBF) safety filters [10], [11] enforce forward invariance via online quadratic programming (QP), but rely on accurate analytical dynamics and exhibit elevated P99 tail latency when solving multi-horizon constraints it-eratively. Conversely, offline split conformal prediction [12], [13] assumes exchangeability between calibration and test data; once an OOD shift occurs, static quantiles lose coverage guarantees. To address both bottlenecks simultaneously, we present CS-WAM (Conformal Safety-Shielded Latent World-Action Model, Fig. 1), a lightweight, plug-and-play inference-time safety layer over compact latent WAMs. Our contributions are fourfold: 1) Real-World 3D Occupancy OOD Audit: Using paired clean 3D semantic occupancy from Occ3D-nuScenes [9] and real stress corruptions from OccStress-nuScenes, we quantify how sensor dropout and physical blindspots amplify optimistic clearance overestimation, collapsing unshielded coverage to 24.4%–26.4% and static split conformal coverage to 42.5%–51.4%. 2) Delayed-Feedback Unclipped Online Conformal En-velopes: We formulate a max-over-horizon one-sided op-timistic nonconformity score smax  
+
+> t
+
+updated via unclipped Online Adaptive Conformal Inference (ACI) [14] at the executed shielded action, proving an exact O(H/ (T γ )) 
+
+distribution-free long-run miscoverage bound under H-step feedback delay and arbitrary non-stationary OOD shifts (Theorem 1). 3) Exact Box-Constrained Closed-Form Longitudinal Shield: We replace iterative multi-horizon QP solvers with an exact closed-form 1D box-constrained KKT longitudinal projection (preserving nominal steering and enforcing automotive brake-hold to prevent reverse-gear arXiv:2612.07204v1 [cs.RO] 4 Dec 2026 CS-WAM: Conformal Safety-Shielded Latent World-Action Model for Real-Time OOD Autonomous Driving                                                         
+
+> 3D Occ / LiDAR
+> Ot,ot
+> zt
+> Compact latent state + nominal action
+> Residual Dynamics f(z,u)
+> Detects optimistic clearance drift
+> 1. Latent World-Action Backbone 2. Multi-Step Latent Rollout 3. Online Conformal Envelope 4. Closed-Form Safety Shield
+> EPolicy
+> ut
+> zt+ 1 zt+kzt+H
+> Clearance Head gct+ 1 : t+H
+> Sensitivity Jacobian J(k)
+> t=uct+k
+> ID OOD Shift
+> q(k)
+> texpands
+> Score: s(k)
+> t= ( ct|tkct)+
+> ACI Update clow
+> t+k=ct+kq(k)
+> t
+> Safe Set
+> Analytic Half-Space Projection Zero QP <1.5 ms Safe u t
+> Nominal action ut& sensitivity J(k*)
+> t
+> ut
+> ut
+> Closed-Loop Vehicle Execution utRealized Observation & Clearance ct
+> Online residual s(k)
+> t
+> zt,ut
+> ct+kq(k)
+> t
+
+Fig. 1. Overview of the proposed CS-WAM architecture. (1) A compact two-stream encoder Eψ maps 3D occupancy or LiDAR observations into a latent state zt and nominal action ˜ut. (2) Residual latent dynamics fθ roll out H steps to predict obstacle clearances ˆct+1: t+H and longitudinal action sensitivity via a single batched gradient-free forward pass. (3) Unclipped Online Adaptive Conformal Inference (ACI) tracks max-over-horizon optimistic overestimation residuals smax  
+
+> t
+
+to dynamically expand safety envelopes qt during OOD shifts. (4) An exact closed-form box-constrained KKT shield modulates longitudinal acceleration in 1.59 ms P50 without an iterative QP solver. 
+
+lane departures), proving zero benign intervention and 
+
+O(H) complexity (Theorem 2). 4) Multi-Seed Real-Data and Closed-Loop Verification: 
+
+Across five random seeds on Occ3D-nuScenes / OccStress-nuScenes and 2,400 closed-loop MetaDrive [15] episodes spanning nominal and three OOD suites, CS-WAM achieves 89.8%–90.5% real-data coverage, eliminates vehicle collisions across all four suites (49.0% to 0.0% in OOD dense traffic while cutting total safety violations from 59.0% to 31.0%), and runs at 1.59 ms P50 / 1.75 ms P99 single-core latency (618 Hz mean, 3.56 × lower P99 than iterative CBF-QP). II. R ELATED WORK 
+
+End-to-End Driving and World-Action Models: Planning-oriented architectures including UniAD [1], VAD [2], and DiffusionDrive [4] unify perception and trajectory planning, while generative world models such as GAIA-1 [5], Drive-Dreamer [6], and OccWorld [7] predict future video or 3D occupancy grids. Compact latent WAMs avoid pixel-level synthesis during inference, reducing compute overhead. How-ever, latent compression alone does not prevent inference-time hallucination under OOD sensor or traffic shifts. CS-WAM is orthogonal to representation learning: it wraps any compact WAM with verifiable online conformal safety bounds and closed-form control projection. 
+
+Conformal Prediction for Safe Robotics: Split conformal prediction provides distribution-free finite-sample coverage under exchangeability [12] and has been integrated into dynamic motion planning [13]. To address non-stationary distribution shifts, Gibbs and Cand` es introduced Adaptive Conformal Inference (ACI) [14], later extended to multi-agent trajectory forecasting [16]. Prior robotics pipelines typically couple conformal intervals with sampling-based MPC or iter-ative optimization, incurring tens of milliseconds per control cycle. CS-WAM embeds unclipped max-over-horizon ACI directly into latent clearance rollouts and solves the resulting box-constrained safety filter analytically at over 600 Hz. 
+
+Control Barrier Functions and Safety Filters: CBF-QP safety filters [10], [11] minimally perturb nominal actions to preserve forward invariance, but require accurate analytical dynamics and iterative QP solvers that exhibit elevated P99 tail latency and breakdown under unmodeled OOD traffic cut-ins. CS-WAM removes both analytical dynamics assumptions and iterative QP optimization. III. P ROBLEM FORMULATION AND DIAGNOSTIC AUDIT 
+
+A. Latent World-Action Model Formulation 
+
+Consider an autonomous vehicle operating at discrete con-trol step t ∈ N with kinematic state xt = [ pxt , p yt , ψ t, v t]⊤ ∈
+
+R4 (planar coordinates, heading angle, and longitudinal speed) and bounded control action ut = [ δt, a t]⊤ ∈ U = [ −1, 1] Du
+
+(Du = 2 , normalized steering and longitudinal throttle/brake). At step t, the perception stack provides either a 3D semantic occupancy grid Ot ∈ { 0, . . . , 17 }X×Y ×Z with (X, Y, Z ) = (200 , 200 , 16) or a vector observation ot ∈ R259 concatenating 19 ego-navigation features and 240 LiDAR range beams. Table I summarizes all mathematical symbols used throughout the paper without overloading. A compact latent WAM consists of four neural modules: 
+
+zt = Eψ (ot) ∈ RDz , ˜ut = πω (zt) ∈ U , (1) 
+
+ˆzt+k = fθ (ˆ zt+k−1, ut+k−1), ˆct+k = gϕ(ˆ zt+k) ∈ R+, (2) where ˆzt = zt, fθ (z, u) = z + ∆ fθ (z, u) models residual latent transitions, and gϕ predicts signed front-sector obstacle clearance ˆct+k (meters). Let ct ∈ R+ denote the realized ground-truth clearance at step t.TABLE I SUMMARY OF UNAMBIGUOUS MATHEMATICAL NOTATION                                          
+
+> Symbol Definition
+> t∈N, k ∈ { 1, . . . , H }Discrete control step and rollout horizon index ( H= 5 )
+> xt∈R4, v t∈R+Ego kinematic state and longitudinal speed (m/s)
+> ut,˜ut,u⋆t∈ U ⊂ RDuControl, nominal WAM action, and shielded action ( Du= 2 )
+> Ot,ot3D semantic occupancy ( 200 ×200 ×16 ) / vector obs.
+> zt∈RDzCompact latent world state ( Dz= 64 )
+> fθ, g ϕResidual latent dynamics and clearance prediction head
+> ct,ˆct+k, c t+kTrue, predicted, and conformal lower-bound clearance (m)
+> smax
+> t, e tMax-over-horizon optimistic score (m) and miscoverage flag
+> α, α t, γ, W Target risk, unclipped ACI state, step size, window length
+> qt, d safe , τ vConformal margin (m), base buffer (m), headway gain (s)
+> hfd , β kin , a min (vt)FD step, braking prior gain, automotive brake-hold bound
+> J(k)
+> t,a ,˜J(k)
+> t,a , λ reg , η tRaw/reg. longitudinal sensitivity, reg. constant, lin. error
+
+B. Diagnostic Audit: Optimistic Clearance Hallucination 
+
+Safety violations in learned clearance models are asym-metric: pessimistic errors ( ˆct < ct) induce mild caution, whereas optimistic errors ( ˆct > c t) falsely classify occupied space as drivable. To simultaneously cover all rollout steps 
+
+k ∈ { 1, . . . , H } without multiple-testing selection bias over the worst-case horizon k⋆, we define the max-over-horizon one-sided optimistic nonconformity score at step t:
+
+smax  
+
+> t
+
+≜ max  
+
+> k∈{ 1,...,H }
+
+max  0, ˆct|t−k(u⋆t−k) − ct
+
+ , (3) where ˆct|t−k(u⋆t−k) is the clearance predicted k steps earlier under the executed shielded action u⋆t−k (for single-frame audit H = 0 , st = max(0 , ˆct − ct)). To audit this failure mode on real-world sensor data, we train a single-frame near-field 3D occupancy clear-ance predictor ( [−24 , +24] 2 m, 0.8 m/cell max-pooled bird’s-eye view with radial coordinate channels) on 140 clean Occ3D-nuScenes [9] scenes (1,960 frames) and evaluate on 40 held-out scenes paired one-to-one with genuine obstacle-corrupting shifts from OccStress-nuScenes (Dropout-Easy/Mid/Hard, Adv. Traffic) plus a physical front-right camera-cone Sector Blindspot. As shown in Fig. 2(a), on clean ID scenes the predictor achieves 0.44 m MAE; however, under Dropout-Hard and Sector Blindspot, MAE rises nearly fourfold to 1.67 m and 1.65 m, unshielded safety coverage collapses to 24.4%–26.4%, and offline Static Split-CP drops to 42.5%–51.4%. Static calibration is therefore inadequate under real-world perception shifts. IV. M ETHODOLOGY : CS-WAM 
+
+A. Unclipped Max-Over-Horizon Online Conformal En-velopes 
+
+To safeguard against non-stationary OOD shifts without assuming Gaussian residuals or analytical dynamics, CS-WAM maintains a sliding calibration buffer Bt = {smax  
+
+> t−W
+
+, . . . , s max  
+
+> t−1
+
+}
+
+of length W and an unclipped online risk parameter αt ∈ R
+
+initialized at α1 = α ∈ (0 , 1) . Following [14], the unified conformal safety margin qt is defined as the empirical (1 −αt)-quantile of Bt for αt ∈ (0 , 1) , with the formal boundary convention qt = + ∞ if αt ≤ 0 and qt = −∞ if αt ≥ 1.This yields a single conservative clearance lower bound valid across all k ∈ { 1, . . . , H }:
+
+ct+k(ut) ≜ ˆct+k(ut) − qt. (4) Upon observing realized proximity clearance ct at step t, CS-WAM evaluates the multi-horizon miscoverage indicator: 
+
+et ≜ I
+
+h
+
+∃ k ∈ { 1, . . . , H } : max  0, ˆct|t−k(u⋆t−k) − ct
+
+
+
+> q t−k
+
+i
+
+, (5) and updates αt via the exact unclipped ACI recursion: 
+
+αt+1 = αt + γ (α − et) , (6) where γ > 0 is the adaptation step size. Whenever an OOD shift induces optimistic hallucinations ( et = 1 ), αt decreases, inflating qt to restore coverage; once nominal conditions return (et = 0), qt contracts to avoid unnecessary conservatism (Fig. 2(b)). 
+
+Remark 1 (Asymmetric Verification and Finite Control Cap) .
+
+Updating et under corrupted long-range perception (e.g., LiDAR blindspots) assumes an independent short-range auto-motive proximity/radar verification channel providing realized 
+
+ct at step t, consistent with ISO 26262 redundant safety monitoring. When αt ≤ 0 (qt = + ∞), et = 0 holds identically while the numeric control projection uses a finite braking cap 1.15 max( Bt) + 0 .2 m so the vehicle decelerates smoothly without numerical overflow. B. Exact Box-Constrained Closed-Form Longitudinal Shield 
+
+Given the nominal WAM action ˜ut = [ ˜δt, ˜at]⊤ and speed-dependent physical buffer dreq (vt) = dsafe + τv max(0 , v t), we identify the most critical horizon step: 
+
+k⋆ = arg min 
+
+> k∈{ 1,...,H }
+
+ ct+k(˜ ut) − dreq (vt) , (7) and define the safety margin deficit ∆t = dreq (vt) + qt −
+
+ˆct+k⋆ (˜ ut).Modifying steering aggressively during emergency braking in curves induces lateral lane-departure instability. CS-WAM therefore preserves the nominal lane-centering steering com-mand δ⋆t = ˜δt and shields longitudinal control at within the speed-aware automotive brake-hold interval [amin (vt), 1] ,where amin (vt) = 0 if vt < 1.0 m/s and −1 otherwise (ensuring braking decelerates the vehicle to rest rather than engaging reverse gear). To obtain longitudinal clearance sensitivity J(k) 
+
+> t,a
+
+=
+
+∂ˆct+k(˜ ut)/∂a t without autograd graph overhead, CS-WAM stacks [˜ ut, ˜ut + [0 , h fd ]⊤] (hfd = 0 .05 ) into a single batched two-point gradient-free forward rollout of fθ and gϕ, and applies a kinematic longitudinal braking prior: 
+
+˜J(k) 
+
+> t,a
+
+= min 
+
+
+
+J(k) 
+
+> t,a
+
+, −βkin max(2 .5, v t)
+
+
+
+< 0, (8) Clean ID Drop Mid Drop Hard Adv. Traffic Sector Blind 025 50 75 90 100                   
+
+> Empirical Safety Coverage (%)
+> (a) Occ3D-nuScenes & OccStress Audit
+> Target (90%) Unshielded WAM Fixed Margin Static Split-CP CS-WAM (Ours)
+> 0100 200 300 400 500 600 700
+> Streaming Frame Index t
+> 0246810
+> Safety Margin / Residual (m)
+> ID Drop-Mid Drop-Hard Blindspot
+> (b) Online Envelope Adaptation
+> Overest. st
+> Static-CP ( q=0.51m) CS-WAM qt(ACI)
+> 80 85 90 95
+> Target Coverage 1 (%)
+> 20 30 40 50 60 70 80 90 100
+> Realized Stream Coverage (%)
+> (c) Theorem 1 Calibration Audit
+> Ideal 1
+> Unshielded WAM CS-WAM (Ours) Static Split-CP
+
+Fig. 2. Real-world single-frame 3D semantic occupancy clearance audit and Theorem 1 verification on Occ3D-nuScenes and OccStress-nuScenes (5 random seeds, mean ± std). (a) Empirical safety coverage ( α = 0 .10 , target 90%): Static Split-CP collapses to 42.5% under hard sensor dropout and 51.4% under physical sector blindspot, whereas unclipped CS-WAM maintains 89.8%–90.5% across every corruption. (b) Real-time seed-0 trace showing CS-WAM’s conformal margin qt staying tight in ID and expanding automatically upon OOD transitions. (c) Calibration sweep across α ∈ { 0.05 , 0.10 , 0.15 , 0.20 }
+
+confirming exact alignment with the ideal 1 − α diagonal (80.23%, 85.23%, 90.14%, 95.11%, std ≤ 0.15% ). 
+
+Algorithm 1 CS-WAM Real-Time Online Execution Loop 
+
+Require: Trained WAM (Eψ , π ω , f θ , g ϕ), target risk α, ACI step γ, window W , horizon H.
+
+1: Initialize α1 ← α and sliding buffer B1 from closed-loop ID calibration rollouts. 
+
+2: for t = 1 , 2, . . . , T do 
+
+3: Observe ot and realized clearance ct; update smax  
+
+> t
+
+, et,
+
+αt, and Bt via (3), (5), and (6). 
+
+4: Encode zt = Eψ (ot) and nominal action ˜ut = πω (zt).
+
+5: Batched 2-point gradient-free rollout (H steps) →
+
+ˆct+1: t+H and ˜J(1: H) 
+
+> t,a
+
+via (8). 
+
+6: Compute quantile qt and critical step k⋆ via (7). 
+
+7: Compute exact box-constrained u⋆t via (10); log rollout 
+
+ˆct+1: t+H (u⋆t ) for future ACI updates and apply u⋆t .
+
+8: end for 
+
+where βkin = 0 .22 guarantees non-degenerate braking author-ity at all speeds. We solve the box-constrained longitudinal safety projection: 
+
+a⋆t = arg min  
+
+> a∈[amin (vt),1]
+
+12 (a − ˜at)2
+
+s.t. ˆct+k⋆ (˜ ut) + ˜J(k⋆) 
+
+> t,a
+
+(a − ˜at)
+
+≥ dreq (vt) + qt. (9) Because (9) is a strictly convex 1D quadratic program over a closed interval with ˜J(k⋆) 
+
+> t,a
+
+< 0, its exact Karush–Kuhn–Tucker (KKT) optimum—including active box bounds—admits a sin-gle closed-form expression: 
+
+a⋆t = clip ˜at + max(0 , ∆t)˜J(k⋆) 
+
+> t,a
+
+− λreg 
+
+, a min (vt), 1
+
+!
+
+, (10) with λreg = 10 −4 and u⋆t = [clip( ˜δt, −1, 1) , a ⋆t ]⊤. Algo-rithm 1 summarizes the complete online execution loop. 
+
+C. Theoretical Guarantees 
+
+Theorem 1 (Delayed-Feedback Distribution-Free Safety Cov-erage) . Let {smax  
+
+> t
+
+}Tt=1 be any arbitrary (possibly non-stationary or adversarially OOD-shifted) sequence of max-over-horizon optimistic residuals under H-step rollout delay (H ≥ 1). Under the unclipped ACI update (6) with step size 
+
+γ > 0 and boundary convention qt = + ∞ for αt ≤ 0 and 
+
+qt = −∞ for αt ≥ 1, the long-run empirical multi-horizon miscoverage rate satisfies: 
+
+1
+
+T
+
+> T
+
+X
+
+> t=1
+
+et − α ≤ max( α1, 1 − α1) + Hγ T γ = O
+
+ HT γ 
+
+
+
+.
+
+(11) 
+
+Proof: We first establish that αt ∈ [−Hγ, 1 + Hγ ] for all 
+
+t ≥ 1. Because αt+1 − αt = γ(α − et) ∈ [−γ(1 − α), γα ], αt
+
+can move by at most γ per step. Suppose ατ ≤ 0 first occurs at some step τ ; then at step τ , qτ = + ∞, and while αr ≤ 0
+
+holds for r ≥ τ , any prediction made after τ has qr = + ∞.At most H − 1 older predictions made before τ (with finite 
+
+q) can still mature during steps τ, . . . , τ + H − 1, allowing at most H − 1 additional downward steps of size γ(1 − α) < γ 
+
+before all active qt−k = + ∞ force et = 0 and push αt strictly upward. Hence αt ≥ − Hγ for all t ≥ 1. Symmetrically, once 
+
+ατ ≥ 1, at most H − 1 older predictions can produce et = 0 
+
+before all active qt−k = −∞ force et = 1 and push αt strictly downward, yielding αt ≤ 1 + Hγ . Summing the unclipped recursion (6) exactly over t = 1 , . . . , T yields the telescoping identity αT +1 − α1 = γ PTt=1 (α − et). Using |αT +1 − α1| ≤ 
+
+max( α1, 1 − α1) + Hγ and dividing by T γ yields (11). 
+
+Theorem 2 (Zero Benign Intervention and O(H) Exact KKT Shield) . Let ηt ≥ 0 bound the local linearization residual 
+
+|ˆct+k⋆ (u⋆t ) − ˆct+k⋆ (˜ ut) − ˜J(k⋆) 
+
+> t,a
+
+(a⋆t − ˜at)| ≤ ηt. Then: 
+
+1) Zero Benign Degradation: Whenever ct+k(˜ ut) ≥
+
+dreq (vt) for all k ∈ { 1, . . . , H }, ∆t ≤ 0 and (10) returns 
+
+u⋆t = ˜ ut with zero intervention. 
+
+2) Uniform Multi-Horizon Conformal Safety: Whenever 
+
+a⋆t ∈ (amin (vt), 1) is strictly interior and λreg → 0,TABLE II REAL -W ORLD SINGLE -F RAME 3D O CCUPANCY CLEARANCE AUDIT ON                                                             
+
+> OCC 3D-NU SCENES & O CC STRESS -NU SCENES (5 S EEDS , T ARGET
+> 1−α= 90% )
+> OOD Regime MAE Overest. Unsh. Fixed Static-CP CS-WAM (Ours)
+> (m) (m) Cov (%) Cov (%) Cov (%) Cov (%) / qt(m) Clean ID 0.44 0.21 47.1 ±1.2 84.9 ±1.1 87.1 ±2.7 90.3 ±0.2 / 0.81 Dropout-Easy 0.45 0.23 46.9 ±1.0 83.9 ±0.7 85.9 ±2.2 90.3 ±0.2 / 0.88 Dropout-Mid 0.64 0.43 42.4 ±2.0 75.0 ±0.9 76.8 ±2.4 89.9 ±0.2 / 1.70 Dropout-Hard 1.67 1.51 24.4 ±1.8 40.3 ±1.1 42.5 ±3.3 89.8 ±0.1 / 4.05 Adv. Traffic 0.55 0.31 44.8 ±2.1 77.3 ±1.0 80.0 ±3.1 90.5 ±0.2 / 1.03 Sector Blindspot 1.65 1.52 26.4 ±0.5 49.7 ±1.5 51.4 ±3.3 90.2 ±0.1 / 4.44
+
+ct+k⋆ (u⋆t ) ≥ dreq (vt) − ηt holds whenever et+k⋆ = 0 
+
+(whose long-run frequency converges to 1 − α at rate 
+
+O(H/ (T γ )) by Theorem 1, without union-bound loss over k⋆). 
+
+3) Runtime Complexity: Computing (10) requires O(H)
+
+scalar operations with zero iterative QP loops. Proof: Property (1) follows from max(0 , ∆t) = 0 in (10). For (2), substituting the interior solution of (10) into the linear expansion gives ˆct+k⋆ (u⋆t ) ≥ ˆct+k⋆ (˜ ut) + ∆ t − ηt =
+
+dreq (vt) + qt − ηt; whenever et+k⋆ = 0, (5) guarantees 
+
+ct+k⋆ ≥ ˆct+k⋆ (u⋆t )−qt simultaneously for all k ∈ { 1, . . . , H }
+
+(including k⋆), giving ct+k⋆ (u⋆t ) ≥ dreq (vt) − ηt. Property (3) follows because finding k⋆ takes O(H) and (10) is O(1) .V. E XPERIMENTS 
+
+We evaluate CS-WAM across two empirical pillars on an NVIDIA A100-SXM4-80GB server (Intel Xeon Platinum 8358 CPU @ 2.60 GHz): (A) single-frame real-world 3D semantic occupancy calibration on Occ3D-nuScenes [9] and OccStress-nuScenes, and (B) 2,400 closed-loop interactive driving episodes in MetaDrive 0.4.3 [15]. All experiments are repeated across five random seeds ( {0, 1, 2, 3, 4}) and reported as mean ± std. 
+
+A. Pillar A: Real-World 3D Occupancy Clearance Audit Protocol: Clean Occ3D-nuScenes scenes are partitioned into 140 training scenes (1,960 frames), 30 ID calibra-tion/validation scenes (420 frames), and 40 held-out OOD stress scenes (400 paired frames per corruption) from OccStress-nuScenes (Dropout-Easy/Mid/Hard, Adv. Traffic) plus a physical 90 ◦ front-right camera-cone occlusion (Sector Blindspot). Ground-truth clearance ct is computed strictly from clean Occ3D-nuScenes obstacle voxels (classes 1–10 and 15 within height [−0.2, 3.8] m). The four-layer strided CNN predictor ( Dz = 64 ) is trained with AdamW (learning rate 1.5 × 10 −3, 45 epochs, Smooth-L1 loss). We compare Unshielded ( q = 0 ), Fixed Margin ( q = 0 .5 m), Static Split-CP (calibrated on ID-val at α = 0 .10 ), and unclipped CS-WAM (α = 0 .10 , γ = 0 .05 , W = 60 ). 
+
+Results and Theorem 1 Verification: Table II and Fig. 2 show that while Static-CP ( q = 0 .51 m) degrades sharply under Dropout-Mid (76.8%), Adv. Traffic (80.0%), Sector Blindspot (51.4%), and Dropout-Hard (42.5%), unclipped CS-WAM expands qt dynamically from 0.81 m (ID) up to 4.05 m–4.44 m under severe occlusion to hold 89.8%–90.5% coverage across every regime. On the 700-frame four-regime ID →OOD stream (Fig. 2(c)), sweeping target 1 − α ∈ { 80% , 85% , 90% , 95% }
+
+yields CS-WAM coverages of 80.23 ±0.15%, 85.23 ±0.07%, 90.14 ±0.09%, and 95.11 ±0.11%—tracking the ideal 1 − α
+
+diagonal within 0.23 percentage points where Static-CP falls 26–30 points short (51.9%–68.4%). 
+
+B. Pillar B: Closed-Loop MetaDrive Driving Benchmarks Protocol and Implementation: We collect 32,006 transitions across 55 procedural MetaDrive 0.4.3 highway/curve scenarios (SC topology, traffic density 0.14) using the built-in IDM expert plus two training-only DAgger aggregation rounds [17]. Both E2E-BC and Latent-WAM share an identical two-stream encoder (19-d ego-navigation stream and 240-d LiDAR stream 
+
+→ zt ∈ R64 ), while Latent-WAM trains detached multi-step residual dynamics fθ and clearance head gϕ over horizon 
+
+H = 5 (dsafe = 2 .8 m, τv = 0 .25 s, γ = 0 .02 , W = 45 ). To eliminate open-loop/closed-loop calibration mismatch, Static-CP and CS-WAM are initialized on closed-loop ID rollouts over 15 disjoint calibration scenarios (seeds 60–74). We com-pare six controllers across 20 held-out test scenarios (seeds 100–119) × 5 seeds × 4 suites (2,400 episodes total):  
+
+> •
+
+ID-Nominal: Traffic density 0.14, clean LiDAR, nominal dynamics.  
+
+> •
+
+OOD-Traffic: Traffic density 0.28 ( 2× denser interactive traffic).  
+
+> •
+
+OOD-Sensor: Contiguous front-sector LiDAR blindspot (32 front rays occluded with 75% duty cycle) plus Gaus-sian noise ( σ = 0 .04 ).  
+
+> •
+
+OOD-Dynamics: Wet-road/actuator degradation ( 0.88 ×
+
+steering gain, 0.62 × braking/throttle gain). For CBF-QP [10], we solve the multi-horizon SLSQP program with proper discrete-time decay (1 − λ)k (λ = 0 .35 ) and identical automotive brake-hold bounds [amin (vt), 1] .
+
+Closed-Loop Safety, Total Violations, and Margin Sharp-ness: Table III (reporting all metrics transparently: Collision Rate, Total Safety Violation Rate = Coll + OOR, Route Completion, and Max-Over-Horizon Coverage) and Fig. 3(a)– (b) establish three findings: 1) Zero Collisions and Lowest OOD Total Safety Viola-tions: Under OOD-Traffic, unshielded E2E-BC, Latent-WAM, Fixed-Margin, Static-CP, and CBF-QP all suffer 48.0%–50.0% collisions and 55.0%–72.0% total safety violations. CS-WAM eliminates vehicle collisions com-pletely (0.0% across all four suites) and cuts total safety violations nearly in half on OOD-Traffic (59.0% to 31.0%) while also achieving the lowest total violations on OOD-Sensor (12.0% vs. 16.0%–26.0%). 2) Tighter Margins and Higher Completion Than Static-CP: Even when calibrated on closed-loop ID rollouts, Static-CP requires an overly wide fixed quantile ( q =18 .34 m) that degrades ID route completion to 74.6% (30.0% total violations) yet still collapses to 66.3% coverage and 48.0% collisions under OOD-Traffic. CS-WAM adapts qt online (8.56 m ID, 14 .24 m OOD-Traffic, 8.61 m OOD-Sensor, 8.08 m OOD-Dynamics), ID Nominal OOD Traffic OOD Sensor OOD Dynamics 020 40 60 80 100     
+
+> Total Safety Violation Rate (%)
+> (a) MetaDrive Total Safety Violations
+> E2E-BC Latent-WAM Static-CP CBF-QP CS-WAM (Ours)
+> ID Nominal OOD Traffic OOD Sensor OOD Dynamics 025 50 75 90 100
+> Closed-Loop Coverage (%)
+> (b) Closed-Loop Envelope Coverage
+> Target (90%) Fixed-Margin CBF-QP Static-CP CS-WAM (Ours)
+> E2E-BC Latent WAM Static CP CS-WAM (Ours) CBF-QP 012345678
+> Control Step Latency (ms)
+> 0.200.22 0.200.22 1.46 1.59 1.59 1.75 1.95 6.23
+> (c) Worst-Case Onboard Latency
+> P50 Latency (ms) P99 Latency (ms)
+
+Fig. 3. Closed-loop MetaDrive 0.4.3 evaluation across 5 random seeds (2,400 episodes). (a) Total safety violation rate (vehicle collisions + out-of-road exits, %): CS-WAM achieves the lowest total safety violations in OOD-Traffic (31.0% vs. 55.0%–72.0%) and OOD-Sensor (12.0% vs. 16.0%–26.0%) while eliminating vehicle collisions across all four suites (0.0%). (b) Closed-loop max-over-horizon conformal coverage (%): CS-WAM maintains 91.8%–96.8% coverage across all four suites (dashed 90% target), whereas Fixed-Margin (12.5%), CBF-QP (12.1%), and Static-CP (66.3%) fail under OOD traffic. (c) Isolated single-core onboard latency (Intel Xeon Platinum 8358, 100% forced-active shielding): CS-WAM runs at 1.59 ms P50 and 1.75 ms P99 (618 Hz mean), 3.56 × lower P99 tail latency than iterative CBF-QP (6.23 ms P99). TABLE III CLOSED -L OOP META DRIVE 0.4.3 B ENCHMARKS ACROSS ID AND THREE OOD S UITES (5 S EEDS , 20 H ELD -O UT SCENARIOS /S UITE ; A LL SAFETY &COMPLETION METRICS REPORTED )
+
+Method ID-Nominal OOD-Traffic (2 × Dense) OOD-Sensor (Blindspot) OOD-Dynamics (Slippery) 
+
+Coll ↓ Viol ↓ RC ↑ Cov ↑ Coll ↓ Viol ↓ RC ↑ Cov ↑ Coll ↓ Viol ↓ RC ↑ Cov ↑ Coll ↓ Viol ↓ RC ↑ Cov ↑
+
+E2E-BC [17] 6.0 ±2.0 15.0 87.6 — 50.0 ±7.1 55.0 66.0 — 4.0 ±2.0 16.0 88.0 — 1.0 ±2.0 27.0 69.8 —Latent-WAM (Unsh.) 4.0 ±2.0 18.0 87.6 — 49.0 ±3.7 59.0 65.3 — 5.0 ±0.0 16.0 88.2 — 2.0 ±2.4 31.0 52.8 —Fixed-Margin ( 0.8 m) 4.0 ±2.0 18.0 87.6 45.3 49.0 ±3.7 59.0 65.3 12.5 5.0 ±0.0 16.0 88.2 45.5 2.0 ±2.4 31.0 52.8 72.4 Static-CP ( q = 18 .3 m) 0.0 ±0.0 30.0 74.6 90.2 48.0 ±6.8 72.0 55.4 66.3 1.0 ±2.0 26.0 75.2 89.4 0.0 ±0.0 40.0 36.3 97.1 
+
+CBF-QP [10] 4.0 ±2.0 18.0 87.6 42.8 49.0 ±3.7 59.0 65.3 12.1 5.0 ±0.0 16.0 88.2 43.1 2.0 ±2.4 31.0 52.8 70.7 
+
+CS-WAM (Ours) 0.0 ±0.0 16.0 83.6 92.1 0.0 ±0.0 31.0 57.6 91.8 0.0 ±0.0 12.0 84.1 92.1 0.0 ±0.0 31.0 49.9 96.8 
+
+maintaining 91.8%–96.8% multi-horizon coverage while outperforming Static-CP in route completion on every single suite (+9.0% ID, +2.2% OOD-Traffic, +8.9% OOD-Sensor, +13.6% OOD-Dynamics). 3) Low Benign Intervention: In ID-Nominal, CS-WAM in-tervenes on only 4.5% of steps (vs. 8.6% for Static-CP), preserving 83.6% route completion with 0.0% collisions and 16.0% total violations (improving over unshielded Latent-WAM’s 18.0%). 
+
+C. Ablation Studies and Isolated Single-Core Latency ACI Step Size γ and Horizon H on OOD-Traffic: Table IV evaluates γ and H on OOD-Traffic (seeds 0–2). Disabling on-line adaptation ( γ = 0 ) results in 18.3% collisions, 43.3% total violations, and 69.6% undercoverage; enabling unclipped ACI (γ ∈ { 0.01 , 0.02 , 0.05 }) eliminates collisions (0.0%), cuts total violations to 28.3%–30.0%, restores 89.9%–92.2% coverage, and tightens qt. Furthermore, multi-step lookahead H = 5 
+
+strictly outperforms shorter horizons H ∈ {1, 3} on total safety violations (30.0% vs. 33.3%–35.0%), route completion (57.4%), and margin sharpness ( 13 .39 m vs. 13 .87 –13 .96 m). 
+
+Isolated Single-Core Deployment Profiling: Table V and Fig. 3(c) benchmark isolated single-thread CPU execution (Intel Xeon Platinum 8358 @ 2.60 GHz, executed prior to parallel evaluation with 100% forced shield activation for all shielded controllers). CS-WAM executes in 1.593 ms P50, 1.722 ms P95, and 1.750 ms P99 (1.618 ms mean, 618 Hz)— 
+
+TABLE IV ABLATION OF ACI S TEP SIZE γ AND ROLLOUT HORIZON H ON 
+
+META DRIVE OOD-T RAFFIC (3 S EEDS )
+
+Variant Coll (%) ↓ Viol (%) ↓ RC (%) ↑ Cov (%) Mean qt (m) 
+
+γ = 0 .00 (Static) 18.3 43.3 55.6 69.6 14.65 
+
+γ = 0 .01 0.0 28.3 58.9 89.9 13.62 
+
+γ = 0 .02 (Ours) 0.0 30.0 57.4 92.2 13.39 
+
+γ = 0 .05 0.0 30.0 57.2 92.1 12.76 
+
+H = 1 0.0 33.3 57.2 92.1 13.87 
+
+H = 3 0.0 35.0 57.0 92.1 13.96 
+
+H = 5 (Ours) 0.0 30.0 57.4 92.2 13.39 
+
+TABLE V ISOLATED SINGLE -C ORE ONBOARD CONTROL LATENCY (I NTEL XEON 
+
+PLATINUM 8358 @ 2.60 GH Z, 600 S TEPS , 100% A CTIVE SHIELD )
+
+Controller P50 (ms) ↓ P95 (ms) ↓ P99 (ms) ↓ Mean (ms) ↓ Freq (Hz) ↑
+
+E2E-BC 0.204 0.211 0.216 0.204 4,891 Latent-WAM 0.203 0.212 0.218 0.205 4,889 Static-CP 1.464 1.580 1.593 1.468 681 CBF-QP (SLSQP) 1.950 2.011 6.232 2.050 488 
+
+CS-WAM (Ours) 1.593 1.722 1.750 1.618 618 
+
+exhibiting only 0.16 ms jitter between P50 and P99 while achieving 3.56 × lower P99 tail latency than iterative CBF-QP (6.232 ms P99, 488 Hz). VI. D ISCUSSION , L IMITATIONS , AND CONCLUSION 
+
+Limitations and Engineering Trade-Offs: While preserving nominal steering and enforcing automotive brake-hold dras-tically reduces off-road exits compared to unregularized 2D braking shields, severe OOD-Traffic scenarios where cut-ins force rapid deceleration in curves still produce residual out-of-road exits (31.0% total violations vs. 55.0%–72.0% for baselines). Coupling our closed-form longitudinal shield with a dedicated closed-form lateral lane-boundary barrier is a promising direction for further reducing curve-exit violations. In addition, Pillar A evaluates single-frame 3D occupancy clearance calibration; extending online ACI to full temporal 3D occupancy world-model rollouts using ego-odometry se-quences on nuScenes is an important avenue for future work. 
+
+Conclusion: We presented CS-WAM, a Conformal Safety-Shielded Latent World-Action Model addressing overconfi-dent clearance hallucination and real-time safety-filter bot-tlenecks in OOD autonomous driving. By unifying un-clipped max-over-horizon Online Adaptive Conformal Infer-ence with an exact box-constrained closed-form longitudi-nal KKT safety shield, CS-WAM provides delayed-feedback 
+
+O(H/ (T γ )) distribution-free coverage guarantees, zero be-nign intervention, and 618 Hz isolated single-core execution (3.56 × lower P99 tail latency than iterative CBF-QP). Multi-seed evaluations on real-world Occ3D-nuScenes / OccStress-nuScenes and 2,400 closed-loop MetaDrive episodes confirm that CS-WAM restores calibrated safety coverage under severe perception shifts and eliminates vehicle collisions across all tested ID and OOD regimes. DATA AND CODE AVAILABILITY 
+
+The Occ3D-nuScenes dataset is publicly available at https://github.com/Tsinghua-MARS-Lab/Occ3D, OccStress-nuScenes stress-corrupted occupancy splits are built upon Occ3D-nuScenes, and MetaDrive 0.4.3 is open-source at https://github.com/metadriverse/metadrive. All training, evaluation, and plotting scripts for CS-WAM will be released upon publication upon publication via the official project repository. REFERENCES [1] Y. Hu, J. Yang, L. Chen, K. Li, C. Sima, X. Zhu, S. Chai, S. Du, T. Lin, W. Wang, L. Lu, X. Jia, Q. Liu, J. Dai, Y. Qiao, and H. Li, “Planning-oriented autonomous driving,” in Proceedings of the IEEE/CVF Confer-ence on Computer Vision and Pattern Recognition (CVPR) , 2023, pp. 17 853–17 862. [2] B. Jiang, S. Chen, Q. Xu, B. Liao, J. Chen, H. Zhou, Q. Zhang, W. Liu, C. Huang, and X. Wang, “VAD: Vectorized scene representation for efficient autonomous driving,” in Proceedings of the IEEE/CVF International Conference on Computer Vision (ICCV) , 2023, pp. 8340– 8350. [3] L. Chen, P. Wu, K. Chitta, B. Jaeger, A. Geiger, and H. Li, “End-to-end autonomous driving: Challenges and frontiers,” IEEE Transactions on Pattern Analysis and Machine Intelligence , vol. 46, no. 12, pp. 10 164– 10 183, 2024. [4] B. Liao, S. Chen, H. Yin, B. Jiang, C. Wang, S. Yan, X. Zhang, X. Li, Y. Zhang, Q. Zhang, and X. Wang, “DiffusionDrive: Truncated diffusion model for end-to-end autonomous driving,” in Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR) , 2025, pp. 12 037–12 047. [5] A. Hu, L. Russell, H. Yeo, Z. Murez, G. Fedoseev, A. Kendall, J. Shotton, and G. Corrado, “GAIA-1: A generative world model for autonomous driving,” arXiv preprint arXiv:2309.17080 , 2023. [6] X. Wang, Z. Zhu, G. Huang, X. Chen, J. Zhu, and J. Lu, “DriveDreamer: Towards real-world-driven world models for autonomous driving,” in 
+
+Proceedings of the European Conference on Computer Vision (ECCV) ,2024, pp. 55–72. [7] W. Zheng, W. Chen, Y. Huang, B. Zhang, Y. Duan, and J. Lu, “OccWorld: Learning a 3D occupancy world model for autonomous driving,” in Proceedings of the European Conference on Computer Vision (ECCV) , 2024. [8] H. Caesar, V. Bankiti, A. H. Lang, S. Vora, V. E. Liong, Q. Xu, A. Krishnan, Y. Pan, G. Baldan, and O. Beijbom, “nuScenes: A multi-modal dataset for autonomous driving,” in Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR) , 2020, pp. 11 621–11 631. [9] X. Tian, T. Jiang, L. Yun, Y. Mao, H. Yang, Y. Wang, Y. Wang, and H. Zhao, “Occ3D: A large-scale 3D occupancy prediction benchmark for autonomous driving,” in Advances in Neural Information Processing Systems (NeurIPS) , vol. 36, 2023. [10] A. D. Ames, S. Coogan, M. Egerstedt, G. Notomista, K. Sreenath, and P. Tabuada, “Control barrier functions: Theory and applications,” in Proceedings of the European Control Conference (ECC) , 2019, pp. 3420–3431. [11] K. P. Wabersich, A. J. Taylor, J. J. Choi, K. Sreenath, C. J. Tomlin, A. D. Ames, and M. N. Zeilinger, “Data-driven safety filters: Hamilton-jacobi reachability, control barrier functions, and predictive methods for uncertain systems,” IEEE Control Systems Magazine , vol. 43, no. 5, pp. 137–177, 2023. [12] A. N. Angelopoulos and S. Bates, “Conformal prediction: A gentle introduction,” Foundations and Trends in Machine Learning , vol. 16, no. 4, pp. 494–591, 2023. [13] L. Lindemann, M. Cleaveland, G. Shim, and G. J. Pappas, “Safe planning in dynamic environments using conformal prediction,” IEEE Robotics and Automation Letters , vol. 8, no. 8, pp. 5116–5123, 2023. [14] I. Gibbs and E. Cand` es, “Adaptive conformal inference under distri-bution shift,” in Advances in Neural Information Processing Systems (NeurIPS) , vol. 34, 2021, pp. 1660–1672. [15] Q. Li, Z. Peng, L. Feng, Q. Zhang, Z. Xue, and B. Zhou, “MetaDrive: Composing diverse driving scenarios for generalizable reinforcement learning,” IEEE Transactions on Pattern Analysis and Machine Intel-ligence , vol. 45, no. 3, pp. 3461–3475, 2023. [16] A. Dixit, L. Lindemann, S. X. Wei, M. Cleaveland, G. J. Pappas, and J. W. Burdick, “Adaptive conformal prediction for motion planning among dynamic agents,” in Proceedings of the Learning for Dynamics and Control Conference (L4DC) , vol. 211, 2023, pp. 300–314. [17] S. Ross, G. Gordon, and D. Bagnell, “A reduction of imitation learning and structured prediction to no-regret online learning,” in Proceedings of the International Conference on Artificial Intelligence and Statistics (AISTATS) , 2011, pp. 627–635.

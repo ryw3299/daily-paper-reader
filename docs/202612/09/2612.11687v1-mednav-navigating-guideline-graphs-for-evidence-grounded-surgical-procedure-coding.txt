@@ -1,0 +1,373 @@
+Title: MedNav: Navigating Guideline Graphs for Evidence-Grounded Surgical Procedure Coding
+
+URL Source: https://arxiv.org/pdf/2612.11687v1
+
+Published Time: Tue, 08 Dec 2026 07:13:21 GMT
+
+Number of Pages: 10
+
+Markdown Content:
+# MedNav: Navigating Guideline Graphs for Evidence-Grounded Surgical Procedure Coding 
+
+Amir Aghdam Shawn Bonk Mahdi Alizadeh 
+
+Jefferson Health, Philadelphia, PA, USA 
+
+{amir.aghdam, shawn.bonk, mahdi.alizadeh}@jefferson.edu 
+
+> Zoomed views at the first decision, before the surgeon answers
+> 245613
+
+Figure 1: MedNav on a synthetic cerebral angiogram note, after the surgeon answered its questions. Where the note omitted a deciding fact, such as which carotid branch the catheter reached, MedNav asked instead of guessing, and each one-tap answer re-ran the executor without a model call. 1 Navigation path; 2 quoted evidence; 3 the question deciding 36223 vs. 36224; 4 what-if; 5 coder/surgeon switch; 6 audit packet. 
+
+Abstract 
+
+Procedure coding turns each operative note into Current Procedural Terminology (CPT) codes that determine reimbursement and compliance, so every code must follow from documented facts and obey interacting billing rules that change every year. We present MedNav, which grounds large language model (LLM) reason-ing in an executable knowledge graph compiled from coding guidelines. The LLM acts as an agent that can only navigate the graph through tools, quoting the note for each fact it records; a deterministic executor selects the codes, en-forces every encoded rule, and asks the surgeon a targeted question wherever a deciding fact re-mains unresolved. A clinical workspace shows coders the navigation path as a reviewable rea-soning trace and lets surgeons answer questions with one tap; the graph works with any compat-ible LLM without fine-tuning. On 1,965 real operative notes from Jefferson Health neuro-surgery, with four open-weight models served on-premise, MedNav improves micro-F1 over retrieval augmentation by 3.9 to 25.0 points, reaching 74.6, with no NCCI, add-on, or unit-limit violations, and once an oracle answers its questions from the billed codes, its output includes every billed code for up to 71% of notes. MedNav is open source and planned for deployment at Jefferson Health. 
+
+Code and demo: 
+
+amir-aghdam.github.io/MedNav 
+
+1 Introduction 
+
+Every procedure a surgeon performs in the United States is reported through Current Procedural Ter-minology (CPT), a vocabulary of five-digit codes maintained by the American Medical Association (American Medical Association, 2026). The codes on an operative note decide what the hospital and surgeon are paid and form the administrative record behind quality reporting, utilization review, and outcomes research (Centers for Medicare & Medi-arXiv:2612.11687v1 [cs.CL] 7 Dec 2026 caid Services, 2026b; Kazberouk et al., 2015). A missed code loses payment for work that was done; an unsupported code is a compliance risk. Certified coders assign the codes by hand, often querying the surgeon days later about details the note omits, and the workforce is in short supply (Lubell, 2026). Au-tomation promises faster, more consistent coding, but only if every code can be trusted. Coding is harder than it looks. Codes come in families of siblings that differ in a single clinical de-tail, such as how far a catheter was advanced, which notes do not always record. Codes also constrain one another through payer rules that are revised every year (Centers for Medicare & Medicaid Ser-vices, 2026a): a comprehensive procedure bundles 
+
+its component steps, which may not be reported separately; an add-on code is valid only with an eligible primary procedure; and unit limits cap how often a code may be reported per patient and day. LLMs extract procedure information from clini-cal text well, but when they generate codes directly, nothing ties a code to the note or to the rules: a model can produce a plausible code the note does not support, or a code set that breaks a bundling rule, and evaluations of procedure coding report substantial errors (Soroush et al., 2024; Roy et al., 2025). Retrieved guideline passages supply knowl-edge without making the model apply it consis-tently, and a fine-tuned model must be retrained whenever the guidelines change. We therefore separate reading from deciding .Reading finds the procedures performed and the facts that decide their codes, each traced to the note, a language problem suited to LLMs; deciding maps those facts to codes under the payer rules and, once the facts are known, has a deterministic answer. When a deciding fact is missing, the system should ask the surgeon: an angiogram is coded by which artery the catheter reached, which the note may not say. MedNav is built on this division (Figure 1). Cod-ing guidelines are compiled into an executable knowledge graph whose decision tables map doc-umented facts to codes. An LLM agent navigates 
+
+the graph through a small set of tools, quoting the note for each fact; no action emits a code. A deter-ministic executor decides : it selects codes, enforces bundling, add-on, and unit rules, and turns every unresolved fact into a targeted question for the sur-geon. In a clinical workspace, surgeons answer with one tap, and coders inspect each code’s evi-dence and export an audit packet. The same graph serves any LLM without fine-tuning, and a guide-line update changes the graph, not the model. Be-cause every code the graph covers is reachable and siblings are mutually exclusive, we hypothesize that coding quality depends mainly on how well a model navigates the graph, so models stronger at agentic tool use should benefit most. Our contributions are: • Guideline-constrained agentic reasoning: the LLM only navigates an executable knowledge graph and a deterministic executor decides, so outputs obey the encoded rules and carry a re-viewable path. • A clinician-facing workspace that turns missing facts into targeted questions and links each code to its evidence and rules. • An evaluation on 1,965 real neurosurgical notes with four open-weight models: MedNav beats direct prompting and retrieval for every model with no rule violations, and works best with a model built for agentic tool use; the sys-tem and a demonstration graph are open source. 
+
+2 Related Work 
+
+Commercial coding systems combine language un-derstanding, machine learning, and increasingly LLMs, in some cases with coding rules, linked evi-dence, and documentation queries, but their mod-els, rules, and evaluations are closed to inspection (Nym Health, 2026; Solventum, 2026; AKASA, 2026). Open-source systems let a language model emit the codes, aided by hierarchical search (Boyle et al., 2023), retrieval and tools (Kwan, 2024; Baksi et al., 2024), multiple agents (Motzfeldt et al., 2025), or verification (Yuan et al., 2025); most target ICD diagnosis codes. For procedure codes, CPTCoder repairs mutually exclusive predictions (Wang et al., 2026), and Longo et al. (2026) pair LLM fact extraction with deterministic NCCI and MUE rules. Among the open systems we reviewed, none both links its codes to documented evidence and enforces the payer rules, and none reports ask-ing the clinician for what the note leaves out; the commercial systems that combine these capabili-ties cannot be inspected or reproduced. MedNav closes this gap in the spirit of solver-backed rea-soning (Gao et al., 2023; Pan et al., 2023) and ex-ecutable guidelines (Calvanese et al., 2016; Deng et al., 2026); to our knowledge, it is the first open-source procedure coding system to combine these A Compile coding guidelines into an executable graph offline, once per guideline release           
+
+> Guidelines
+> guides NCCI, MUE
+> Extract & curate
+> LLM + experts, sourced
+> facets Φ rules ℛ
+> decision tables
+> Compile & check
+> accepted only if
+> ✓siblings mutually exclusive
+> ✓every code reachable
+> ✓add-ons have a primary
+> Executable knowledge graph 𝒢
+> domains → concepts → decision tables
+> Neuroangiography
+> Carotid study
+> Vertebral study
+> decision table
+> 36223 v = common
+> 36224 v = internal
+> B
+
+Code each note: the LLM navigates, the executor decides per operative note             
+
+> Operative note
+> quoted spans
+> LLM agent
+> walks node by node 𝒢
+> never names a code
+> Quoted facts αᵢ
+> facet values + quotes
+> imaging = intracranial ❞
+> side = right ❞
+> vessel v = not documented
+> Executor
+> deterministic, no LLM
+> φ⟦c(αᵢ) {T, F, U} ⟧∈
+> code only forced decisions
+> add-on NCCI MUE
+> Codes
+> with provenance
+> 36226 36228 76937
+> 36223 or 36224?
+> missing fact → ask
+> C
+
+Clinician in the loop only when a deciding fact is missing                          
+
+> Coder review in the workspace
+> replay path evidence & rules what-if audit packet
+> One-tap answer
+> Common Internal ✓
+> Ask the surgeon
+> Common or internal carotid?
+> Addendum
+> signed ✓
+> unknown fact → question re-run with v = internal · no LLM call
+> LLM step deterministic step clinician data = ( ,, Φ, ,)𝒢 𝒟 𝒫 ℱ ℛ guideline graph αᵢ quoted facts φ⟦c(αᵢ) {T, F, U} ⟧∈condition of code c
+
+Figure 2: MedNav overview. (A) Guidelines compile once into an executable graph. (B) Per note, the LLM walks the graph and quotes facts but never names a code; the executor codes only forced decisions (Eq. 2) and enforces the rules. (C) A missing fact becomes a question (Eq. 3), and the answer re-runs the executor with no model call. 
+
+System Codes Rules Asks Evidence 
+
+360 Encompass both edits ✓ ✓
+
+Nym both ✓ n.r. ✓
+
+CPTCoder CPT partial n.r. n.r. Longo et al. CPT ✓ n.r. n.r. Code Like Humans ICD × n.r. ✓
+
+MedNav (ours) CPT ✓ ✓ ✓
+
+Table 1: Systems compared from their public material; shading: commercial (yellow), academic (blue), ours (green). Rules : bundling, add-on, or unit rules enforced on the output (edits: shown as prompts; partial: mutual-exclusion repair). Asks : queries the clinician. Evidence :links decisions to note passages. n.r.: not reported. 
+
+properties, released with its interface and a demon-stration graph (Table 1). 
+
+3 System Architecture 
+
+Figure 2 shows the three parts of MedNav; imple-mentation and release are in Appendix B. 
+
+3.1 Executable Knowledge Graph 
+
+The graph is 
+
+G = ( D, P, Φ, F, R), F = {(c, φ c)}c∈CF ,
+
+(1) where domains D group procedure concepts P,each concept links to the code families F that can report it, and facets Φ are typed clinical attributes (category, yes/no, count, measurement, or spinal levels). Each family F is a decision table that gives every member code c ∈ CF a condition φc, a con-junction of facet tests (Eq. 1). For instance, the concept carotid angiography links to a family with 
+
+φ36223 : v=common and φ36224 : v=internal over the facet v, the vessel the catheter reached. Typed rules R encode add-on eligibility, bundling, unit caps (NCCI and MUE; Centers for Medicare & Medicaid Services, 2026a), documentation require-ments, exclusions, and implied steps; every node and rule cites its guideline source. 
+
+Construction and checks. Frontier LLMs ex-tract the facets, decision tables, and rules from licensed guideline pages (an AAPC neurosurgery coding guide and the Optum 2024 Current Proce-dural Coding Expert ), and the authors review the re-sult against the source pages. The compiler accepts the graph only if it is well-formed, siblings in a family are mutually exclusive, every code is reach-able, and every add-on has a reachable primary that no exclusion forbids (Eqs. 4–6, Appendix A). The evaluation graph has 199 families over 1,144 codes and passes all checks, which establish structural consistency, not clinical completeness. 
+
+3.2 Grounded Agentic Navigation 
+
+The LLM acts only through the tools T = {open ,
+
+start , facets , submit , search , link , finish }, which open graph nodes, start a procedure instance, list its open facets, submit facts, search the note, link a step to an existing procedure, and finish (Table 3). 3 45      
+
+> Figure 3: The surgeon’s side of the case in Figure 1. 3Questions name their procedure, quote the passage, and offer one-tap answers or Not performed .4What-if: had the femoral run imaged the limb, 75710 would be added.
+> 5Answers drafted into a signed addendum.
+
+None emits a code. Each turn is one JSON action under grammar-constrained decoding over graph identifiers, and runtime checks reject invalid or irrelevant facet values; planned, aborted, and other surgeons’ procedures are not coded. Each performed procedure is an instance i with its own assignment αi, so two carotid studies are de-cided independently. A fact is a tuple (i, ϕ, v, o, s ):facet ϕ of instance i has value v, with origin 
+
+o ∈ { quote , answer , default , rule } and, for quotes, an aligned note span s. A quote that cannot be aligned leaves the fact undocumented. Before fin-ishing, the agent must account for every operative sentence not covered by a quote or declared out of scope; if its step budget runs out first, the executor decides from the facts recorded so far. The action sequence is the run’s navigation path, a trace coders can replay. 
+
+3.3 Deterministic Executor and Targeted Questions Code selection. The executor evaluates each con-dition in Kleene three-valued logic, JφcK(αi) ∈{T, F, U}; a facet the note leaves open is unknown unless it has an explicit silence default. With TF
+
+and UF the true and unknown members, a family yields a code only when the decision is forced: 
+
+code( F, α i) = c ⇐⇒ TF = {c} ∧ UF = ∅.
+
+(2) 
+
+Rule enforcement. From the selected codes with units and counted add-ons, Y0, the executor re-moves rule-breaking codes until nothing changes, 
+
+Yk+1 = Yk \ rm( Yk) until rm( Yk) = ∅: un-supported add-ons, encoded exclusions, and non-overridable NCCI conflicts are removed. No pass adds a code, so a fixpoint is reached; MUE and fre-quency rules then cap units. A conflict a modifier could override becomes a question about distinct services, and a code with an unknown documen-tation requirement stays at low confidence with a question attached. 
+
+Targeted questions. When a family still has un-known members ( UF̸ = ∅), MedNav asks the sur-geon instead of guessing, choosing the facet whose worst-case answer leaves the fewest candidates, 
+
+ϕ∗ = arg min  
+
+> ϕ
+
+max 
+
+> v∈Vϕ
+
+C(αi[ϕ ← v]) , (3) where Vϕ is the facet’s domain (representative thresholds for numbers) and C the family’s codes not yet excluded. Implied steps add a procedure with open facets, so its code is asked about rather than assumed; procedures outside the graph or with contradictory facts go to the coder. Every output stores its facts, spans, rules, and sources, and since the decision is deterministic given the graph, facts, and answers, an answer re-executes in milliseconds without a model call. 
+
+4 User Interface and Walk-through 
+
+We follow a synthetic cerebral angiogram through the workspace (Figures 1 and 3): the note sits on the left, and the right panel adapts to the role.  
+
+> 1
+
+Watch the navigation. The graph lights up as the agent opens concepts, records procedures, and quotes facts; a slider replays a finished path step by step, so attendees can explore a prepared run.  
+
+> 2
+
+Check the evidence. Hovering a code card highlights its passages in the note; the card lists the code’s graph path, rules, and sources, and a re-view flag, not a calibrated probability, marks codes resting on defaults, rule-derived facts, or open doc-umentation requirements. Codes considered but not reported keep their reasons, such as the arch injection included in the selective studies.  
+
+> 3
+
+Ask the surgeon. Before any answer, the case shows four codes and three questions: the right carotid study is uncoded because the note does not say which vessel was selected. The surgeon answers with one tap each: the catheter reached the internal carotid, adding 36224; a permanent ultrasound image was saved, confirming 76937; and the femoral run imaged only the access site, so the limb study is not separately reported. Each answer re-executes the stored facts, and the case reaches its expected five codes.  
+
+> 4
+
+– 6 Preview, sign, and export. A what-if pre-view shows how a different fact would change the codes, with the rule behind each removal, and com-mits nothing until applied. The answers are drafted into an addendum from clinical sentences stored in the graph, which the surgeon edits and signs. One click exports an audit packet with the codes, evidence, rules, sources, timed answers, signed ad-dendum, and graph, prompt, and model versions; it contains the evidence passages but not the note, which it identifies by hash. 
+
+Online demo. The public demo runs three syn-thetic cases in the browser: the agent’s recorded navigation is replayed, while the executor, ques-tions, what-if, addendum, and audit packet run live. The repository runs the full system on any note with a local or hosted LLM. 
+
+5 Evaluation 
+
+We evaluate MedNav on real notes against direct prompting and a retrieval baseline built from the same guidelines. 
+
+5.1 Experimental Setup Dataset. We use 2,458 operative and procedure notes from Jefferson Health neurological surgery whose billed procedures fall within the graph’s scope, under a quality improvement approval of the Thomas Jefferson University IRB (iRISID-2026-1887), processed only on institutional servers. A note-level split stratified by the most frequent billed code gives 493 development and 1,965 held-out test notes (5,905 billed codes, 54 distinct); the graph and prompts were developed on the development notes only. All results compare with the codes billed by certified coders. 
+
+Open-weight LLMs and baselines. Because notes may not leave the institution, we use four open-weight models served with vLLM on one NVIDIA H100: gpt-oss-120B (OpenAI, 2025), Qwen3-32B (Yang et al., 2025), MedGemma-27B (Sellergren et al., 2025), and Nemotron-3.5-120B (12B active; NVIDIA, 2026), the first and last re-leased for agentic tool use. Each model is also run with direct prompting (note and coding instruc-tions) and retrieval augmentation (RAG), which adds the ten graph entries ranked highest by BM25, so RAG and MedNav share the same guideline content (settings in Appendix C). 
+
+Metrics. We report micro precision, recall, and F1 over each note’s set of CPT codes (ignoring units and modifiers); full coverage , the share of notes whose output contains every billed code (rather than exact match, since coders also omit codes, Searle et al., 2020, and precision already counts extra ones); and rule violations , the share of notes whose output breaks an encoded hard rule (an NCCI indicator-0 pair, an add-on without its primary, or units above the MUE limit). F1 dif-ferences carry 95% paired note-bootstrap intervals (2,000 resamples), computed before rounding. 
+
+5.2 Results Comparison with direct prompting. Coding from the note alone, the models reach 0.2 to 41.5 F1 and break a hard rule in 11 to 39% of notes (Ta-ble 2). MedNav lifts every model to 51.1–74.6 F1, a gain of 33 to 60 points, with no rule violations. 
+
+Comparison with retrieval. Retrieval is the bet-ter baseline (37–50 F1), yet MedNav improves F1 for every model: by 3.9 points for Qwen3 (95% CI 2.3–5.8), 11.4 for gpt-oss (10.0–12.8), 22.9 for MedGemma (21.3–24.5), and 25.0 for Nemotron (23.8–26.2). It is more precise for three models and within 1.3 points for Nemotron, while recall rises by up to 2 × and full coverage by 2–11 ×. Re-trieval does not make the rules stick: RAG breaks a hard rule in 37 to 42% of notes, mostly unit limits, whereas MedNav enforces every encoded rule by construction (Appendix A). 
+
+Oracle answers. Many deciding facts remain un-resolved after reading, whether absent from the note or missed, and MedNav asks about them in-stead of guessing. To measure what its questions can recover, an oracle answers them with the choice that best matches the billed codes, with no clinician Model System Precision Recall F1 Full coverage Rule violations ↓                                                                                    
+
+> gpt-oss-120B Direct 10.5 8.7 9.5 2.6 10.7 RAG 62.3 39.0 47.9 3.6 42.3 MedNav 62.9 56.1 59.3 23.1 0.0
+> with oracle answers †73.3 75.6 74.4 59.4 0.0 Qwen3-32B Direct 4.1 4.3 4.2 0.5 28.5 RAG 63.0 37.7 47.2 3.6 41.7 MedNav 74.8 38.8 51.1 8.0 0.0
+> with oracle answers †83.6 72.2 77.5 51.6 0.0 MedGemma-27B Direct 0.3 0.2 0.2 0.0 39.3 RAG 45.2 32.0 37.4 3.5 37.8 MedNav 77.7 49.4 60.4 20.6 0.0
+> with oracle answers †82.9 67.9 74.7 50.7 0.0 Nemotron-3.5-120B Direct 51.7 34.6 41.5 9.6 23.0 RAG 76.7 36.7 49.6 3.8 36.9 MedNav 75.4 73.8 74.6 41.1 0.0
+> with oracle answers †78.8 87.5 82.9 71.2 0.0
+
+Table 2: Results on the 1,965 held-out test notes (%) against billed codes: precision, recall, and F1 are micro-averaged over per-note code sets; full coverage and rule violations are shares of notes (§5.1; Rule violations : lower is better). Bold: best system per model and, in shaded rows, best model. Shaded rows: codes MedNav returns once an oracle answers its questions, without another model call. †Oracle answers derived from the billed codes, not from clinicians (Appendix C). 
+
+in the loop (Appendix C). With its questions an-swered this way (1.2 to 5.2 per note on average), F1 rises by a further 8 to 26 points, to 74.4–82.9, and the output includes every billed code for 51 to 71% of notes, against at most 4% for RAG; the strongest navigator needs the fewest questions. These rows show what answering can add, not clinician perfor-mance. 
+
+Navigation analysis. To test our hypothesis (§1), we score each (note, billed family) pair for reach 
+
+(the output contains some member of the fam-ily) and, if reached, within-family accuracy (the output’s members equal the billed ones). Within-family accuracy is uniformly high (89.5–95.6%), since the executor decides it, whereas reach ranges from 40.7% (Qwen3) to 75.6% (Nemotron). The two models released for agentic tool use reach the most families, Nemotron followed by gpt-oss (58.5%). Models thus differ mainly in reach, which requires navigating to the family and recording its facts, consistent with our hypothesis that naviga-tion is the main lever and suggesting that advances in agentic LLMs carry over; the evidence is correla-tional, as the models also differ in size and training (Appendix D). 
+
+6 Conclusion 
+
+MedNav grounds LLM reasoning in an executable knowledge graph: the model navigates and quotes, a deterministic executor decides, and the surgeon resolves what the note leaves out. On real neurosur-gical notes it improves every open-weight model over direct prompting and retrieval augmentation without breaking an encoded rule, and best with a model built for agentic tool use, and a guideline update means recompiling the graph rather than re-training a model. Deployment at Jefferson Health neurosurgery will add local validation, coder re-view, and a clinician usability study. 
+
+Acknowledgments. We thank Zhe Chen and Nabila Shawki for help obtaining the data. Claude assisted in drafting the graph and interface and in polishing the text; the authors reviewed all outputs and take full responsibility. 
+
+Ethics and Broader Impact 
+
+Limitations. Our evaluation covers neurosurgi-cal notes from one institution; extending MedNav to other specialties means compiling their guide-lines into the graph, which the compiler’s checks make systematic but not automatic. Modifiers other than the distinct-service override are outside the current scope. 
+
+Ethics. The study was approved as a quality im-provement project by the Thomas Jefferson Uni-versity IRB (iRISID-2026-1887); the models ran on institutional servers, and no notes are released. MedNav recommends codes for review by certi-fied coders and never submits claims; its effect on automation bias has not been evaluated. References 
+
+AKASA. 2026. AKASA unveils generative AI medical coding. Accessed November 2026. American Medical Association. 2026. CPT ® code set overview. Accessed November 2026. Krishanu Das Baksi, Elijah Soba, John J. Higgins, Ravi Saini, Jaden Wood, Jane Cook, Jack Scott, Nir-mala Pudota, Tim Weninger, Edward Bowen, and Sanmitra Bhattacharya. 2024. MedCodER: A gen-erative AI assistant for medical coding. Preprint ,arXiv:2409.15368. Joseph S. Boyle, Antanas Kascenas, Pat Lok, Maria Li-akata, and Alison Q. O’Neil. 2023. Automated clini-cal coding using off-the-shelf large language models. In NeurIPS 2023 Workshop on Deep Generative Mod-els for Health (DGM4H) .Diego Calvanese, Marlon Dumas, Ülari Laurson, Fab-rizio M. Maggi, Marco Montali, and Irene Teinemaa. 2016. Semantics and analysis of DMN decision ta-bles. In Business Process Management (BPM 2016) ,volume 9850 of Lecture Notes in Computer Science ,pages 217–233. Springer. Centers for Medicare & Medicaid Services. 2026a. Na-tional correct coding initiative (NCCI) edits for Medi-care: Procedure-to-procedure, medically unlikely, and add-on code edits. Centers for Medicare & Medicaid Services. 2026b. Physician fee schedule relative value files: RVU26A (January 2026 release). Ruiqi Deng, Geoffrey Martin, Tony Wang, Gongbo Zhang, Yi Liu, Chunhua Weng, Yanshan Wang, Justin F. Rousseau, and Yifan Peng. 2026. CPG-Prompt: Translating clinical guidelines into large language model-executable decision support. Jour-nal of the American Medical Informatics Association ,33(4):855–862. Luyu Gao, Aman Madaan, Shuyan Zhou, Uri Alon, Pengfei Liu, Yiming Yang, Jamie Callan, and Gra-ham Neubig. 2023. PAL: Program-aided language models. In Proceedings of the 40th International Conference on Machine Learning , volume 202 of 
+
+Proceedings of Machine Learning Research , pages 10764–10799. PMLR. Alexander Kazberouk, Brook I. Martin, Jennifer P. Stevens, and Kevin J. McGuire. 2015. Validation of an administrative coding algorithm for classifying surgical indication and operative features of spine surgery. Spine , 40(2):114–120. Keith Kwan. 2024. Large language models are good medical coders, if provided with tools. Preprint ,arXiv:2407.12849. M. Longo, N. Mummareddy, G. Koutsouras, L. Ve-lagapudi, A. Bhamidipati, M. Froehler, M. Fusco, K. Raygor, and R. V. Chitale. 2026. O-021 A hybrid large language model-deterministic rules engine for blinded CPT code assignment in neurointerventional surgery. Journal of NeuroInterventional Surgery ,18(Suppl 1):A19. SNIS 23rd Annual Meeting oral abstract. Jennifer Lubell. 2026. Addressing another health care shortage: Medical coders. AMA News. Accessed November 2026. Andreas Motzfeldt, Joakim Edin, Casper L. Christensen, Christian Hardmeier, Lars Maaløe, and Anna Rogers. 2025. Code like humans: A multi-agent solution for medical coding. In Findings of the Association for Computational Linguistics: EMNLP 2025 .NVIDIA. 2026. Nemotron 3.5 Super and Lightning: Open, efficient mixture-of-experts hybrid Mamba-transformer models for agentic AI. Technical report, NVIDIA. Nym Health. 2026. The Nym engine: Autonomous medical coding. Accessed November 2026. OpenAI. 2025. gpt-oss-120b & gpt-oss-20b model card. 
+
+Preprint , arXiv:2508.10925. Liangming Pan, Alon Albalak, Xinyi Wang, and William Yang Wang. 2023. Logic-LM: Empower-ing large language models with symbolic solvers for faithful logical reasoning. In Findings of the Associ-ation for Computational Linguistics: EMNLP 2023 .Joanna M. Roy, D. Mitchell Self, Emily Isch, Basel Mus-mar, Matthews Lan, Kavantissa Keppetipola, Sravan-thi Koduri, Mary-Katharine Pontarelli, Stavropoula I. Tjoumakaris, M. Reid Gooch, Robert H. Rosen-wasser, and Pascal M. Jabbour. 2025. Evaluating large language models for automated CPT code pre-diction in endovascular neurosurgery. Journal of Medical Systems , 49(1):15. Thomas Searle, Zina Ibrahim, and Richard Dobson. 2020. Experimental evaluation and development of a silver-standard for the MIMIC-III clinical coding dataset. In Proceedings of the 19th SIGBioMed Work-shop on Biomedical Language Processing , pages 76– 85. Association for Computational Linguistics. Andrew Sellergren et al. 2025. MedGemma technical report. Preprint , arXiv:2507.05201. Solventum. 2026. 360 Encompass Professional. Ac-cessed November 2026. Ali Soroush, Benjamin S. Glicksberg, Eyal Zimlich-man, Yiftach Barash, Robert Freeman, Alexander W. Charney, Girish N. Nadkarni, and Eyal Klang. 2024. Large language models are poor medical coders — benchmarking of medical code querying. NEJM AI ,1(5). Benlu Wang, Ziyao Shangguan, Kyle Tegtmeier, Zhenyu Zhang, Sophie Chheang, and Arman Cohan. 2026. CPTCoder: A reliable LLM system for medi-cal procedure code prediction. In Proceedings of the 64th Annual Meeting of the Association for Compu-tational Linguistics (Volume 3: System Demonstra-tions) , pages 605–614. An Yang et al. 2025. Qwen3 technical report. Preprint ,arXiv:2505.09388. Moy Yuan, Han-Chin Shing, Mitch Strong, and Chai-tanya Shivade. 2025. Toward reliable clinical coding with language models: Verification and lightweight adaptation. In Proceedings of the 2025 Conference on Empirical Methods in Natural Language Process-ing: Industry Track , pages 173–184, Suzhou (China). Association for Computational Linguistics. A Executor Semantics and Guarantees 
+
+Build-time checks. Over facet assignments α,with add-ons A and exclusions X , the compiler requires 
+
+∀c̸ = c′ ∈ CF : ∄α : φc(α) ∧ φc′ (α), (4) 
+
+∀c ∈ CF : ∃α : φc(α), (5) 
+
+∀a ∈ A : ∃b ∈ prim( a) : reach( b) ∧ (a, b ) /∈ X ,
+
+(6) so siblings are mutually exclusive, every code is reachable, and every add-on has an admissible pri-mary. Eqs. 4–5 are checked by enumerating each family’s distinguishing facet values (categories and points around numeric thresholds), and Eq. 6 against the add-on, exclusion, and NCCI rules; dan-gling references are errors, and uncovered assign-ments are reported as gaps. 
+
+Fact resolution. Each facet ϕ has a domain Vϕ
+
+and a silence default δϕ ∈ Vϕ ∪ {⊥} , where ⊥
+
+means unknown. With fi(ϕ) = ( v, o ) the recorded fact and O+ = {quote , answer , rule },
+
+αi(ϕ) = 
+
+(
+
+v if fi(ϕ) = ( v, o ), o ∈ O+,δϕ otherwise . (7) A test ψ = ( ϕ ∈ ρ), ρ ⊆ Vϕ, is U if α(ϕ) = ⊥
+
+and otherwise T or F; conditions φc = V 
+
+> j
+
+ψc,j and derived facets (disjunctions of tests) use Kleene logic. Each family of a performed instance then has one outcome: 
+
+out F (αi) = 
+
+
+
+c TF = {c}, U F = ∅,
+
+ask, Eq. 3 UF̸ = ∅,
+
+refer TF = UF = ∅.
+
+(8) Referrals go to the coder; |TF | ≥ 2 is excluded by Eq. 4. 
+
+Family decisions are stable under answers. Let 
+
+U ⊑ T, F, and α ⊑ α′ if α′ agrees with α wherever 
+
+α(ϕ)̸ = ⊥.
+
+Proposition 1. If α ⊑ α′, then JφcK(α) ⊑ JφcK(α′)
+
+for every c, so a decided family keeps its code. 
+
+Proof. Tests are monotone by definition, Kleene 
+
+∧ and ∨ are monotone, and monotone maps com-pose; if TF = {c} and UF = ∅, every member is maximal ( T or F). □
+
+Questions target only facets with αi(ϕ) = ⊥, so an answer refines αi: it can close a family but not change its code. This holds per instance before rule enforcement, so rules may still remove the code; marking a procedure not performed or correcting a known fact is not a refinement. 
+
+Determinism and termination. Proposition 2. 
+
+The output is a function of G, the facts, and the answers, and rule enforcement ends within |Y0| + 1 
+
+passes. 
+
+Proof. Evaluation is deterministic, Eq. 3 breaks ties by facet identifier, and rules apply in a fixed order. A pass that changes Yk removes a line and none adds one; units are only capped. □
+
+Both concern executing the encoded rules, not whether facts are entailed by the note or the graph matches the guidelines.             
+
+> Action Contract
+> open Read the root, a domain, or a concept.
+> start Record a concept, status, and located quote.
+> facets Return the instance’s unresolved facets.
+> submit Validate a value and quote, or record it as miss-ing.
+> search Retrieve sentences matching query words.
+> link Locate a step quote; add no fact or code.
+> finish Check coverage; record located outside-scope quotes.
+> Table 3: Agent actions T(§3.2); identifiers are grammar-constrained and facet values checked at run-time.
+
+B Implementation and Release 
+
+A FastAPI service streams runs to the React inter-face as typed events. Answers and what-if changes re-execute stored facts without a model call. Any OpenAI-compatible endpoint or hosted API works, with user keys held only for the session; the au-dit log stores hashes, versions, codes, and timing, never note text, while an exported audit packet con-tains evidence passages. The release includes the package, interface, Dockerfile, and a small sub-graph with three synthetic demo cases that the on-line demo runs in the browser; mednav build-kb 
+
+compiles a user’s own graph. 
+
+C Experimental Setup 
+
+Data. Notes are split 80/20 (test/development, fixed seed), stratified by most frequent billed code; patients may span both sets. Billed codes are not adjudicated, and metrics ignore units. 
+
+Models. Nemotron uses NVIDIA’s NVFP4 re-lease; gpt-oss and Nemotron reason at medium effort, Qwen3 in thinking mode, and MedGemma without reasoning. Output is capped at 12k–16k tokens per step, and MedNav at 15 actions per pro-cedure and 60 per note. 
+
+Baselines. Both return codes, units, and quotes as JSON; RAG adds the top ten graph entries by BM25. Outputs are decoded under a JSON schema and every run completed, so the low direct scores reflect the codes returned, not formatting; Nemotron reaches 41.5 F1 under the same prompt. 
+
+Oracle answers. Each open question is answered from the billing record with the choice that maxi-mizes billed true minus false positives (counts 1– 6), or by marking the procedure not performed if strictly better; the executor re-runs for up to 12 rounds. 
+
+D Interaction Cost and Note-Level Accuracy 
+
+Questions per note range from 1.2 to 5.2 (Fig-ure 4a). Reach and within-family accuracy (§5.2) are scored per (note, billed family) pair, so they do not multiply to code-level recall; Nemotron exhausts its step budget on 9 notes, the other models on 130 to 295. Analysis takes min-utes rather than RAG’s seconds (Figure 4b), suiting coding ahead of review; answers take milliseconds. MedNav’s mean per-note F1 is 55.3/47.2/56.7/72.2 and its recall averaged over the 54 billed code types 40.2/37.5/39.9/53.6 (gpt-oss/Qwen3/MedGemma/Nemotron).             
+
+> gpt-oss Qwen3 MedGemma Nemotron
+> 0246
+> (a)
+> 4.72.65.21.25.33.43.71.7
+> per note questions answer events gpt-oss Qwen3 MedGemma Nemotron 0.1 110 100
+> (b)
+> 6.6 27.7 11.9 8.1 17 s 38 s 8 s 22 s
+> min per note MedNav (median, 90th pct.) RAG (median)
+
+Figure 4: Cost per note. (a) Questions before any an-swer, and oracle answer events (including follow-ups; not clinician time). (b) Runtime of the initial analysis, log scale; timings descriptive, hardware and concur-rency not controlled. 
+
+E Prompts 
+
+Navigation agent. The system prompt is fol-lowed by the list of graph domains. 
+
+> System prompt: navigation agent
+
+You are the reader in a procedure-coding system. You read an operative or procedure note and navigate a graph built from coding guidelines. You never name or choose a code: a separate program decides the codes from the facts you submit. Each turn, return exactly one action: 
+
+open_node(node) : read a domain or a procedure concept (“root” lists the domains). 
+
+start_procedure(concept, status, quote) : record one procedure instance this note documents, with a ver-batim quote. Status: performed (done by the operating surgeon in this operation), aborted, planned (not done), or other_surgeon. Do not record procedures from the patient’s history. If the same procedure is done more than once (for example on several vessels or sides), start one instance each. 
+
+get_facets(pid) : list the facts that still decide the codes of that procedure. 
+
+submit_fact(pid, facet, value, quote) : one fact with a verbatim quote from the note that states it. If the note does not state it, submit the value “not_documented”. Never guess. 
+
+link(pid, quote) : attach a sentence that is a step of a procedure you already recorded (for example vascular access, catheter navigation, contrast injection, closure, positioning) to that procedure. 
+
+search_note(query) : find sentences that contain words. 
+
+finish(outside_guideline) : end, listing quotes of op-erative actions that no concept in the graph covers. Start a procedure only for a distinct service the note doc-uments as done. Steps of a procedure are not separate procedures: link them to it. Every operative action in the note must end up recorded as a procedure, linked to one, or listed as outside the guideline. Never start a procedure just to account for a sentence. Quotes must be copied from the note exactly. 
+
+Baselines. Direct prompting uses the system prompt below; RAG appends “Guideline entries that may be relevant:” and the ten entries, each giving the code, its descriptor, clinical description, and coding tips. The note follows in the user turn. 
+
+> System prompt: direct prompting and RAG
+
+You are a certified procedural coder. Read the operative or procedure note and report the CPT codes the operating surgeon bills for this encounter: procedure codes only (no evaluation and management, anesthesia, pathology, facility or ICD-10 codes; no modifiers). Report each code once with its number of units, and quote verbatim the sentence of the note that supports it. Report only what the note documents as performed by the operating surgeon in this operation; do not report planned, aborted or prior procedures. Return an empty list if no procedure code applies.

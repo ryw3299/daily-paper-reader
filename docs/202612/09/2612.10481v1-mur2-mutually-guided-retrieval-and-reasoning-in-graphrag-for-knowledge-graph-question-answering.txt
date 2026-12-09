@@ -1,0 +1,880 @@
+Title: MuR2: Mutually Guided Retrieval and Reasoning in GraphRAG for Knowledge Graph Question Answering
+
+URL Source: https://arxiv.org/pdf/2612.10481v1
+
+Published Time: Tue, 08 Dec 2026 05:11:14 GMT
+
+Number of Pages: 14
+
+Markdown Content:
+> 1
+
+# Mu R2: Mutually Guided Retrieval and Reasoning in GraphRAG for Knowledge Graph Question Answering 
+
+Qian Guo 
+
+Guangzhou University, Guangzhou, China 
+
+2112406180@e.gzhu.edu.cn 
+
+Yajing Wu 
+
+Chinese Academy of Sciences, China Guangzhou University, Guangzhou, China 
+
+yajing.wu@ia.ac.cn 
+
+Yongqiang Tang 
+
+Chinese Academy of Sciences, China Guangzhou University, Guangzhou, China 
+
+yongqiang.tang@ia.ac.cn 
+
+Wensheng Zhang 
+
+Guangzhou University, Guangzhou, China 
+
+zhangwenshengia@hotmail.com 
+
+Abstract —Graph-based Retrieval-Augmented Generation (GraphRAG) supports Knowledge Graph Question Answering (KGQA) by retrieving relational evidence with a Graph Neural Network (GNN) for Large Language Model (LLM) reasoning. However, in most GraphRAG frameworks, retrievers and LLM reasoners often make key decisions at separate stages, which can leave evidence selection semantically misaligned with the reasoner’s interpretation of the question. To this end, we propose Mu R2 (Mutually Guided Retrieval and Reasoning), which uses language semantics to guide GNN retrieval and retrieved relations to guide LLM question decomposition. Specifically, to provide feature-level semantic supervision beyond answer-entity labels, Mu R2 aligns projected final states of reachable correct-answer entities with frozen semantic features during training. Further, we combine entity scores with maximum accumulated path relevance in both the intermediate ranking loss and final candidate ranking. In turn, Mu R2 constructs reference questions from retrieved path facts and selects them by question relevance and candidate rank, helping the LLM formulate subquestions that correspond to the available graph evidence. Extensive experiments on KGQA benchmarks demonstrate the effectiveness of Mu R2, achieving state-of-the-art performance in both H@1 and F1 among the compared GraphRAG methods under identical settings. 
+
+Index Terms —Knowledge Graph Question Answering, Retrieval-Augmented Generation, Large Language Models, Graph Neural Network. 
+
+This work was supported in part by the New Generation Ar-tificial Intelligence-National Science and Technology Major Project (2025ZD0123401) of China, and in part by the National Natural Science Foundation of China (62476274, U22B2048, 62622603), in part by the Special Project of Joint Funding for Municipal, University (Institute) and Enterprise under the Guangzhou Basic Research Program (2024A03J0395), in part by the Science and Technology Projects in Guangzhou (2024D03J0010).( Qian Guo and Yajing Wu contributed equally to this work. ) ( Corresponding authors: Yajing Wu and Yongqiang Tang. )Q. Guo and W. Zhang are with Guangzhou University, Guangzhou, 510006, China. Y. Wu and Y. Tang are with the Institute of Automation, Chinese Academy of Sciences, Beijing, 100190, China, and Guangzhou University, Guangzhou, 510006, China. 
+
+I. I NTRODUCTION 
+
+# RECENT advances in Large Language Models (LLMs) have driven progress in knowledge-intensive question answering, yet gaps in their internal knowledge can lead to hallucinated answers [1], [2]. Knowledge Graphs (KGs) pro-vide explicit facts about entities and their relations as external evidence for LLM answers [3], [4]. In Knowledge Graph Question Answering (KGQA), Retrieval-Augmented Gener-ation (RAG) methods retrieve question-relevant facts from the KG to support LLM answer generation [4], [5]. Graph-based RAG (GraphRAG) further exploits the graph’s relational structure to retrieve and organize this evidence [6]. This ability to connect evidence across relations makes GraphRAG well suited to complex KGQA involving multi-hop reasoning [7]. Within this GraphRAG paradigm, KGQA systems coordi-nate two functional roles: a retriever selects question-relevant graph evidence, and a reasoner uses that evidence to derive the answer [3], [8]. Fig. 1(1) illustrates one representative design, in which a Graph Neural Network (GNN) retrieves graph evidence and an LLM reasons over it, exemplified by GNN-RAG [4] and DualR [1]. By delegating graph exploration to the GNN, this design reduces the need for repeated LLM calls during retrieval while retaining the LLM’s ability to compare and interpret the retrieved paths [1], [4]. Yet structural validity alone does not ensure that highly ranked evidence matches the relations required by the question [8], [9]. As illustrated in Fig. 1(1), a retriever may rank “Peruvian libra,” reached through “formerly used,” above “Peruvian nuevo sol,” reached through “currency used,” although the question asks which currency is used in Puno Region’s country. To make the intermediate reasoning steps explicit before retrieval, an alter-native design first decomposes the question and then retrieves evidence for the resulting subquestions. This decomposition focuses retrieval on simpler subquestions. ProgRAG [8] and KELDaR [10] exemplify this decomposition-first design, as arXiv:2612.10481v1 [cs.AI] 7 Dec 2026 2Q: In Puno Region's country, what money is used?       
+
+> (1) GNN Retrieval followed by LLM Answering
+> LLM
+> (3) Our method
+> (2) Decomposition before retrieval
+> KG
+> LLM
+> LLM
+> Q₁: Which country
+> is Puno Region in?
+> Q₂: {A₁} What
+> currency is issued specifically for Puno Region in this country?
+> A₁: {Peru}
+> Q₂: {Q₁ answer} What currency is
+> issued specifically for Puno Region in this country?
+> A₂: {}
+> High structural score, low semantic relevance
+> Puno Region
+> Peru
+> Peruvian nuevo sol
+> Peruvian inti
+> Peruvian libra formerly used
+> Puno Region
+> KG
+> Puno Region
+> LLM
+> u₁: Which country is Puno Region in?
+> u₂: What currency is used in
+> {y ₁}?
+> y₁: {Peru}
+> Q₂: What currency is used in
+> {Peru }?
+> y₂: { Peruvian nuevo sol }
+> Path-Guided Question Decomposition
+> LLM
+> Peru
+> formerly used
+> Puno Region Peruvian nuevo sol
+> Peruvian inti
+> Peruvian libra
+> Semantic Alignment
+> Peruvian libra
+> Final answer
+> No matching currency
+> was found.
+> Peruvian nuevo sol
+> Final answer
+
+×
+
+×
+
+√
+
+> KG
+> GNN
+> Semantic-aware GNN
+
+Fig. 1. Illustrative comparison of retrieval and reasoning designs for KGQA. (1) GNN retrieval followed by LLM answering: the GNN prioritizes a candidate supported by a structurally valid but question-mismatched path through “formerly used,” and the LLM subsequently returns the former currency Peruvian libra. (2) Decomposition before retrieval may introduce a region-specific issuance constraint absent from the question, leaving the second subquestion unanswered. (3) Mu R2 introduces mutual guidance: language semantics guides GNN retrieval, while retrieved relations guide LLM question decomposition along the intended country-to-currency chain, yielding Peruvian nuevo sol. 
+
+illustrated in Fig. 1(2). However, if an early subquestion commits to an unsupported relation interpretation, subsequent retrieval can be restricted to the resulting search direction. In Fig. 1(2), the second subquestion asks for a currency “issued specifically for Puno Region,” adding a restriction absent from the original question. Although their execution orders differ, both designs rely on decisions made in one stage to organize the next. Overall, making these decisions within separate stages can leave evidence selection and question interpretation insuffi-ciently coordinated [11]. Existing frameworks already connect GNN retrieval and LLM reasoning through semantic repre-sentations and graph paths [1], [4], [12]. In DualR [1], for example, the LLM encodes the question and KG relations to guide GNN propagation. On the one hand, the GNN trans-forms and aggregates these semantic features to score candi-date entities. Answer-entity labels indicate which candidates should score highly, but do not specify which semantics the resulting features should preserve. On the other hand, whether a path supports an answer depends on how its successive relations connect the topic entity to the candidate under the constraints of the question. During propagation, the GNN uses local edge relevance to weight individual messages, but predicting answers from the aggregated entity features leaves the cumulative relevance of those edges implicit in answer supervision. This motivates accounting for the relevance of successive edges along a path when supervising intermediate answer predictions. GNN-retrieved paths also support LLM reasoning by pro-viding evidence for evaluating candidate answers [1], [4]. These relations can also inform an earlier decision: which in-termediate entities and relations to ask about when decompos-ing the question. When decomposition precedes retrieval, the LLM must infer any unstated intermediate relations without graph evidence and may introduce constraints absent from the original question [8], [10]. Drawing on relations in retrieved paths can therefore help ground subquestion formulation in graph evidence, reducing the risk of hallucinations arising from reliance on the LLM’s internal knowledge. To this end, we propose Mu R2 (Mu tually guided Retrieval and Reasoning) for KGQA, which uses language semantics to guide GNN retrieval and retrieved relations to guide LLM question decomposition, as illustrated in Fig. 1(3). Specifically, the retriever uses LLM-derived semantic features of questions and KG relations for graph propagation. During retriever training, we further align projected final GNN features of reachable correct answer entities with frozen LLM-derived semantic features, providing feature-level supervision beyond answer labels. We also incorporate the maximum accumulated edge relevance over retained paths to each candidate into intermediate training supervision and final candidate ranking, allowing answer labels to guide edge-relevance scores more directly. In turn, relation-specific templates convert retrieved path facts into reference questions, which are selected by question relevance and candidate rank. These reference ques-tions provide relation and entity cues before subquestions are generated, helping the LLM formulate reasoning steps that correspond to the available graph evidence. Our main contributions are summarized as follows: 
+
+• We propose Mu R2, a framework for KGQA that coordi-nates GNN retrieval and LLM reasoning through mutual guidance. Language semantics guides graph represen-tation learning and evidence selection, while retrieved relations guide LLM question decomposition. 
+
+• We strengthen retriever training through answer-conditioned semantic feature alignment and intermediate supervision incorporating accumulated path relevance. The former aligns projected answer-entity features with frozen question–answer semantic features, while the latter combines entity-feature scores with accumulated path relevance to compute the intermediate ranking loss. 
+
+• We construct reference questions from GNN-retrieved paths and select them using question relevance and can-didate rank. This makes retrieved relations available to guide LLM question decomposition before intermediate reasoning steps are formed. 
+
+• We conduct extensive experiments on KGQA bench-marks. The results demonstrate the effectiveness of Mu R2
+
+in improving KGQA performance through mutual guid-ance between GNN retrieval and LLM reasoning. The remainder of this paper is organized as follows. Sec-tion II reviews related work on KGQA. Section III formulates the KGQA task and presents Mu R2, covering language-guided GNN retrieval and retrieval-guided decomposition and answer-ing. Section IV presents the experimental results and analysis. Section V concludes the paper. 3
+
+II. R ELATED WORK 
+
+We review three lines of research to clarify the connections between retrieval and reasoning. We first examine evidence retrieval and reasoning over relational structures, covering both evidence acquisition and multi-hop inference. We then discuss the alignment of structural and linguistic representations and the integration of semantic information into representation learning and retrieval. Finally, we consider question decompo-sition, focusing on how complex information needs are orga-nized into intermediate reasoning steps grounded in relational evidence. 
+
+A. Graph-Based Evidence Retrieval and Reasoning 
+
+Graph-based KGQA focuses on acquiring question-relevant evidence and reasoning over its relational structure. Early work explored evidence construction. For example, GraftNet [13] integrates KG facts and textual evidence into question-specific subgraphs. Beyond evidence acquisition, NSM [14] learns intermediate supervision signals to guide multi-hop reasoning. In multi-hop KG link prediction, JMLP [15] encodes historical path context and uses separate relation and entity graph self-attention networks to favor interpretable paths over spurious ones. More recent approaches expose graph evidence as ex-plicit paths to support LLM reasoning [3], [4], [16]. Specif-ically, Think-on-Graph [16] iteratively selects relations and entities, interleaving graph exploration with LLM reasoning. In contrast, GNN-RAG [4] uses a GNN to predict candidate answer entities, extracts the shortest paths connecting question entities to these candidates, and provides the verbalized paths to an LLM. Together, these approaches acquire and organize answer-relevant graph evidence into explicit relational se-quences that support downstream reasoning. However, relying primarily on structural graph traversal or post-retrieval path selection cannot recover answer-relevant paths missed during expansion, nor prevent structurally valid but semantically mismatched relations from dominating retrieval. Selecting accurate relational evidence in KGQA therefore requires incor-porating the question’s language semantics directly into graph representation learning and path selection during retrieval. 
+
+B. Graph-Language Alignment and Semantic Integration 
+
+To address this challenge, graph–language research seeks to establish correspondences between graph structure and language semantics. Rather than relying solely on verbalized paths, related approaches learn mappings between structural and linguistic representations or incorporate language seman-tics into graph representation learning [1], [17]–[19]. For example, GraphGPT [17] combines text–graph grounding with instruction tuning to connect graph structure with language. Similarly, LLaGA [18] organizes graph nodes into structure-aware sequences and projects their representations into the LLM’s token embedding space. In text-based RAG, Con-RAG [20] trains a lightweight connector between a frozen retriever and LLM with document-relevance and language-modeling losses to prepend projected retriever features to document token embeddings. In commonsense QA, HCP [19] uses lexical resources to filter nested entities and attach dictionary paraphrase descriptions to key entity nodes, while applying visibility masks during language-model encoding to fuse QA context into the resulting heterogeneous graph. This design effectively prunes noisy paths and strengthens semantic understanding of graph nodes. In KGQA, DualR [1] uses a frozen LLM to encode questions and KG relations, and projects these encodings into the GNN’s representation space. These studies show that representation mapping and semantic enrichment effectively align graph structure with language during encoding and retrieval, yet downstream LLMs may still struggle to interpret multi-hop relations along the retrieved paths. Closer graph–language integration therefore requires not only injecting language semantics into retrieval, but also guiding LLMs to organize the structural relationships in retrieved evidence. 
+
+C. Question Decomposition for Graph-Grounded Reasoning 
+
+To connect LLM reasoning more closely with graph struc-ture, question decomposition can organize complex questions into intermediate information needs grounded in relational evidence [8], [21]. For example, DARA [21] iteratively decom-poses a question into subtasks, selects relevant KG relations and classes, and incrementally constructs executable logical forms. This grounds the LLM’s intermediate reasoning in concrete operations over the graph. In the related setting of knowledge editing, IRAKE [22] retrieves relevant edited facts before decomposition and uses their associated questions to guide subquestion generation, reducing the risk of skipping necessary facts. More recently, in document-based multi-hop QA, Huang et al. [23] generate dependent subquestions and triple templates before retrieval, and then retrieve passages and extract structured triples to filter irrelevant context. In KGQA, ProgRAG [8] associates subquestions with key entities and progressively extends reasoning paths as these subquestions are answered. This stepwise organization can help the LLM interpret structured evidence by making the relations relevant to each subquestion and the connections between successive steps explicit. Taken together, these studies show that question decomposition helps coordinate structured evidence with LLM reasoning, yet decomposing a KGQA question without prior cues from retrieved graph paths risks generating subquestions misaligned with available KG relations. Utilizing retrieved relational paths to guide decomposition upfront can ground in-termediate reasoning steps directly in available graph evidence. Motivated by these insights, Mu R2 combines language-guided GNN retrieval with retrieval-guided question decomposition to establish mutual guidance between graph retrieval and LLM reasoning. III. A PPROACH 
+
+A. KGQA Task Formulation 
+
+We first formalize the KGQA task and introduce the nota-tion and graph retrieval backbone used throughout the paper. A knowledge graph is represented as G = {(es, r, e o) | es, e o ∈V, r ∈ R} , where V is the entity set and R is the relation set. 4Oq:Candidate paths and scores from GNN 
+
+Subquestions: 
+
+Which university is the home institution of Syracuse Orange football? 
+
+What is the name of the mascot of Syracuse University? 
+
+What is the mascot of Syracuse University? 
+
+Use Uq and Evidq to answer step by step: 
+
+A.Syracuse University Otto the Orange (score: 𝑝𝑝 𝒒𝒒 |𝑺𝑺UOO 𝐿𝐿 )
+
+evidence:{Syracuse Orange football, 
+
+athletics_brand, Syracuse Orange, 
+
+institution , Syracuse University, 
+
+mascot , Otto the Orange} 
+
+Evidq:Supporting evidence 
+
+Final answer 
+
+Syracuse University Otto the Orange 
+
+LLM 
+
+Otto the Orange 
+
+𝑝𝑝 Otto the Orange 𝐿𝐿 
+
+LLM 
+
+(2) Retrieval-Guided LLM Reasoning 
+
+𝒉𝒉𝑞𝑞 
+
+𝒉𝒉𝑟𝑟 
+
+Syracuse Orange 
+
+𝐬𝐬 𝐪𝐪 |𝑺𝑺𝑺𝑺 𝟏𝟏 = 0.42 
+
+Syracuse University Otto the Orange 
+
+𝐬𝐬 𝐪𝐪 |𝑺𝑺𝑺𝑺𝑺𝑺𝑺𝑺 𝟑𝟑 =0.95 
+
+Basketball 
+
+𝒔𝒔 𝒒𝒒 |B𝟑𝟑 =0.36 
+
+Syracuse Orange football  𝒔𝒔 𝒒𝒒 |𝑺𝑺𝑺𝑺f 𝟎𝟎 =0.2 
+
+Syracuse Orange women's basketball 
+
+𝐬𝐬 𝐪𝐪 |𝑺𝑺 𝑺𝑺 𝑶𝑶𝑶𝑶 𝟐𝟐 =0.31 
+
+(1) Language-Guided GNN Retrieval 
+
+…
+
+Mq:Selected references +q 
+
+Question 
+
+q:  What is the name of the mascot by the university which includes Syracuse University Orange Football? 
+
+r
+
+Relation 
+
+## …
+
+sport 
+
+Football helmet 
+
+𝒔𝒔 𝒒𝒒 |𝑭𝑭 𝒉𝒉  
+
+> 𝟐𝟐
+
+=0.09 
+
+American football 
+
+𝒔𝒔 𝒒𝒒 |𝑨𝑨𝑨𝑨 𝟏𝟏 =0.14 
+
+Atlantic Coast Conference 
+
+𝒔𝒔 𝒒𝒒 |𝑨𝑨𝑨𝑨𝑨𝑨 𝟏𝟏 = 𝟎𝟎 . 𝟏𝟏𝟏𝟏 
+
+Clemson Tigers football 
+
+𝒔𝒔 𝒒𝒒 |𝑨𝑨 𝑪𝑪 𝑨𝑨  
+
+> 𝟐𝟐
+
+=0.12 
+
+Syracuse University  𝐬𝐬 𝐪𝐪 |𝑺𝑺𝑺𝑺 𝟐𝟐 =0.68 
+
+Cq:Candidate set 
+
+Syracuse Orange football 
+
+Syracuse Orange 
+
+Syracuse University 
+
+Syracuse University Otto the Orange 
+
+What is the institution of Syracuse Orange? 
+
+What is the athletics brand of Syracuse Orange football? 
+
+Uq: LLM Decomposing 
+
+Fig. 2. Overview of Mu R2. (1) Language-guided GNN retrieval: a frozen LLM encoder extracts question and relation features ( hq , hr ) to guide multi-hop graph propagation. At step ℓ, each entity receives a combined score sℓq|o (entity subscripts abbreviated, e.g., SO for Syracuse Orange ), and candidates in 
+
+Cq are ranked by normalized final probabilities pLq|o to form Oq . (2) Retrieval-guided LLM reasoning: relation templates convert retrieved path facts into selected reference questions Mq to guide the generation of ordered subquestions Uq . The LLM answers these subquestions sequentially using the supporting evidence Evid q and previous question–answer pairs to produce the final answer. Snowflakes indicate LLM parameters kept fixed during the depicted stage. 
+
+Each triple (es, r, e o) connects a source entity es to a target entity eo through relation r.Given a natural language question q and a knowledge graph 
+
+G, KGQA aims to learn a function F (q, G) that predicts the answer entities a ∈ V . We use eq to denote a topic entity mentioned in the question and linked to the KG. For questions with multiple topic entities or answers, eq and a refer to individual entities of the corresponding type. 
+
+B. Language-Guided GNN Retrieval 
+
+Mu R2 enhances GNN retrieval through accumulated path relevance and answer-conditioned feature alignment. The for-mer incorporates accumulated path relevance into intermediate candidate scores, allowing ranking supervision to account for both entity features and the relevance of the retained paths reaching each candidate. The latter aligns projected GNN features of reachable correct-answer entities with frozen LLM-derived semantic features. In the following, we first describe the backbone’s graph expansion and message propagation, then introduce path relevance accumulation, feature alignment, and the overall training objective. 
+
+1) GNN Retrieval Backbone: The retrieval backbone iden-tifies candidate answer entities through question-conditioned message propagation over the KG [4], [24]. Starting from the topic entity eq , the retriever performs L propagation steps, with 
+
+C0 
+
+> q
+
+= {eq }. At step ℓ, the retriever expands the neighbors of each source entity in Cℓ−1 
+
+> q
+
+and retains up to K outgoing edges with the highest relevance scores, together with its self-loop. The target entities of the retained edges form Cℓq . We define the final candidate set as 
+
+Cq = C0 
+
+> q
+
+∪ · · · ∪ C Lq . (1) 5Syracuse Orange              
+
+> Syracuse University Otto the Orange
+> Basketball
+> Syracuse Orange football
+> Syracuse Orange women's basketball
+> American football
+> Atlantic Coast Conference
+> Syracuse University
+> 𝜶𝜶 𝒒𝒒 |𝒔𝒔𝒔𝒔
+> 𝟏𝟏
+> 𝐀𝐀𝐜𝐜𝐜𝐜 𝒒𝒒 |o1=
+> 𝐀𝐀𝐜𝐜𝐜𝐜 𝒒𝒒 |𝒔𝒔 𝟎𝟎 +𝜶𝜶 𝒒𝒒 |𝒔𝒔𝒔𝒔
+> 𝟏𝟏
+> 𝐀𝐀𝐜𝐜𝐜𝐜 𝒒𝒒 |o0=0𝐀𝐀 𝐜𝐜𝐜𝐜 𝒒𝒒 |o2=
+> 𝐀𝐀 𝐜𝐜𝐜𝐜 𝒒𝒒 |𝒔𝒔
+> 1+𝜶𝜶 𝒒𝒒 |𝒔𝒔𝒔𝒔
+> 2
+> 𝐀𝐀 𝐜𝐜𝐜𝐜 𝒒𝒒 |o3=
+> 𝐀𝐀 𝐜𝐜𝐜𝐜 𝒒𝒒 |𝒔𝒔
+> 2+𝜶𝜶 𝒒𝒒 |𝒔𝒔𝒔𝒔
+> 3
+> 𝜶𝜶 𝒒𝒒 |𝒔𝒔𝒔𝒔
+> 2𝜶𝜶 𝒒𝒒 |𝒔𝒔𝒔𝒔
+> 3
+> Propagate &Prune
+> Propagate &Prune
+> Propagate &Prune
+
+Fig. 3. Illustration of path-enhanced GNN retrieval over three steps ( ℓ =1, 2, 3). Starting from the topic entity Syracuse Orange football (Acc 0 
+
+> q|o
+
+= 0 ), the retriever alternates between message propagation and top-K edge pruning, recursively accumulating edge relevance scores αℓq|sr along retained relation paths to inform candidate ranking. 
+
+To determine which outgoing edges to retain, we compute their relevance from the source entity features and the semantic features of the question and relations. Following DualR [1], a frozen LLM encoder extracts these semantic features from the question text and KG relation labels. A shared trainable two-layer projector maps them into the d-dimensional GNN hidden space, yielding hq and hr . The topic entity is initialized with 
+
+h0 
+
+> eq
+
+= hq . At step ℓ, the retriever computes an edge relevance score αℓq|sr for each outgoing edge (es, r, e o) with es ∈ C ℓ−1 
+
+> q
+
+,using the source entity state hℓ−1 
+
+> s
+
+and the question and relation features: 
+
+αℓq|sr = σ
+
+
+
+W ℓshℓ−1 
+
+> s
+
++ W ℓr hr + W ℓq hq + W ℓqr (hr ⊙ hq )
+
+
+
+,
+
+(2) where W ℓs, W ℓr , W ℓq , W ℓqr ∈ R1×d are trainable weight matrices at step ℓ, σ denotes the sigmoid function, and ⊙
+
+denotes elementwise multiplication. Applying the pruning rule described above to these scores yields the retained edge set 
+
+N ℓq , whose target entities form Cℓq . Each target entity eo ∈ C ℓq
+
+updates its features by aggregating messages over retained incoming edges, weighted by their relevance scores: 
+
+hℓo = δ
+
+X  
+
+> (es,r,e o)∈N ℓq
+
+αℓq|sr W ℓ(hℓ−1 
+
+> s
+
+⊙ hr )
+
+
+
+, (3) where W ℓ ∈ Rd×d is a trainable transformation matrix at step ℓ and δ denotes the activation function. Each incoming message combines the source entity state with relation fea-tures, and its contribution is weighted by αℓq|sr . For ℓ < L ,the updated entity features are used to score outgoing edges at the next propagation step. 
+
+2) Path-Enhanced GNN Retrieval: The backbone uses the edge relevance scores in Eq. (2) for pruning and message weighting. We further accumulate these scores along retained paths and incorporate the result into intermediate candidate predictions. This allows candidate supervision to account explicitly for the relevance accumulated from the topic en-tity, alongside the entity features obtained through message aggregation. For each topic entity es ∈ C 0 
+
+> q
+
+, we initialize Acc 0 
+
+> q|s
+
+= 0 .At propagation step ℓ, the accumulated path relevance of each retained target entity eo is 
+
+Acc ℓq|o = max  
+
+> (es,r,e o)∈N ℓq
+
+
+
+Acc ℓ−1 
+
+> q|s
+
++ αℓq|sr 
+
+
+
+. (4) This recurrence assigns eo the highest accumulated edge relevance among the retained ℓ-step traversals reaching it, including contributions from self-loops. At steps 1 ≤ ℓ ≤ L, we combine this path relevance with an MLP score computed from the candidate and question features: 
+
+sℓq|o = MLP 
+
+
+
+[hℓo; hq ]
+
+
+
++ λpAcc ℓq|o, (5) where λp ≥ 0 controls the contribution of accumulated path relevance. We normalize these scores over the retained candidates to obtain the intermediate answer probabilities: 
+
+pℓq|o = exp( sℓq|o)
+
+X
+
+> ei∈C ℓq
+
+exp( sℓq|i) , eo ∈ C ℓq . (6) We supervise these predictions using annotated answers. The intermediate ranking loss is 
+
+Llayer = −Eℓ, (q,a )
+
+h
+
+log pℓq|a
+
+i
+
+, (7) where the expectation averages uniformly over intermediate steps 1 ≤ ℓ < L with at least one reachable annotated answer and, within each step, over training pairs (q, a ) satisfying 
+
+a ∈ C ℓq . We set Llayer = 0 if no eligible pair exists at any intermediate step. The intermediate-layer answer-prediction loss supervises the probability assigned to each reachable annotated answer, using candidate scores that combine entity features with accumulated path relevance. 
+
+3) Answer-conditioned Semantic Feature Alignment: Even when a correct answer receives a high predicted probability, the retrieved evidence may still be semantically misaligned with the question interpretation used in downstream LLM reasoning. To guide the learning of entity features used for candidate selection, we align the projected final features of reachable correct-answer entities with frozen LLM-derived se-mantic features of their corresponding question-answer pairs. For each training question q and its annotated answer entity 
+
+a, we precompute the semantic target using the frozen LLM encoder: 
+
+zq,a = LLM ( q∥a) , (8) where ∥ denotes text concatenation and the answer entity a is represented by its name or, when its name is unavailable, its identifier. Conditioning on q allows the same answer entity to receive different semantic targets across questions. Let hLa denote the features of answer entity a after L
+
+propagation steps for question q. These GNN features and the semantic target zq,a lie in different feature spaces. We therefore introduce a lightweight trainable projector P : Rd →
+
+RdLLM to map the GNN features into the LLM feature space, yielding bhLa = P (hLa ), where dLLM is the LLM feature 6GNN Space 
+
+> 𝒉𝒉𝑎𝑎 𝐿𝐿
+> 𝐏𝐏𝐏𝐏𝐏𝐏𝐏𝐏𝐏𝐏𝐏𝐏𝐏𝐏𝐏𝐏𝐏𝐏
+
+LLM Space 
+
+> �𝒉𝒉𝑎𝑎 𝐿𝐿
+> ℒalign
+> 𝐳𝐳𝑞𝑞 ,𝑎𝑎
+
+LLM        
+
+> Fig. 4. Illustration of answer-conditioned semantic feature alignment. During retriever training, a trainable projector maps the final GNN features hLaof each reachable answer entity into the LLM space as bhLa, which is aligned with the frozen question–answer semantic target zq,a under Lalign . The flame and snowflake denote trainable and frozen components, respectively.
+
+dimension. We minimize the cosine distance between the projected features and their semantic targets: 
+
+Lalign = E(q,a )
+
+h
+
+1 − cos 
+
+bhLa , zq,a 
+
+i 
+
+, (9) where the expectation averages uniformly over training pairs satisfying a ∈ C Lq for which a precomputed semantic target is available. If no eligible pair exists, we set Lalign = 0 .Gradients from this loss propagate through the computations that produce the final answer features, updating P , the shared input projector, and the GNN parameters governing edge scoring and message propagation. This provides a semantic constraint on how features are transformed and aggregated, complementing answer-entity supervision. The LLM encoder and semantic targets remain fixed, and alignment is applied only during retriever training. 
+
+Training objective. For final answer prediction, we use cross-entropy with label smoothing to compute Lans from the final candidate probabilities and annotated answers. We train the retriever by minimizing 
+
+L = Lans + α1Lalign + α2Llayer , (10) where α1 and α2 weight the alignment loss and the intermediate-layer answer-prediction loss, respectively. 
+
+C. Decomposition and Answering Guided by Retrieved Paths 
+
+Complex questions can be difficult to answer directly, so we decompose them into simpler subquestions. Since intermediate entities and relations may not be explicit in the original question, we use cues from GNN-retrieved paths to guide decomposition and reduce reliance on the LLM’s internal knowledge. Fig. 2(2) illustrates this workflow. Specifically, retrieved paths from GNN provide facts connecting topic entities to can-didate answers, but complex questions may require comparing or combining these facts. We construct Oq from the highest-ranked candidates in Cq , their final normalized scores pLq|o, and their associated paths. From these path facts, we construct and select reference questions Mq . Each reference in Mq
+
+expresses a retrieved relation as a question about a specific entity, helping the LLM formulate an ordered subquestion sequence Uq for q using relations and entities already retrieved. We also assemble an evidence block Evid q from Oq , which the LLM uses with q and preceding answers to answer the subquestions sequentially and aggregate the results into bAq .
+
+1) Decomposition Guided by Relations: We begin by con-structing a collection of reference questions Mq to pro-vide relation cues and illustrate the granularity of individual subquestions. Inspired by the use of atomic questions for decomposition guidance [22], we convert these triples into reference questions using relation-specific templates. When a relation-specific template is unavailable, we construct the reference question from the relation text. After filtering and deduplication, we rank the reference questions using lexical overlap with the original question q and source candidate rank. We retain up to Nref reference questions in ranking order to form Mq . The following box shows reference questions gener-ated by a relation-specific template and the two fallback forms. Here, {head} denotes the head entity name, {surface} the final segment of the relation label with underscores replaced by spaces, and {relation} the original relation label. 
+
+Mq : Reference Question Templates 1: location.country.currency_used 
+
+What currency does Peru use? 
+
+2: surface-derived fallback 
+
+head = Peru, surface = currency formerly used 
+
+What is the currency formerly used of Peru? 
+
+3: literal-relation fallback 
+
+Illustrative input: head = Puno Region, relation = country 
+
+What entity is connected to Puno Region by relation "country"? 
+
+The LLM receives q and Mq together with the base decom-position prompt adapted from CoopRAG [25] and generates a structured response in a single call. We parse the output and retain at most Jmax subquestions in their generated order, obtaining 
+
+Uq = Rdec (q, Mq )= ( uq, 1, . . . , u q,J q ), Jq ≤ Jmax . (11) Here, Rdec denotes this generation and parsing procedure, Jq
+
+is the number of subquestions actually retained, and Jmax is the maximum number of retained subquestions. The box below shows reference questions added to guide decomposition, the question input, and the output format: 
+
+Prompt of Generating Uq
+
+### Instruction 
+
+—
+
+### Mq
+
+Reference questions from retrieved KG paths: 1. What currency is used in Peru? 2. Which country is Puno Region in? 3. What currency was formerly used in Peru? Use them only as references for decomposition granularity. Do not answer the original question directly in this step. 7            
+
+> Prompt of Generating Uq(continued)
+> Return the same output format as before.
+> ### q
+> Original Question: "In Puno Region’s country, what money is used?" Output:
+> ### Illustrative Output Uq
+> Hop Count: 2 Reasoning Structure: First identify the country containing Puno Region, then determine the currency used in that country. Sub-questions: ["Which country is Puno Region in?", "What currency is used in Peru?"] Triple Reasoning Chain: [["Puno Region", "country", "Peru"], ["Peru", "currency used", "<FILL>"]]
+
+2) Answering and Inference: After obtaining the subques-tion sequence Uq , we call the LLM to answer the subquestions in their generated order while keeping each prompt within the input token budget. First, we construct an evidence block Evid q from up to three highest-ranked candidates in Oq . For each selected candidate 
+
+eo, we include its entity name, final normalized score pLq|o,and the triples along its retrieved path in their original KG direction. We serialize Evid q as text for inclusion in the answering and aggregation prompts. Second, following Least-to-Most prompting [26], the LLM answers the generated subquestions in order. For i =1, . . . , J q , the answering call is 
+
+yq,i = Rans (q, u q,i , Evid q , Hq,i −1) , (12) where Rans denotes an LLM answering call, yq,i is the answer to uq,i , and Hq,i −1 = ⟨(uq,j , y q,j )⟩i−1 
+
+> j=1
+
+contains the preceding subquestions and their answers. The initial history Hq, 0 is empty. After each call, we append (uq,i , y q,i ) to the history while reusing the evidence assembled for q.After all subquestions have been answered, a separate LLM call combines q, Evid q , and the complete history Hq,J q to generate the final answer set bAq . The aggregation prompt directs the LLM to answer the original question using the retrieved evidence and intermediate answers. Decomposition, sequential answering, and final aggregation use the same LLM with different prompts. Inference routing, evidence configura-tion, prompt templates, and execution details are provided in Appendix A. IV. E XPERIMENTS 
+
+A. Experimental Setup 
+
+Datasets. We evaluate on two widely used KGQA bench-marks, WebQuestionsSP (WebQSP) [27] and ComplexWe-bQuestions (CWQ) [28], both grounded in Freebase [29]. WebQSP contains natural-language questions with structured annotations, while CWQ introduces compositional constraints that require more complex reasoning. Following the estab-lished subgraph-based KGQA setting [1], [4], [24], retrieval             
+
+> TABLE I QUESTION SPLIT SIZES FOR THE PREPROCESSED WEB QSP AND CWQ
+> DATASETS .Dataset Train Dev Test WebQSP 2,848 250 1,639 CWQ 27,639 3,519 3,531
+
+is performed on preprocessed question-specific Freebase sub-graphs rooted at linked topic entities. Table I summarizes the question splits. 
+
+Baselines. We compare Mu R2 with five categories of baselines: 1) embedding-based methods , including KV-Mem [30], EmbedKGQA [31], TransferNet [32], and Rigel [33]; 2) GNN-based KGQA , including GraftNet [13], PullNet [34], NSM and NSM+h [14], SR+NSM(+E2E) [35], SQALER [36], UniKGQA [37], and ReaRev (including ReaRev + LM SR ) [24]; 3) direct LLM answering , including Flan-T5-XL [38], Alpaca-7B [39], Llama 2-Chat (7B) [40], ChatGPT [41], and ChatGPT+CoT [41], [42]; 4) KG+LLM methods , including KD-CoT [43], StructGPT [44], KB-BINDER [45], ToG with Llama 2-70B, ChatGPT, and GPT-4 [16], RoG [3], and SubgraphRAG [7]; 5) GNN+LLM meth-ods , including G-Retriever [46], GNN-RAG [4], DualR [1], and RPO-RAG [11]. Given the different LLM backbones used in prior studies, Table II presents the main comparison, including Mu R2 with two commonly used reasoners: a fine-tuned Llama 2-Chat (7B) model [40] and the proprietary GPT-4o model [47]. To examine performance under more model configurations, we further compare methods by different rea-soner backbones in the following sections. 
+
+Evaluation Metrics. Following standard KGQA evaluation [1], [4], we report Hits@1 (H@1) and macro-averaged answer F1 as percentages for the main comparison. H@1 measures whether the top-ranked predicted answer matches the ground-truth answer set, while F1 balances precision and recall across the full set of predicted answers. All scores are averaged across questions and reported as percentages. 
+
+Implementation Details. We use a frozen Llama 2-Chat (13B) encoder [40] with dLLM = 5120 . We set the GNN hidden dimension d = 256 , the alignment projector hidden dimension dalign = 1024 , and propagation steps L = 3.Separate retrievers are trained on WebQSP and CWQ using Adam with a batch size of 20 and initial learning rates of 10 −5
+
+and 5×10 −6, respectively. We apply exponential learning-rate decay and select the checkpoint with the highest validation entity-ranking H@1. The remaining hyperparameters are pro-vided in Appendix B-A. 
+
+B. Main Results 
+
+Table II summarizes the main performance comparison on WebQSP and CWQ. The results reveal a clear pattern across method categories. Methods combining GNN-based retrieval with LLM reasoning consistently rank among the top-performing approaches across both datasets and both eval-uation metrics. This pattern supports the complementarity of structured graph retrieval and language reasoning for KGQA: 8                                                                                                                                        
+
+> TABLE II OVERALL RESULTS ON WEB QSP AND CWQ (%). R ESULTS USE DIFFERENT BACKBONES AND ADAPTATION SETTINGS . T HE BEST AND SECOND -BEST RESULTS IN EACH COLUMN ARE SHOWN IN BOLD AND UNDERLINED ,RESPECTIVELY .
+> Type Method WebQSP CWQ
+> H@1 F1 H@1 F1
+> Embedding  KV-Mem 46.7 38.6 21.1 –EmbedKGQA 66.6 –––TransferNet 71.4 –48.6 –Rigel 73.3 –48.7 –
+> GNN
+> GraftNet 66.7 62.4 36.8 32.7 PullNet 68.1 –45.9 –NSM 68.7 62.8 47.6 42.4 SR+NSM(+E2E) 69.5 64.1 50.2 47.1 NSM+h 74.3 67.4 48.8 44.0 SQALER 76.1 –––UniKGQA 77.2 72.2 51.2 49.1 ReaRev 76.4 70.9 52.9 47.8 ReaRev + LM SR 77.5 72.8 53.3 49.7
+> LLM
+> Flan-T5-XL 31.0 –14.7 –Alpaca-7B 51.8 –27.4 –Llama 2-7B 64.4 –34.6 –ChatGPT 66.8 –39.9 –ChatGPT+CoT 75.6 –48.9 –
+> KG+LLM
+> KD-CoT 68.6 52.5 55.7 –StructGPT 72.6 –––KB-BINDER 74.4 –––ToG (Llama 2-70B) 68.9 –57.6 –ToG (ChatGPT) 76.2 –58.9 –ToG (GPT-4) 82.6 –69.5 –RoG 80.0 70.8 57.9 56.2
+> GNN+LLM  G-Retriever 70.1 –––GNN-RAG 80.6 71.3 61.7 59.4 DualR 81.5 71.6 65.3 62.1 RPO-RAG 81.8 77.8 60.9 59.2 Mu R2(Llama 2-7B) 84.5 81.3 66.9 65.0
+> Mu R2(GPT-4o) 86.4 58.3 68.0 58.0
+
+the former identifies grounded relational evidence, while the latter interprets and uses that evidence to answer natural-language questions. Mu R2 further advances the performance of this GNN+LLM family. The most informative comparison is among systems us-ing a Llama 2-7B reasoner. Under this setting, Mu R2 achieves the best reported results on both datasets and both metrics. On WebQSP, it obtains 84.5 H@1 and 81.3 F1, improving over RPO-RAG, the strongest previous 7B-based GNN+LLM system on this dataset, by 2.7 and 3.5 points, respectively. On CWQ, Mu R2 reaches 66.9 H@1 and 65.0 F1, exceeding the strongest corresponding results from DualR by 1.6 and 2.9 points. These results demonstrate that the improvements are retained when the compared systems use the same backbone family and parameter scale, rather than relying on a larger proprietary reasoner. The highest CWQ H@1 in the table is 69.5, obtained by ToG (GPT-4). This result is not directly com-parable with the primary 7B configuration of Mu R2: ToG uses GPT-4 for interactive graph exploration, whereas our primary configuration uses a fine-tuned Llama 2-Chat (7B) reasoner. Its 2.6-point advantage over the 7B Mu R2 configuration may therefore reflect differences in both the reasoning framework                                              
+
+> TABLE III RESULTS ACROSS LANGUAGE -MODEL BACKBONES ON WEB QSP AND
+> CWQ (%). A LL BACKBONE GROUPS ARE EVALUATED USING H@1. Direct
+> DENOTES THE STANDALONE BACKBONE .
+> Backbone Method WebQSP CWQ
+> GPT-4o Direct 61.8 38.2 RoG 85.1 63.8 SubgraphRAG 84.6 60.3 GNN-RAG 76.6 61.4
+> Mu R286.4 68.0
+> Flan-T5-XL Direct 30.9 14.6 RoG 67.9 37.8 GNN-RAG 75.2 51.4
+> Mu R277.6 56.6
+> Llama 2-13B Direct 40.9 22.1 RoG 72.0 58.8 GNN-RAG 66.8 45.1 DualR 78.3 58.0
+> Mu R280.0 59.9
+> DeepSeek-V4-Flash Direct 56.5 55.2 RoG 87.2 64.3 SubgraphRAG 81.6 57.7 GNN-RAG 83.2 63.4
+> Mu R284.5 67.2
+> Within each group, the best and second-best results are shown in bold and underlined, respectively.
+
+and the underlying language model. Overall, Mu R2 establishes the best reported performance among the compared Llama 2-7B systems on both benchmarks and both metrics. With GPT-4o, Mu R2 reaches higher H@1 but lower F1, as the unadapted GPT-4o model tends to output a single answer rather than complete answer sets on multi-answer questions. 
+
+C. Backbone Comparisons 
+
+To examine whether the effectiveness of Mu R2 extends across different reasoners, we train the retriever using fixed embeddings from Llama 2-Chat (13B). For each dataset, the trained retriever and its exported paths remain unchanged across our backbone configurations. Only the downstream LLM reasoner is replaced at inference. Thus, the compari-son evaluates how different reasoners benefit from the same retrieved paths, without retraining the retriever for each back-bone. The evaluation covers GPT-4o, Flan-T5-XL, Llama 2-Chat (13B), and DeepSeek-V4-Flash, spanning language mod-els with different architectures, scales, and capabilities. This design reduces backbone-related confounding and examines whether the effectiveness of Mu R2 transfers across different reasoners. Mu R2 ranks first in seven of the eight backbone–dataset combinations in Table III. Both GNN-RAG and RoG are eval-uated with all four backbones. Relative to GNN-RAG, Mu R2
+
+improves performance on both datasets under every backbone. The H@1 gains range from 1.3 to 13.2 percentage points on WebQSP and from 3.8 to 14.8 percentage points on CWQ. In particular, the improvements are largest with Llama 2-Chat (13B), reaching 13.2 points on WebQSP and 14.8 points on CWQ. The positive gains across all eight comparisons indicate that the effectiveness of Mu R2 is not confined to a single 9                                          
+
+> TABLE IV ABLATION RESULTS WITH LLAMA 2-C HAT BACKBONES ON WEB QSP
+> AND CWQ (%).
+> Dataset Setting 13B 7B H@1 F1 H@1 F1
+> WebQSP w/o alignment 72.2 48.0 82.1 54.7 w/o path-aware ranking 74.8 53.9 76.1 49.7 w/o RG decomposition 77.3 51.6 82.2 54.4 Full Model 80.0 64.3 84.5 81.3
+> CWQ w/o alignment 52.9 46.2 64.1 56.0 w/o path-aware ranking 53.3 46.6 64.3 55.2 w/o RG decomposition 57.5 48.2 62.7 53.6 Full Model 59.9 54.4 66.9 65.0
+
+reasoner, although their varying magnitudes show that the benefit remains backbone dependent. The only exception to the first-place results occurs with DeepSeek-V4-Flash on WebQSP, where Mu R2 achieves 84.5 H@1 and trails RoG by 2.7 percentage points. On the more complex CWQ benchmark with the same backbone, however, Mu R2 obtains 67.2 H@1, exceeding RoG by 2.9 percentage points and highlighting the benefit of retrieval-guided decom-position for multi-hop compositional questions. 
+
+D. Ablation Study 
+
+We conduct component-wise ablations to examine how each proposed mechanism contributes to the mutual guidance be-tween graph retrieval and language reasoning. On the retrieval side, w/o alignment removes the answer-conditioned alignment between GNN entity states and LLM semantic representations. The retriever therefore learns candidate representations only from the original entity-ranking supervision, without direct guidance from the language semantics of the corresponding question–answer pairs. w/o path-aware ranking disables the use of accumulated path relevance in candidate ranking, such that candidates are selected solely according to their learned entity states. On the reasoning side, w/o RG decomposition re-moves retrieval-guided question decomposition and sequential subquestion answering, such that the LLM answers the original question q directly from the retrieved evidence Evid q . These variants respectively evaluate the contributions of semantic representation guidance, path-aware evidence selection, and retrieval-guided language reasoning. Table IV evaluates the three proposed mechanisms with the unadapted 13B and fine-tuned 7B Llama 2-Chat reasoners on WebQSP and CWQ. Each variant removes one mechanism while retaining the remaining framework. 
+
+Effect of semantic alignment. Removing semantic alignment consistently reduces performance across both datasets and reasoner scales. The decreases range from 2.4 to 7.8 points in H@1 and from 8.2 to 26.6 points in F1. This result shows that question–answer semantics provides useful supervision beyond conventional candidate-ranking objectives. To examine the associated changes in entity representations, we compare question-level semantic margins with and without alignment. Each margin is the mean cosine similarity of projected correct-   
+
+> Fig. 5. Answer–negative semantic margin distributions on (a) WebQSP and (b) CWQ. Blue ( Full ) and orange ( w/o Feature Alignment ) curves denote the full model and the variant without semantic feature alignment, respectively. The vertical dashed line marks zero; positive margins favor gold answers.
+
+answer entity states to the target derived from the question and its annotated answers, minus the corresponding mean for selected hard negatives. Positive margins favor correct answers. Fig. 5 shows reduced negative tails on both datasets, particularly on WebQSP, and a sharper peak near zero on CWQ after alignment. These patterns suggest fewer strongly unfavorable comparisons for correct answers, although the concentration near zero indicates that clear separation is not achieved for every question. 
+
+Effect of path-aware ranking. Removing accumulated path relevance from candidate ranking decreases H@1 by 2.6 to 8.4 percentage points and F1 by 7.8 to 31.6 percentage points across the four settings. Candidate selection based only on final entity states is therefore less effective than selection that also considers accumulated traversal relevance. This supports our use of path-level information as a complementary signal for ranking candidate entities and selecting the evidence sub-sequently supplied to the LLM. 
+
+Effect of retrieval-guided decomposition. Removing retrieval-guided decomposition reduces H@1 by 2.3 to 4.2 per-centage points and F1 by 6.2 to 26.9 percentage points. Using reference questions from retrieved paths to guide subquestion generation, sequential answering, and final aggregation helps the LLM organize intermediate reasoning steps, and the larger F1 reductions show its benefit for recovering complete answer sets. 
+
+Relative contributions. Removing semantic alignment causes the largest decreases in both H@1 and F1 with the 13B reasoner on both datasets. With the 7B reasoner, removing path-aware ranking has the largest effect on WebQSP, whereas removing retrieval-guided decomposition has the largest effect on CWQ. Although removing retrieval-guided decomposition yields the smallest H@1 decrease in three of the four settings, the corresponding F1 decreases remain 6.2 to 26.9 percent-age points. Its contribution to answer-set quality is therefore understated by H@1 alone. Overall, the ablations support both directions of mutual guidance in Mu R2: language se-mantics improves graph representation learning and evidence selection, while retrieved graph relations improve language reasoning. The ablation effects are not necessarily additive, because retrieval-side changes can also alter the candidate paths subsequently provided to the reasoner. 10               
+
+> Fig. 6. Hits@1 sensitivity to the feature-alignment weight α1and intermediate-ranking weight α2on WebQSP (left) and sub-CWQ (right). Each weight ranges from 0.1 to 0.5 in steps of 0.1, yielding 25 configurations per dataset. The plots use different vertical and color scales.
+> Fig. 7. H@1 sensitivity to the path-score weight λpon WebQSP (left) and CWQ (right). The two panels use different vertical scales.
+
+E. Hyperparameter Sensitivity 
+
+We analyze the hyperparameters α1 and α2 in the retriever training objective, together with λp, which controls the con-tribution of accumulated path relevance to candidate ranking. 
+
+Training Objective Weights. The weights α1 and α2 con-trol answer-conditioned semantic feature alignment and in-termediate ranking supervision, respectively. To examine the balance between these auxiliary objectives, we jointly vary both weights over {0.1, 0.2, 0.3, 0.4, 0.5}, yielding 25 con-figurations per dataset. For this joint analysis, we construct 
+
+sub-CWQ using CWQ subgraphs matched in size to those of WebQSP. As shown in Fig. 6, H@1 ranges from 77.4 to 80.0 on WebQSP and from 54.4 to 56.8 on sub-CWQ. WebQSP achieves its highest score at (α1, α 2) = (0 .1, 0.1) , favoring relatively light auxiliary weighting within the tested grid. Meanwhile, sub-CWQ is more sensitive to the intermediate-ranking weight α2 than to the alignment weight α1. Increasing either weight does not consistently improve performance, suggesting that stronger auxiliary supervision is not uniformly beneficial. 
+
+Accumulated Path-Score Weight. Path-aware candidate ranking combines entity-state scores with the relevance ac-cumulated along retained graph traversals. The coefficient λp
+
+determines the contribution of this path signal to candidate selection. The purpose of this analysis is to examine how strongly candidate ranking should rely on accumulated path relevance and whether QA performance is sensitive to this weighting. We vary λp from 0.1 to 0.5 in steps of 0.1. Fig. 7 shows non-monotonic H@1 trends on both datasets, with the highest tested scores at λp = 0 .3 on WebQSP and λp = 0 .4 on CWQ. Although the peak shifts slightly from λp = 0.3
+
+on WebQSP to λp = 0.4 on CWQ, performance remains stable across moderate values: for instance, λp = 0.2 on CWQ achieves 63.97, only 0.05 points below the maximum at 
+
+0.4, showing that moderate path-score weighting consistently yields competitive results. 
+
+F. Case Study 
+
+Fig. 8 presents three cases illustrating the effectiveness of language-guided GNN retrieval and retrieval-guided decom-position in Mu R2. Cases 1 and 2 show that language-guided GNN retrieval improves candidate ranking by promoting cor-rect answers from low ranks under the baseline GNN to first place. In Case 1, the baseline GNN ranks the two-hop distractor Plato first and assigns a low rank to Carl Jung, whereas the GNN retriever in Mu R2 captures both the advisor and influence constraints and places Carl Jung first. In Case 2, along the paths through John F. Kennedy, the baseline GNN ranks the burial place Arlington National Cemetery ahead of Brookline, whereas the GNN retriever in Mu R2 distinguishes the birthplace relation from the burial relation and promotes Brookline from a low rank to first place. Because the GNN retriever already places the correct entities well ahead of competing candidates, both questions are answered correctly without question decomposition. Case 3 further shows how retrieval-guided decomposition complements GNN retrieval when leading candidates remain nearly tied. In Case 3, the GNN retriever in Mu R2 first improves over the baseline GNN by raising the correct answer, 2014 World Series, from a low rank to second place, closely behind 2012 World Series. Retrieval-guided decomposition then breaks the question into ordered subquestions based on the retrieved relations, through which the LLM identifies San Francisco Giants, resolves the temporal constraint, and selects 2014 World Series as the final answer. Overall, these cases illustrate how Mu R2 strength-ens GNN candidate ranking through language guidance and resolves close competition between top candidates through retrieval-guided decomposition. V. C ONCLUSION AND FUTURE WORK 
+
+In this paper, we propose Mu R2, a framework for KGQA that coordinates GNN retrieval and LLM reasoning through mutual guidance. Answer-conditioned semantic feature align-ment supplements answer-entity supervision with question-answer semantics, while path-aware candidate ranking incor-porates accumulated path relevance into evidence selection. Retrieved path facts are then converted into reference questions that guide LLM question decomposition. Experiments on We-bQSP and CWQ show KGQA performance gains with multiple LLM reasoners. Ablation studies support the contributions of all three mechanisms and show that their relative effects vary across datasets and reasoners. These findings support using language semantics to guide retrieval feature learning and evidence selection, and retrieved relations to guide question interpretation and decomposition. Future work will focus on three directions: (1) improving inference routing to better account for relation and temporal constraints in questions; (2) 11 Case 1 
+
+Q: What academic advisor of Jakob Klaesi influenced Jackson Pollock's work?      
+
+> Stage 1: GNN retrieval and ranking Stage 2: Adaptive reasoning
+> Topic entities 1-hop 2-hop
+> Jakob Klaesi Carl Jung
+> Jackson Pollock Pablo Picasso
+> academic.
+> advisors
+> influence_node.
+> influenced_by
+> influence_node.
+> influenced_by
+> Gap = 0.941 ≥ τ dir (0.300)
+> Accept the GNN top-1 candidate
+> LLM decomposition: not executed
+> Sub-questions: skipped
+> MuR 2 Final Answer
+
+Carl Jung 
+
+Case 2 
+
+> Q: Where was a famous person with the medical condition Addison's disease reared?
+> Stage 1: GNN retrieval and ranking
+
+Case 3          
+
+> Stage 1: GNN retrieval and ranking
+> Baseline GNN MuR 2 GNN
+> Top 1 Plato 0.475
+> Top 9 Carl Jung 0.010
+> Top 1 Carl Jung 0.941
+> Top 2 Pablo Picasso
+> Stage 2: Adaptive reasoning
+> τsel (0.050) ≤ Gap = 0.267 < τ dir (0.300)
+> Single-call LLM selection over Evidq
+> Selected candidate: A. Brookline
+> LLM decomposition: not executed
+> MuR 2 Final Answer
+
+Brookline            
+
+> Stage 2: Adaptive reasoning
+> Baseline GNN
+> Top 1 Arlington National Cemetery 0.923
+> Top 4 Brookline 0.003
+> MuR 2 GNN
+> Top 1 Brookline 0.268
+> Top 2 Arlington National Cemetery 0.001
+> Topic entity 1-hop 2-hop
+> Brookline
+> Addison's
+> disease
+> Arlington National
+> Cemetery
+> medical_condition.
+> condition John F.
+> Kennedy
+> person.
+> place_of_birth
+> deceased_person.
+> place_of_burial
+
+Q: When was the last time the team that participated in 2010 World Series won the World Series?     
+
+> Topic entity 1-hop 2-hop
+> 2010 World
+> Series
+> San Francisco
+> Giants
+> 2012 World
+> Series
+> 2014 World
+> Series
+> championship_event.
+> champion
+> sports_team.
+> championships
+> sports_team.
+> championships
+> Gap = 0.014 < τ sel (0.050)
+> Selected references Mq (from retrieved paths):
+> 1. What is the champion of 2010 World Series?
+> 2. What is the championships of San Francisco Giants?
+> Q1: Which team played in the 2010 World Series?
+> A1: San Francisco Giants
+> Q2: When did this team [San Francisco Giants] last win the World Series?
+> A2: 2014 World Series
+> MuR 2 Final Answer
+
+2014 World Series         
+
+> Baseline GNN
+> Top 1 2010 World Series 0.592
+> Top 4 2014 World Series 0.000
+> MuR 2 GNN
+> Top 1 2012 World Series 0.330
+> Top 2 2014 World Series 0.316
+> 0.000
+> Plato
+> influence_node.
+> influenced_by
+> Candidate evidence Evidq (from retrieved paths):
+> A. Brookline (0.268) — place_of_birth
+> B. Arlington National Cemetery (0.001) — place_of_burial
+
+Fig. 8. Examples of reasoning chains and knowledge paths generated by Mu R2. In Stage 2, Gap denotes the top-two candidate score gap, and τdir 
+
+and τsel are the thresholds for direct candidate acceptance and single-call LLM selection (see Appendix A). 
+
+reducing reliance on relation-specific templates for reference question generation; and (3) evaluating the framework on knowledge graphs from different domains. APPENDIX AINFERENCE DETAILS 
+
+A. Textual Evidence Block 
+
+This block is constructed before decomposition and in-dependently of reference question selection. The selected candidates are assigned labels A, B, and C as applicable, and their information is combined into a textual evidence block. 
+
+Evid q : Retrieved Candidate-Path Block ### Evidence 
+
+A. {candidate_1} (evidence score: {score_1}) {evidence: {path_facts_1}} B. {candidate_2} (evidence score: {score_2}) {evidence: {path_facts_2}} C. {candidate_3} (evidence score: {score_3}) {evidence: {path_facts_3}} 
+
+B. Sequential Answering and Final Aggregation 
+
+The following prompts are used for sequential answering and final aggregation, respectively. The history field is omitted for the first subquestion. 
+
+Sequential Subquestion Answering Prompt ### Instruction 
+
+You answer one sub-question in a multi-hop reasoning chain. Treat the supporting knowledge graph facts as evidence, not a multiple-choice menu: if the answer is among them, name it; if it is not, answer from your own knowledge. Output ONLY the answer entity (or short entity phrase) — no option labels (A/B/C/D/E), no explanations, no extra sentences. 
+
+### Original Question 
+
+{question} 
+
+### History ### Q1: {previous_subquestion_1} 
+
+### A1: {previous_answer_1} 
+
+### Q2: {previous_subquestion_2} 
+
+### A2: {previous_answer_2} 
+
+### Current Sub-question 
+
+{current_subquestion} 
+
+### Evidence 
+
+{evidence} 
+
+### Output 
+
+{answer_entity} 
+
+Final Answer Aggregation Prompt ### Instruction 
+
+You produce the final answer to a multi-hop knowledge-graph question. You are given the original question, supporting knowledge graph facts, and a chain of intermediate sub-question answers. Combine them to output ONLY the final answer entity (or entities). Rules: - Answer the original question’s final target, not an intermediate entity from the reasoning chain. Intermediate entities such as people, teams, countries, venues, products, films, or organizations may appear in the chain — use them only as bridges. - Silently check the answer-type match before answering: if the question asks ‘when’ or ‘what year’, answer a date/year, not a team/person/place; if it asks for a government type, answer the political system, not the country; if it asks for a venue/place, answer the venue/place, not the team or owner; if it asks what can be seen/visited, answer the attraction, not the island/country. - No labels (A/B/C/D/E), no explanations, no full sentences. - If multiple distinct entities answer the question, join them with ‘ ; ’. - Prefer an entity that appears in the supporting facts; if the chain concluded an entity NOT in the facts but consistent with the question, you may still output it. - Output the entity name itself, not a description of it. 
+
+### Original Question 
+
+{question} 
+
+### Reasoning Chain ### Q1: {previous_subquestion_1} 
+
+### A1: {previous_answer_1} 
+
+### Q2: {previous_subquestion_2} 
+
+### A2: {previous_answer_2} 
+
+### Supporting Facts 
+
+{evidence} 
+
+### Output 
+
+{final_answer_entity_1} ; {final_answer_entity_2} 12 
+
+C. Score-Guided Routing 
+
+To reduce unnecessary LLM calls, we select among different inference procedures based on the GNN candidate entity scores pLq|o. If retrieval returns no candidates, the LLM answers 
+
+q directly without KG evidence. For nonempty retrieval, let 
+
+ρ1 and ρ2 denote the highest and second-highest candidate scores, respectively, with ρ2 = 0 for a single candidate. We define the top-two score gap as ∆q = ρ1 − ρ2 (denoted as Gap in Fig. 8). Let τdir and τsel denote the minimum score gaps for direct candidate acceptance and LLM candidate selection, respectively, where τsel < τ dir , and let τguide denote the minimum top candidate score required for reference-guided decomposition. In all experiments, we set τdir = 0 .30 ,
+
+τsel = 0 .05 , and τguide = 0 .05 . We return the top candidate without an LLM call if ∆q ≥ τdir , prompt the LLM to answer 
+
+q directly from the evidence block Evid q in a single call if 
+
+τsel ≤ ∆q < τ dir , and otherwise decompose the question. In the decomposition branch, we use the reference questions in Mq to guide decomposition if ρ1 ≥ τguide and usable reference questions are available. Otherwise, we use the base decomposition prompt without reference questions. After de-composition, we fall back to LLM candidate answering using 
+
+Evid q if the reported hop count is below two. For a reported hop count of at least two, we replace the subquestion list with 
+
+q as the sole subquestion if it contains fewer than two entries. In this branch, the LLM answers all subquestions sequentially and then performs final aggregation. 
+
+D. Execution Configuration 
+
+All LLM branches use the same reasoner. Table V collects the candidate, reference question, answering, and generation limits.            
+
+> TABLE V INFERENCE LIMITS . C OUNTS AND TOKEN BUDGETS ARE UPPER BOUNDS .
+> Item Limit
+> Exported candidates ( Kout )10 Candidates for routing and reference questions 5Facts per path after global reference question deduplication 3Selected reference questions ( Nref )8Displayed paths ( Kevid )3Sequential subquestions ( Jmax )3Context tokens 4096 Generated tokens: non-aggregation call 512 Generated tokens: aggregation call 64
+
+APPENDIX BEXPERIMENTAL DETAILS 
+
+A. Training and Model Selection 
+
+Table VI summarizes the retriever configurations for We-bQSP and CWQ. The alignment projector consists of two linear layers with dimensions 256 → 1024 → 5120 and a ReLU activation between them. The retriever configuration uses α1 = 0.1 and α2 = 0.1 on both datasets, and sets 
+
+λp = 0 .3 for WebQSP and λp = 0 .4 for CWQ, with a training budget of 40 epochs and random seed 1234. Dataset-specific optimization and regularization hyperparameters (learning-rate decay γ, neighbor budget K, dropout, and weight decay) are also detailed in Table VI.                                                   
+
+> TABLE VI NUMERICAL HYPERPARAMETERS FOR SEPARATE RETRIEVER TRAINING ON WEB QSP AND CWQ. Hyperparameter Symbol WebQSP CWQ GNN hidden dimension d256 256 LLM representation dimension dLLM 5,120 5,120 Alignment projector hidden dimension dalign 1,024 1,024 Propagation steps L33Linear layers in alignment projector –22Path-score weight λp0.3 0.4 Training batch size B20 20 Initial learning rate η01×10 −55×10 −6
+> Per-epoch LR decay factor γ0.9985 0.9955 Neighbor-selection budget K300 200 Dropout rate –0.05 0.10 Weight decay –2×10 −55×10 −5
+
+For reasoner adaptation, we fine-tune Llama 2-Chat (7B) us-ing Low-Rank Adaptation (LoRA) [48] on combined training instances from WebQSP and CWQ, using their development splits for validation. Each adaptation instance serializes com-plete triples from up to Kout = 10 exported paths in their orig-inal KG direction, resolving entity IDs to surface names and removing self-loops and duplicates. Instances without usable path facts or nonempty answer strings are excluded, without requiring the retrieved paths to contain gold answers. We select the checkpoint with the lowest validation completion loss and merge its LoRA weights into the base model. Table VII reports the configuration for this adaptation.                     
+
+> TABLE VII LORA ADAPTATION CONFIGURATION FOR THE LLAMA 2-C HAT (7B)
+> REASONER .Setting Value Target modules Query and value projections LoRA rank 32 LoRA alpha 64 LoRA dropout 0.05 Maximum epochs 5Learning rate 1×10 −4
+> Learning rate schedule Cosine decay Warmup ratio 0.03 Maximum sequence length 1,024 tokens Per-device batch size 8Gradient accumulation 8 steps Validation interval 500 steps Checkpoint criterion Validation completion loss
+
+GNN experiments were conducted on a single NVIDIA A40 GPU in a server equipped with 512 GB of system RAM. The Llama 2-Chat (7B) reasoner was deployed on the same server for local GPU inference. All local experiments were implemented in PyTorch. REFERENCES [1] G. Liu, Y. Zhang, Y. Li, and Q. Yao, “Dual reasoning: A GNN–LLM collaborative framework for knowledge graph question answering,” in 
+
+> Proceedings of the Second Conference on Parsimony and Learning , vol. 280, 2025, pp. 351–372. 13
+
+[2] L. Huang, W. Yu, W. Ma, W. Zhong, Z. Feng, H. Wang, Q. Chen, W. Peng, X. Feng, B. Qin, and T. Liu, “A survey on hallucination in large language models: Principles, taxonomy, challenges, and open questions,” 
+
+ACM Transactions on Information Systems , vol. 43, no. 2, pp. 1–55, 2025. [3] L. Luo, Y.-F. Li, G. Haffari, and S. Pan, “Reasoning on graphs: Faithful and interpretable large language model reasoning,” in International Conference on Learning Representations , 2024. [4] C. Mavromatis and G. Karypis, “GNN-RAG: Graph neural retrieval for efficient large language model reasoning on knowledge graphs,” in 
+
+Findings of the Association for Computational Linguistics: ACL 2025 ,2025, pp. 16 682–16 699. [5] P. Lewis, E. Perez, A. Piktus, F. Petroni, V. Karpukhin, N. Goyal, H. Küttler, M. Lewis, W.-t. Yih, T. Rocktäschel, S. Riedel, and D. Kiela, “Retrieval-augmented generation for knowledge-intensive NLP tasks,” in 
+
+Advances in Neural Information Processing Systems , vol. 33, 2020, pp. 9459–9474. [6] B. Peng, Y. Zhu, Y. Liu, X. Bo, H. Shi, C. Hong, Y. Zhang, and S. Tang, “Graph retrieval-augmented generation: A survey,” ACM Transactions on Information Systems , vol. 44, no. 2, pp. 1–52, 2025. [7] M. Li, S. Miao, and P. Li, “Simple is effective: The roles of graphs and large language models in knowledge-graph-based retrieval-augmented generation,” in International Conference on Learning Representations ,2025. [8] M. Park, H. Yang, J. Kim, K. Park, and H. Kim, “ProgRAG: Hallucination-resistant progressive retrieval and reasoning over knowl-edge graphs,” in Proceedings of the AAAI Conference on Artificial Intelligence , vol. 40, 2026, pp. 32 674–32 682. [9] L. Luo, Z. Zhao, G. Haffari, Y.-F. Li, C. Gong, and S. Pan, “Graph-constrained reasoning: Faithful reasoning on knowledge graphs with large language models,” in Proceedings of the 42nd International Conference on Machine Learning , vol. 267, 2025, pp. 41 540–41 565. [10] Y. Li, D. Song, C. Zhou, Y. Tian, H. Wang, Z. Yang, and S. Zhang, “A framework of knowledge graph-enhanced large language model based on question decomposition and atomic retrieval,” in Findings of the Association for Computational Linguistics: EMNLP 2024 , 2024, pp. 11 472–11 485. [11] K. Um, K. Yeom, H. Yang, M. Choi, H. Yang, and K.-H. Lee, “RPO-RAG: Aligning small LLMs with relation-aware preference optimization for knowledge graph question answering,” in Proceedings of the ACM Web Conference 2026 , 2026. [12] H. Liu, S. Wang, and J. Li, “Knowledge graph retrieval-augmented gen-eration via GNN-guided prompting,” in Second Conference on Language Modeling , 2025. [13] H. Sun, B. Dhingra, M. Zaheer, K. Mazaitis, R. Salakhutdinov, and W. W. Cohen, “Open domain question answering using early fusion of knowledge bases and text,” in Proceedings of the 2018 Conference on Empirical Methods in Natural Language Processing , 2018, pp. 4231– 4242. [14] G. He, Y. Lan, J. Jiang, W. X. Zhao, and J.-R. Wen, “Improving multi-hop knowledge base question answering by learning intermediate supervision signals,” in Proceedings of the 14th ACM International Conference on Web Search and Data Mining , 2021, pp. 553–561. [15] H. Liu, D. Li, B. Zeng, W. Liang, and D. Li, “Graph self-attention mechanism for interpretable multi-hop knowledge graph link prediction,” 
+
+ACM Transactions on Knowledge Discovery from Data , vol. 19, no. 7, 2025. [16] J. Sun, C. Xu, L. Tang, S. Wang, C. Lin, Y. Gong, L. Ni, H.-Y. Shum, and J. Guo, “Think-on-Graph: Deep and responsible reasoning of large language model on knowledge graph,” in International Conference on Learning Representations , 2024. [17] J. Tang, Y. Yang, W. Wei, L. Shi, L. Su, S. Cheng, D. Yin, and C. Huang, “GraphGPT: Graph instruction tuning for large language models,” in 
+
+Proceedings of the 47th International ACM SIGIR Conference on Research and Development in Information Retrieval , 2024, pp. 491– 500. [18] R. Chen, T. Zhao, A. Jaiswal, N. Shah, and Z. Wang, “LLaGA: Large language and graph assistant,” in Proceedings of the 41st International Conference on Machine Learning , vol. 235, 2024, pp. 7809–7823. [19] Y. Wang, H. Zhang, J. Liang, and R. Li, “Heterogeneous-graph rea-soning with context paraphrase for commonsense question answering,” 
+
+IEEE/ACM Transactions on Audio, Speech, and Language Processing ,vol. 32, pp. 3759–3770, 2024. [20] F. Ye, S. Li, Y. Zhang, L. Chen, and S. Qu, “Enabling retriever-LLM connection across the semantic gap in retrieval-augmented generation,” 
+
+ACM Transactions on Knowledge Discovery from Data , vol. 20, no. 9, 2026. [21] H. Fang, X. Zhu, and I. Gurevych, “DARA: Decomposition-alignment-reasoning autonomous language agent for question answering over knowledge graphs,” in Findings of the Association for Computational Linguistics: ACL 2024 , 2024, pp. 3406–3432. [22] Y. Liu, X. Zhu, X. Liu, W. Wei, and W. Hu, “Avoiding knowledge edit skipping in multi-hop question answering with guided decomposition,” in Findings of the Association for Computational Linguistics: EMNLP 2025 , 2025, pp. 16 256–16 272. [23] Y. Huang, L. Yang, X.-H. Yang, and X. Xu, “Retrieval-augmented gen-eration for multi-hop question answering based on structured planning,” 
+
+ACM Transactions on Knowledge Discovery from Data , vol. 20, no. 3, 2026. [24] C. Mavromatis and G. Karypis, “ReaRev: Adaptive reasoning for ques-tion answering over knowledge graphs,” in Findings of the Association for Computational Linguistics: EMNLP 2022 , 2022, pp. 2447–2458. [25] Y. Ko, S. Seo, and H. Kim, “Cooperative retrieval-augmented generation for question answering: Mutual information exchange and ranking by contrasting layers,” in Advances in Neural Information Processing Systems , 2025. [26] D. Zhou, N. Schärli, L. Hou, J. Wei, N. Scales, X. Wang, D. Schuurmans, C. Cui, O. Bousquet, Q. V. Le, and E. H. Chi, “Least-to-most prompting enables complex reasoning in large language models,” in International Conference on Learning Representations , 2023. [27] W.-t. Yih, M. Richardson, C. Meek, M.-W. Chang, and J. Suh, “The value of semantic parse labeling for knowledge base question answer-ing,” in Proceedings of the 54th Annual Meeting of the Association for Computational Linguistics , 2016, pp. 201–206. [28] A. Talmor and J. Berant, “The web as a knowledge-base for answering complex questions,” in Proceedings of the 2018 Conference of the North American Chapter of the Association for Computational Linguistics: Human Language Technologies , 2018, pp. 641–651. [29] K. D. Bollacker, C. Evans, P. Paritosh, T. Sturge, and J. Taylor, “Freebase: A collaboratively created graph database for structuring human knowledge,” in Proceedings of the ACM SIGMOD International Conference on Management of Data , 2008, pp. 1247–1250. [30] A. Miller, A. Fisch, J. Dodge, A.-H. Karimi, A. Bordes, and J. We-ston, “Key-value memory networks for directly reading documents,” in 
+
+Proceedings of the 2016 Conference on Empirical Methods in Natural Language Processing , 2016, pp. 1400–1409. [31] A. Saxena, A. Tripathi, and P. Talukdar, “Improving multi-hop question answering over knowledge graphs using knowledge base embeddings,” in Proceedings of the 58th Annual Meeting of the Association for Computational Linguistics , 2020, pp. 4498–4507. [32] J. Shi, S. Cao, L. Hou, J. Li, and H. Zhang, “TransferNet: An effec-tive and transparent framework for multi-hop question answering over relation graph,” in Proceedings of the 2021 Conference on Empirical Methods in Natural Language Processing , 2021, pp. 4149–4158. [33] P. Sen, A. Oliya, and A. Saffari, “Expanding end-to-end question answering on differentiable knowledge graphs with intersection,” in 
+
+Proceedings of the 2021 Conference on Empirical Methods in Natural Language Processing , 2021, pp. 8805–8812. [34] H. Sun, T. Bedrax-Weiss, and W. W. Cohen, “PullNet: Open domain question answering with iterative retrieval on knowledge bases and text,” in Proceedings of the 2019 Conference on Empirical Methods in Natural Language Processing and the 9th International Joint Conference on Natural Language Processing , 2019, pp. 2380–2390. [35] J. Zhang, X. Zhang, J. Yu, J. Tang, J. Tang, C. Li, and H. Chen, “Subgraph retrieval enhanced model for multi-hop knowledge base question answering,” in Proceedings of the 60th Annual Meeting of the Association for Computational Linguistics , 2022, pp. 5773–5784. [36] M. Atzeni, J. Bogojeska, and A. Loukas, “SQALER: Scaling question answering by decoupling multi-hop and logical reasoning,” in Advances in Neural Information Processing Systems , vol. 34, 2021, pp. 12 587– 12 599. [37] J. Jiang, K. Zhou, W. X. Zhao, and J.-R. Wen, “UniKGQA: Unified retrieval and reasoning for solving multi-hop question answering over knowledge graph,” in International Conference on Learning Represen-tations , 2023. [38] H. W. Chung, L. Hou, S. Longpre, B. Zoph, Y. Tay, W. Fedus, Y. Li, X. Wang, M. Dehghani, S. Brahma, A. Webson, S. S. Gu, Z. Dai, M. Suzgun, X. Chen, A. Chowdhery, A. Castro-Ros, M. Pellat, K. Robinson, D. Valter, S. Narang, G. Mishra, A. Yu, V. Zhao, Y. Huang, A. Dai, H. Yu, S. Petrov, E. H. Chi, J. Dean, J. Devlin, A. Roberts, D. Zhou, Q. V. Le, and J. Wei, “Scaling instruction-finetuned language models,” Journal of Machine Learning Research , vol. 25, no. 70, pp. 1–53, 2024. [Online]. Available: https://jmlr.org/papers/v25/23-0870.html 14 
+
+[39] R. Taori, I. Gulrajani, T. Zhang, Y. Dubois, X. Li, C. Guestrin, P. Liang, and T. B. Hashimoto. (2023) Stanford Alpaca: An instruction-following LLaMA model. [Online]. Available: https: //github.com/tatsu-lab/stanford_alpaca [40] H. Touvron, L. Martin, K. Stone, P. Albert, A. Almahairi, Y. Babaei, N. Bashlykov, S. Batra, P. Bhargava, S. Bhosale, D. Bikel, L. Blecher, C. C. Ferrer, M. Chen, G. Cucurull, D. Esiobu, J. Fernandes, J. Fu, W. Fu, B. Fuller, C. Gao, V. Goswami, N. Goyal, A. Hartshorn, S. Hosseini, R. Hou, H. Inan, M. Kardas, V. Kerkez, M. Khabsa, I. Kloumann, A. Korenev, P. S. Koura, M.-A. Lachaux, T. Lavril, J. Lee, D. Liskovich, Y. Lu, Y. Mao, X. Martinet, T. Mihaylov, P. Mishra, I. Molybog, Y. Nie, A. Poulton, J. Reizenstein, R. Rungta, K. Saladi, A. Schelten, R. Silva, E. M. Smith, R. Subramanian, X. E. Tan, B. Tang, R. Taylor, A. Williams, J. X. Kuan, P. Xu, Z. Yan, I. Zarov, Y. Zhang, A. Fan, M. Kambadur, S. Narang, A. Rodriguez, R. Stojnic, S. Edunov, and T. Scialom, “Llama 2: Open foundation and fine-tuned chat models,” 2023. [41] OpenAI. (2022) Introducing ChatGPT. [Online]. Available: https: //openai.com/index/chatgpt/ [42] J. Wei, X. Wang, D. Schuurmans, M. Bosma, B. Ichter, F. Xia, E. Chi, Q. V. Le, and D. Zhou, “Chain-of-thought prompting elicits reasoning in large language models,” in Advances in Neural Information Processing Systems , vol. 35, 2022, pp. 24 824–24 837. [43] K. Wang, F. Duan, S. Wang, P. Li, Y. Xian, C. Yin, W. Rong, and Z. Xiong, “Knowledge-driven CoT: Exploring faithful reasoning in LLMs for knowledge-intensive question answering,” 2023. [44] J. Jiang, K. Zhou, Z. Dong, K. Ye, W. X. Zhao, and J.-R. Wen, “Struct-GPT: A general framework for large language model to reason over structured data,” in Proceedings of the 2023 Conference on Empirical Methods in Natural Language Processing , 2023, pp. 9237–9251. [45] T. Li, X. Ma, A. Zhuang, Y. Gu, Y. Su, and W. Chen, “Few-shot in-context learning on knowledge base question answering,” in Proceedings of the 61st Annual Meeting of the Association for Computational Linguistics , 2023, pp. 6966–6980. [46] X. He, Y. Tian, Y. Sun, N. V. Chawla, T. Laurent, Y. LeCun, X. Bresson, and B. Hooi, “G-Retriever: Retrieval-augmented generation for textual graph understanding and question answering,” in Advances in Neural Information Processing Systems , vol. 37, 2024, pp. 132 876–132 907. [47] OpenAI. (2024) GPT-4o system card. [Online]. Available: https: //openai.com/index/gpt-4o-system-card/ [48] E. J. Hu, Y. Shen, P. Wallis, Z. Allen-Zhu, Y. Li, S. Wang, L. Wang, and W. Chen, “LoRA: Low-rank adaptation of large language models,” in International Conference on Learning Representations , 2022.
