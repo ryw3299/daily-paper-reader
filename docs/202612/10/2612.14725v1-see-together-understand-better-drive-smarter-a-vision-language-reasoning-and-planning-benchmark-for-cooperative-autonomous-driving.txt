@@ -1,0 +1,658 @@
+Title: See Together, Understand Better, Drive Smarter: A Vision-Language Reasoning and Planning Benchmark for Cooperative Autonomous Driving
+
+URL Source: https://arxiv.org/pdf/2612.14725v1
+
+Published Time: Thu, 10 Dec 2026 02:51:12 GMT
+
+Number of Pages: 15
+
+Markdown Content:
+# See Together, Understand Better, Drive Smarter: A Vision-Language Reasoning and Planning Benchmark for Cooperative Autonomous Driving 
+
+## Ying Yuan 1∗, Wenze Zhang 2∗, Chunmian Lin 2†, Lei Yang 3,Chuang Zhang 4, Kan Guo 5, Zhanwen Liu 6
+
+> 1
+
+Institute of Unmanned System, Beihang University 
+
+> 2
+
+School of Transportation Science and Engineering, Beihang University 
+
+> 3
+
+School of Mechanical and Aerospace Engineering, Nanyang Technological University 
+
+> 4
+
+State Key Laboratory of Intelligent Green Vehicle and Mobility, Tsinghua University 
+
+> 5
+
+School of Information Science and Technology, Beijing University of Technology 
+
+> 6
+
+School of Robotics and Embodied Intelligence, Chang’an University {yueeing, cmlin}@buaa.edu.cn 
+
+Abstract 
+
+Multimodal Large Language Models (MLLMs) have opened a new frontier for individual-vehicle intelligence, yet their po-tential in vehicle-infrastructure cooperation remains conspic-uously untapped. At the core of this gap lies the absence of a rigorous benchmark tailored for the coupled demand of cross-view understanding and trajectory generation. To this end, we introduce CoVL-Bench , the first vision–language reasoning and planning benchmark for cooperative driving. Specifically, a human-in-the-loop pipeline is developed for heterogeneous-view alignment, enrichment, annotation and verification, re-sulting in CoVL-QA dataset with more than 10K viewpoint-specific scene description and 164K Q&A pairs. On the top of it, we propose CoVL-Drive, an open-ended scene com-prehension and end-to-end motion planning framework that incorporates cross-view grounding (CVG) for spatially-valid correspondence with adaptive interaction modeling (AIM) for jointly spatial-temporal association across multimodal tokens. Empirical studies demonstrate that CoVL-Drive achieves the state-of-the-art reasoning and planning performance against all counterparts, with particularly substantial relative reduc-tions in average L2 error and collision rate by 35.8 and 95.0% ,respectively. 
+
+Code — https://github.com/buaa-linx/CoVL-Bench 
+
+## Introduction 
+
+Cooperative autonomous driving (CAD) aims to boost driv-ing performance by enabling autonomous vehicle to ex-change perceptual information with surrounding infrastruc-ture through vehicle-to-everything (V2X) communication. Despite substantial advancement (Yan et al. 2025; Xu et al. 2025; Zha et al. 2025), limited attention has been compara-tively devoted to reasoning and planning (You et al. 2026b; Song et al. 2026). Current formulations typically regard spa-tial alignment as a prerequisite for feature fusion, rather than 
+
+> ∗
+
+These authors contributed equally. 
+
+> †
+
+Corresponding author. Copyright © 2027, Association for the Advancement of Artificial Intelligence (www.aaai.org). All rights reserved. (a) R epresentation -based  Methods        
+
+> (b) MLLM -based Methods
+> (c) CoVL-Drive (Ours)
+> Trajectory
+> Trajectory
+> Ego Inf. Ego Inf. Ego Inf.
+> Trajectory
+> Coop. Grounding
+> Visual Fusion
+> Decoder Visual Fusion
+> MLLMs
+> MLLMs
+> Text Visual
+> Text Grounded
+
+Figure 1: Three paradigms of V2X cooperative autonomous driving. (a) Representation-based methods decode trajecto-ries from fused features; (b) MLLM-based methods encode paired images and prompts into tokens for a MLLM; (c) Ours spatially fuses multi-source features and then converts it and textual context into tokens for an MLLM. as a basis for assessing whether and how infrastructure obser-vation influence decisions. This gap calls for a paradigm that broadens V2X cooperation by treating shared observations as selectively admissible rather than uniformly beneficial. Existing cooperative benchmarks enable quantitative eval-uation of the gains from information sharing. As summarized in Table 1, early V2X datasets provide infrastructure data without language annotation (Li et al. 2022; Yu et al. 2023; Zhou et al. 2025), the latest MLLM-oriented benchmarks ex-tend evaluation to reasoning over multimodal cooperative in-puts. Available benchmark covers only restricted cooperative settings, such as V2V communication (Chiu et al. 2026a,b) or simulated environment (Boroujeni and Razi 2026). Mean-while, V2X-QA (You et al. 2026b) confines evaluation to arXiv:2612.14725v1 [cs.AI] 9 Dec 2026 Dataset Year Reality Inf. # Desc. # Q&A Free form Evid. Src. Macro Traffic 
+
+CATS-V2V (Li et al. 2026) 2025 Real ✗ – – – – –M3CAD (Zhu et al. 2026a) 2025 Sim. ✗ – – – – –V2X-Sim (Li et al. 2022) 2021 Sim. ✓ – – – – –V2X-Seq (Yu et al. 2023) 2023 Real ✓ – – – – –V2XPnP-Seq (Zhou et al. 2025) 2025 Real ✓ – – – – –V2V-QA (Chiu et al. 2026a) 2025 Real ✗ – 1.45M ✗ ✗ ✗
+
+V2V-Got-QA (Chiu et al. 2026b) 2025 Real ✗ – 141k ✗ ✗ ✗
+
+VLA4CoDrive (Boroujeni and Razi 2026) 2026 Sim. ✗ 150k – ✓ ✗ ✗
+
+V2X-QA (You et al. 2026b) 2026 Real ✓ – 33.2k ✗ ✗ ✓
+
+CoVL-QA (Ours) 2026 Real ✓ 10k 164k ✓ ✓ ✓
+
+Table 1: Comparison of CoVL-QA with cooperative datasets across scenario coverage, scale, Q&A format, source attribution, and traffic coverage. CoVL-QA extends real-world vehicle-infrastructure cooperative vision-language research from fine-grained scene interpretation to macro-level traffic reasoning. Inf. and Evid. Src. indicate infrastructure sensing and evidence source. predefined answer choices, potentially favoring option cues over independent reasoning. Consequently, a benchmark that jointly evaluates comprehensive reasoning over distributed observations and high-level planning remains absent. Inspired by MLLM-based individual vehicle autonomy, cooperative driving is undergoing a transformation from representation-based fusion to MLLM-based paradigm, as illustrated in Figure 1. The former approaches predict ego trajectories from multi-source perception features without explicitly identifying cues pertinent to future ego motion (Yu et al. 2025; Peng et al. 2026). The latter studies generate trajectory tokens from paired ego and infrastructure images with prompts, relegating cross-view geometry to implicit se-quence learning (You et al. 2026a). Thus, it is imperative not only to establish explicit spatial grounding but also to identify infrastructure cues pertinent to the planned trajectory. To address these challenges, we establish a vision-language benchmark CoVL-Bench for cooperative reason-ing and planning, which comprises a meticulously curated dataset CoVL-QA and a principled framework CoVL-Drive. On the one hand, we devise a human-in-the-loop annotation pipeline that encompasses instance filtering, semantic en-richment, and expert verification, then instantiate it in V2X-Seq (Yu et al. 2023) to construct CoVL-QA dataset. The results contains over 10K viewpoint-specific semantic de-scriptions and 164K open-ended Q&A pairs with high-level driving decisions. On the other hand, the cooperative frame-work CoVL-Drive is built on cross-view grounding (CVG) and adaptive interaction modeling (AIM). CVG grounds in-frastructure evidence in the ego BEV space, admitting only spatially valid features and reweighting them via gated fu-sion. Within AIM, joint reasoning over the tokenized coop-erative BEV representation and language tokens generates driving rationales and predicts future trajectories. Compre-hensive experiments show that CoVL-Drive consistently out-performs in both reasoning and planning, relatively reducing 
+
+average L2 error and collision rate by 35.8% and 95.0% ,respectively. Our key contributions are summarized as: 
+
+• We present CoVL-Bench, the first benchmark for spa-tiotemporal reasoning and trajectory planning in vehicle-infrastructure cooperation, covering the full process from perception to driving strategy. 
+
+• We develop a human-in-the-loop annotation pipeline to construct CoVL-QA, which contains view-specific scene semantics and Q&A pairs with supporting rationales. 
+
+• Built on it, CoVL-Drive combines cross-view grounding and adaptive interaction modeling through an MLLM to infer scene semantics and future trajectories. 
+
+• Extensive experiments show that CoVL-Drive outper-forms existing baselines with largest gains. 
+
+## Related work 
+
+End-to-End Autonomous Driving 
+
+End-to-end autonomous driving maps onboard sensor inputs to planned trajectories or control commands within a unified framework. UniAD (Hu et al. 2023) first integrates percep-tion, prediction, and planning into a unified framework and jointly optimizes them toward the final planning objective. Subsequent studies improve the efficiency and expressive-ness of this paradigm through sparse scene representations (Sun et al. 2025; Zhu et al. 2026b; Jia et al. 2025), multi-modal trajectory generation (Xing et al. 2025b), and scalable trajectory scoring (Liao et al. 2025; Yin et al. 2026). Despite progress advancements, these works constrain individual ve-hicle E2E driving, whose planning is still mainly conditioned on onboard observations. Our work provides a complemen-tary cooperative perspective by incorporating infrastructure observations for broader scene coverage. 
+
+Cooperative Autonomous Driving 
+
+Cooperative autonomous driving extends single-vehicle in-telligence by enabling agents to exchange complementary information via V2X communication. Benchmarks such as V2X-Seq (Yu et al. 2023) and V2XPnP-Seq (Zhou et al. 2025) provide standardized scenarios for evaluating coop-erative driving. Co-MTP (Zhang et al. 2025) addresses co-operative trajectory prediction through multi-temporal fu-sion. Interpretable risk-aware representations are explored in RiskMM (Lei et al. 2026) via cooperative risk maps. More Spatio -Temporal Cross -View Alignment  
+
+> Interaction Ego State Road
+
+Multi-prior  Enrichment 
+
+> Projection
+
+Multi -layer  Guidance 
+
+Multimodal Large Language Model            
+
+> Tasks Rules Fields
+> •Traffic Rule
+> •Driver Centered
+> •View Link
+> •V2X scene
+> •Risk Mining
+> •Reasoning
+> •Inf: queue, road, ...
+> •Veh: line, sign, ...
+> •Action: intent, ...
+> Objects
+> Blind spot
+> Turn left
+
+Verified Q&A              
+
+> Semantics Q&A
+> A: Slow down and yield. There is an oncoming vehicle in the blind spot.
+> A: Slow down and yield. There is an oncoming vehicle in the blind spot.
+> Q: Are pedestrians in the crosswalks? Q: Are pedestrians in the crosswalks?
+> A: Y es. Apedestrian moving forward. A: Y es. Apedestrian moving forward.
+> Q: Are there any objects in blind spots? Q: Are there any objects in blind spots?
+> A: Yes. V2X shows an oncoming vehicle
+> front -left and a pedestrian front -right.
+> A: Yes. V2X shows an oncoming vehicle
+> front -left and a pedestrian front -right.
+> Q: What is the safest driving strategy ?Q: What is the safest driving strategy ?
+> Infrastructure view Ego view
+> Ts
+> T-0.5s
+> T-1s
+> Accept Revise Reject
+> Human
+> Verification
+
+Figure 2: Overview of the human-in-the-loop annotation pipeline for CoVL-QA. It combines aligned vehicle-infrastructure observations with heterogeneous priors to guide the MLLM generate semantics and Q&A pairs, which are verified by human experts. The results provide viewpoint-specific understanding and driving interpretation for cooperative reasoning and planning. unified frameworks have emerged: UniV2X (Yu et al. 2025) models multi-tasks with sparse-dense hybrid V2X communi-cation, whereas UniMM-V2X (Song et al. 2026) introduces MoE-enhanced multi-level fusion. Beyond these efforts, we incorporate language into cooperative driving to make driv-ing scenes and decisions more interpretable. 
+
+MLLM-empowered Autonomous Driving 
+
+MLLM-empowered methods have been widely explored in single-vehicle autonomous driving by grounding visual ob-servations and language instructions into planning or control commands (Xing et al. 2025a; Qiao et al. 2025; Cao et al. 2026; Chi et al. 2025; Lu et al. 2026), whereas their po-tential in cooperative autonomous driving remains largely unexplored. Preliminary attempts have emerged but cover only isolated aspects. V2X-VLM (You et al. 2026a) intro-duces VLMs into end-to-end cooperative trajectory planning, while V2X-UniPool (Luo et al. 2026) builds a V2X knowl-edge pool for retrieval-augmented inference. V2X-MoE (You et al. 2026b) develops viewpoint-specific experts in multiple-choice question answering, where candidate answers can pro-vide shortcuts and weaken the assessment of genuine visual reasoning. Overall, these approaches still struggle with multi-view spatial reasoning in cooperative driving. We therefore integrate multi-view spatial information in the BEV space to support MLLM-based cooperative driving evaluation. 
+
+## CoVL-QA 
+
+Based on V2X-Seq (Yu et al. 2023), we construct CoVL-QA, a language-empowered V2X dataset for cooperative reason-ing and planning. CoVL-QA provides Q&A pairs that inte-grate information from ego and infrastructure across infras-tructure perception, augmented ego perception, and driving decision tasks. The annotation pipeline follows a human-in-the-loop process composed of sample selection, annotation construction, and manual verification, as shown in Figure 2. 
+
+Human-in-the-Loop Annotation Pipeline 
+
+Spatio-Temporal Cross-View Alignment. Temporally, each sample contains three synchronized ego-infrastructure im-ages within a 1.5-second window, sampled every 0.5 seconds. The consecutive frames capture object motion, traffic evolu-tion, and scene dynamics. Spatially, the ego pose is mapped to a relative position cue in the infrastructure to receive D:
+
+D = Q (Π C (sego )) , (1) where ΠC denotes projection, and Q maps the ego state to infrastructure position. Thus, each sample is grounded by temporal synchronization and cross-view spatial alignment. 
+
+Multiple Priors Enrichment. For each aligned instance, we organize agent motion and road topology into structured prompts. The driving state is first parsed to extract the ego speed, position, and turning behavior. Relative position, mo-tion pattern, and proximity to the ego planning trajectory characterize the ego-relative interactions of each traffic agent. Notably, agents are considered potential targets if their future behavior overlaps or approaches the ego trajectory. From the local map, associations with nearby lanes, crosswalks, and regions provide road context for each agent. These priors guide the MLLM to focus on driving-critical agents, occlu-sions, and scene factors. 
+
+Structured Scene Semantics. We adopt an MLLM, i.e. ,Gemini-3, to extract key facts and generate grounded scene semantics from dual-view images, relative position cues 
+
+D, multiple priors, and constraints. View-aware constraints guide generation: infrastructure semantics capture global state, signal context, queueing, cross traffic, and macro ob-servations; ego semantics reflect the local driving scene and Object Awareness  Lane Localization  Macro  Traffic                      
+
+> Visibility Risk Forecasting Safety Planning
+> Q: Are there vehicles in the lanes to my left?
+> Q: What lane guidance is visible ahead of me?
+> Q: Should I change lanes at this moment?
+> Q: Is there a stationary queue on one approach?
+> Q: What does V2X indicate about intersection?
+> Q: Does my forward path look directly blocked?
+> W-E N-S NW-SE NE-SW
+> Straight Static L.T. R.T.
+> Ego-planning Maneuver
+> Ego-heading in  Inf.  View  36.03% 0.57% 3.43% 1.80%
+> 34.13% 0% 0.76% 0.32%
+> 0.90% 0% 4.97% 3.92%
+> 1.32% 0% 7.60% 4.25%
+> 0%
+> 10%
+> 20%
+> 36%
+> (a) Ego-heading and Ego-planning realtions (b) QA Semantic Composition and Representative Questions
+> 47.0%
+> 3.1%
+> 15.1%
+> 6.9%
+> 6.8%
+> 21.1%
+> 47.0%
+> 3.1% 15.1%
+> 6.9%
+> 6.8% 21.1%
+
+Figure 3: (a) Spatial relationship between ego-planning and headings in infrastructure. The geometric divergence across views requires explicit cross-view registration. (b) Q&A pairs span six semantic categories ranging from perception to decision, each illustrated by a representative question. W: West; E: East; N: North; S: South; L.T. : Left Turn; R.T. :Right Turn. incorporate V2X messages only confirmed by infrastructure. High-level planning reasons about the appropriate maneuver under observed traffic conditions. These viewpoint-specific semantics are then organized into infrastructure comprehen-sion, vehicle comprehension, and high-level planning, serv-ing as intermediate context for the Q&A construction. 
+
+Rationale-Guided Q&A Annotation. Considering the linguistic strengths, another MLLM, i.e. , GPT-5.5, is em-ployed to convert the semantics into open-ended Q&A pairs grounded in the synchronized visual inputs. To keep the pairs verifiable, questions are generated from concrete an-swerable cues, with topics and quantities adapted to scene complexity. Each answer is accompanied by a rationale iden-tifying the supporting visual evidence and relevant view-specific context. The final Q&A annotations retain the same infrastructure-vehicle-planning organization. 
+
+Manual Verification. We invite five expert annotators to verify the generated results. For each instance, three annota-tors conduct independent reviews and assign a label based on visual consistency, relative-position accuracy, and decision validity. Cases marked for revision are corrected and retained, while rejected ones are excluded. The judgments are consol-idated by majority vote, yielding acceptance, revision, and rejection rates of 90.13%, 5.23%, and 4.64%, respectively. The resulting dataset supports both driving Q&A and scene understanding tasks. 
+
+Data Statistics 
+
+Vehicle-infrastructure Spatial Relation. Ego headings in the infrastructure view are quantized into eight 45 ◦ bins and paired across opposite directions into four axes. Figure 3(a) shows their joint distribution with ego maneuvers. A single maneuver represents multiple global headings, e.g. Straight corresponds to either W-E or N-S, as the two labels are defined in different frames. Thus, the observed ego-heading does not directly specify intended maneuver and must first be expressed in the ego frame. As language can express hetero-geneous correspondences in a common form, we incorporate textual descriptions into the annotation pipeline. 
+
+Q&A Composition. As shown in Figure 3(b), the resulting Q&A pairs can be described by semantics into six categories, in which 96.28% of samples cover at least four categories. In particular, safety planning accounts for 21.1% of the anno-tations, exceeding most comprehension categories and high-lighting the emphasis on reasoning from scene understanding to high-level planning. 
+
+## CoVL-Drive 
+
+Task Formulation 
+
+The goal of this task is to comprehend cooperative scenes and predict ego’s future trajectory by exploiting vehicle and infrastructure visual information. Let Iego t , Iinf t ∈ RH×W ×3
+
+represent synchronized vehicle and infrastructure images at time step t, and let St be ego state and P be text prompt. We define I = {Iego t , I inf t , St, P} . Conditioned on these, the model defines the output probability autoregressively as: 
+
+pθ (Z | I ) = 
+
+> N
+
+∏︂ 
+
+> k=1
+
+pθ (zk | z<k , I), (2) where z<k denotes previous tokens, and N is the length of Z. Notably, for reasoning, P is a question and Z is the corresponding answer; for future planning, they denote task instruction and future trajectories τt = {(xt+k, y t+k)}Kk=1 
+
+discretized into tokens, respectively. The two tasks are trained separately under the same architecture. 
+
+Overview 
+
+We present CoVL-Drive, an end-to-end cooperative frame-work for cooperative reasoning and planning, as illustrated in Figure 4. The framework consists of two tightly coupled modules cross-view grounding (CVG) and adaptive interac-tion modeling (AIM). In CVG, ego BEV reference points retrieve infrastructure context, which is selectively incorpo-rated through Validity-Aware Gated Residual Fusion, yield-inga cooperative BEV representation. AIM models the in-teractions between this tokenized representation and driving context tokens, and finally generates equivalent result. 
+
+Cross-View Grounding 
+
+Given images Iego t and Iinf t , a shared encoder extracts multi-scale vehicle and infrastructure features, denoted Fego and Trajectory Planning              
+
+> Vision Encoder
+> Vision Encoder
+> Cross -View Grounding
+> Tokenizer
+> … …
+> Q&A Reasoning
+> …
+> Ego Vehicle
+> History State & Command Prompt
+> BEV Encoder
+> Sample
+> MLP Gate Proj.
+> Ego
+> Infrastructure
+> •Velocity: (v x(t-2) , v y(t-2) ), ... (v xt , x yt )
+> •Acceleration : (a x(t-2) ,a y(t-2) ), ... (a xt , a yt )
+> •Steer : s t-2 , ... s t
+> •Traj ectory: (x t-2 , y t-2 ), ... (x t, y t)
+> •Turn Left
+> Q: Are pedestrians blocking ... ? Q: Are pedestrians blocking ... ?
+> A: No. No pedestrians visible ... A: No. No pedestrians visible ...
+> Q: What should I monitor ... ? Q: What should I monitor ... ?
+> A: Monitor the dark sedan ... A: Monitor the dark sedan ...
+> Embedding
+> •Role: autonomous vehicle's brain
+> •Rule: drivable regions ; a void
+> collision ; a void occupied regions
+> •Input: BEV representation
+> •Tasks: reason; future waypoints
+> ……
+> Adaptive
+> Interaction Modeling
+
+Figure 4: The architecture of CoVL-Drive. i) Textual instructions and driving context are encoded as language tokens. ii) Cross-view grounding fuses ego and infrastructure features into a cooperative BEV representation, which is mapped to BEV tokens. 
+
+iii) The MLLM combines both token streams to perform task-conditioned outputs for Q&A reasoning and motion planning. 
+
+Finf . To reliably leverage infrastructure information for two tasks, BEV-Guided Context Aggregation gathers infrastruc-ture context anchored at the corresponding locations in the ego BEV, which is then selectively fused by Validity-Aware Gated Residual Fusion through a controlled BEV update. 
+
+BEV-Guided Context Aggregation. Starting with learn-able BEV queries, the BEV encoder aggregates Fego into 
+
+F bev ego . Each query q is associated with predefined 3D ref-erence points R, and then projected onto the infrastructure feature maps using the calibration C:
+
+U, m = P roj (C, R ), (3) where U represents the projected sampling locations, and 
+
+m ∈ { 0, 1} is the corresponding geometric validity mask. Infrastructure features are sampled from multi-level fea-tures and normalized by m, establishing geometry-aware cor-respondence across views: 
+
+˜Finf =∑︁ 
+
+> Lℓ=1
+
+∑︁ p mp Sample (︁ F ℓ
+
+> inf
+
+, U p)︁∑︁ 
+
+> Lℓ=1
+
+∑︁ p mp + ϵ , (4) where p indexes the reference points and ϵ is a small constant. 
+
+Validity-Aware Gated Residual Fusion. We derive the binary indicator M from the validity mask to identify BEV locations that contain valid samples. The aligned feature ˜Finf 
+
+is mapped by a learnable projection ϕ(·) into ego BEV em-bedding space, and then concatenated with the BEV feature to estimate an adaptive fusion gate: 
+
+G = σ(M LP [F bev ego ; ϕ( ˜Finf )]) ⊙ M, (5) where σ(·) denotes the sigmoid function and M is broadcast over channel dimension. The gate G reweights the sampled context to retain geometrically supported responses and sup-press unsupported ones. Via a residual connection, the output augments the ego BEV and yields the cooperative BEV: 
+
+F bev co = LN (F bev ego + G ⊙ ϕ( ˜Finf )) . (6) 
+
+Adaptive Interaction Modeling 
+
+Instead of representation-based cooperative driving that learn a direct mapping from perception to future waypoints (Yu et al. 2025; Song et al. 2026), we employ a MLLM that rep-resents ego-centric context and driving semantics in a shared token space, and perform reasoning and planning through instruction-conditioned multimodal sequence generation. Specifically, the language instruction Pt and the historical ego state St are encoded as textual tokens, while F bev co is compressed into a compact BEV token sequence TBEV with 2D positional encoding. These tokens are assembled into a multimodal sequence, conditioned on which CoVL-Drive autoregressively generates the output sequence: 
+
+ˆZt = MLLM (︁ [ Pt; St; TBEV ])︁ . (7) The same network serves both tasks, where the instruction adaptively modulates the interaction among tokens, thereby determining the output form. The reasoning output ˆZt is an open-ended answer, and the planning output is a sequence of coordinate representing the predicted trajectory ˆτt.
+
+Training Loss 
+
+We optimize CoVL-Drive in two stages. Stage 1 shapes a metric BEV representation using object-level spatial super-vision with an ego auxiliary branch: 
+
+LS1 = Ldet (c) + λego Ldet (e), (8) 
+
+Ldet = λcls Lcls + λreg Lreg . (9) Stage 2 applies a next-token prediction objective for task-conditioned generation: 
+
+LS2 = − 1
+
+|Ω|∑︂ k∈Ω
+
+log pθ (zk | z<k , I). (10) Method Scene Perception High-level Planning Average GPT Score ↑                                                                                                                               
+
+> BL-1 ↑BL-4 ↑CI-r ↑RO-L ↑BL-1 ↑BL-4 ↑CI-r ↑RO-L ↑BL-1 ↑BL-4 ↑CI-r ↑RO-L ↑
+> Qwen3-VL-2B 19.28 8.44 19.16 29.69 45.54 22.62 25.02 47.28 23.04 10.37 21.40 35.26 –Qwen3-VL-4B 21.45 9.38 20.12 32.93 49.25 25.20 27.18 25.67 25.67 11.66 22.72 38.28 79.55 Qwen3-VL-8B 33.75 10.93 16.85 36.67 33.84 9.98 12.89 31.79 33.78 10.67 15.58 35.12 –InternVL3.5-2B 38.60 12.89 15.57 36.54 33.23 9.01 10.69 29.22 36.93 11.67 14.18 34.22 –InternVL3.5-4B 20.61 8.91 18.77 20.61 45.12 22.50 26.35 48.15 24.47 10.95 21.57 35.93 78.66 LLaVa1.5-7B 52.69 25.95 26.60 52.13 50.67 26.68 27.87 51.27 52.08 26.20 27.40 51.86 81.46 GLM4.1-9B 53.50 26.82 27.38 52.58 50.94 26.84 27.89 51.38 52.70 26.85 27.91 52.17 84.14
+> CoVL-Drive (Ours) 60.29 31.78 29.59 58.70 59.70 31.35 29.99 56.71 60.10 31.65 30.04 58.07 84.72
+
+Table 2: Q&A Reasoning performance of representative methods. Scene perception and high-level planning are evaluated from the ego perspective and average reports their mean. Bold and underlined values denote the best and second-best, respectively.                                                                              
+
+> Method LLM ST-P3 Metrics UniAD Metrics L2 Error (m) ↓Col. Rate (%) ↓L2 Error (m) ↓Col. Rate (%) ↓
+> 1s 2s 3s Avg. 1s 2s 3s Avg. 1s 2s 3s Avg. 1s 2s 3s Avg.
+> Individual Vehicle Autonomous Driving
+> LightEMMA †(Qiao et al. 2025) GPT-4o 0.37 0.91 1.69 0.99 0.00 0.03 0.07 0.03 0.54 1.80 3.81 2.05 0.00 0.00 0.19 0.06 OpenEMMA †(Xing et al. 2025a) GPT-4o 0.36 0.92 1.71 1.00 0.00 0.00 0.00 0.00 0.54 1.84 3.86 2.08 0.00 0.00 0.00 0.00
+> Impromptu-VLA (Chi et al. 2025) Qwen2-3B 0.34 0.82 1.52 0.89 0.00 0.02 0.11 0.04 0.49 1.62 3.42 1.84 0.00 0.07 0.41 0.16 VGGDrive †(Wang et al. 2026) Qwen2.5-7B 1.07 1.94 3.19 2.07 0.06 0.08 0.13 0.09 1.18 3.45 6.51 3.72 0.08 0.15 0.26 0.16 VGGDrive (Wang et al. 2026) Qwen2.5-7B 0.25 0.57 1.04 0.62 0.00 0.10 1.08 0.39 0.35 1.10 2.30 1.25 0.00 0.30 4.14 1.48 OneVL (Lu et al. 2026) Qwen3-4B 0.24 0.56 1.02 0.61 0.26 0.40 0.75 0.47 0.35 1.10 2.25 1.23 0.48 0.67 1.77 0.97 EvoDriveVLA (Cao et al. 2026) Qwen2.5-3B 0.14 0.38 0.74 0.42 0.00 0.00 0.14 0.05 0.21 0.78 1.74 0.91 0.00 0.00 0.78 0.26 OmniDrive (Wang et al. 2025) LLaVa-7B 0.68 0.90 1.29 0.96 0.29 0.10 0.14 0.11 ––––––––
+> Cooperative Autonomous Driving
+> Uni-V2X (Yu et al. 2025) –––––––––1.93 2.17 2.79 2.30 0.12 0.27 0.33 0.24 UniMM-V2X (Song et al. 2026) –––––––––0.71 1.43 1.88 1.34 0.15 0.15 0.30 0.20
+> CoVL-Drive (Ours) Qwen3-2B 0.14 0.36 0.71 0.40 0.00 0.00 0.00 0.00 0.20 0.74 1.64 0.86 0.00 0.00 0.04 0.01
+
+Table 3: Trajectory planning performance of representative methods. † denotes zero-shot methods. Bold and underlined values denote the best and second-best, respectively. 
+
+## Experiments 
+
+Experimental Settings 
+
+Dataset Split. The benchmark is split at scene level rather than randomly mixing individual frames. Specifically, 45 scenes for training and 21 scenes for validation, leading to a more reliable evaluation on unseen scenarios. All experi-ments follow the same split for fair comparison. 
+
+Experimental Settings. We use BEVFormer as the BEV encoder and Qwen3 as the MLLM backbone. The BEV en-coder is optimized in Stage 1 and jointly fine-tuned with the MLLM in Stage 2. We adopt the AdamW optimizer with a learning rate of 3 × 10 −5 for the MLLM and 3 × 10 −6 for the BEV encoder, and 5 training epochs. All experiments are conducted on NVIDIA RTX 4090. 
+
+Evaluation Metrics. We evaluate Q&A reasoning with BLEU, ROUGE-L, CIDEr and GPT Score. For trajectory planning, we adopt L2 Error and Collision Rate under UniAD (Hu et al. 2023) and ST-P3 (Hu et al. 2022), where UniAD reports per-step result and ST-P3 uses accumulated trajectory. 
+
+Main Results 
+
+Q&A Rasoning. As shown in Table 2, CoVL-Drive achieves the best performance among individual tasks and the aver-age, but others exhibit greater task-wise disparities. With 4B backbone, CoVL-Drive surpasses GLM-4.1-9B on the aver-age metrics by 7.40 in BLEU-1, 4.80 in BLEU-4, 2.13 in CIDEr, 5.90 in ROUGE-L, and 0.58 in GPT Score. This is because generic MLLM answer directly from multiview im-ages without spatial relations. Our method instead constructs a cooperative representation, giving the MLLM explicit ac-cess to the relevant geometry, which better supports spatial reasoning. These results show that the gains come from co-operative spatial representations rather than model scaling. 
+
+Trajectory Planning. The planning results are summa-rized in Table 3. Compared with individual autonomous driv-ing baselines, CoVL-Drive achieves a better balance between trajectory accuracy and validity. Specifically, it obtains com-parable average L2 error to EvoDriveVLA, while reducing the average collision rate from 0.05 to 0 under ST-P3 and from 0.26 to 0.01 under UniAD. This indicates that introducing Backbone Q&A Metrics ST-P3 Metrics UniAD Metrics                                                                        
+
+> BL-1 ↑BL-4 ↑CI-r ↑RO-L ↑L2 (m) ↓Col. (%) ↓L2 (m) ↓Col. (%) ↓
+> Qwen3-VL-2B 59.06 30.78 29.34 57.35 0.40 0.00 0.86 0.01
+> Qwen2.5-VL-3B ––––0.52 0.10 1.12 0.32 Qwen3-VL-4B 60.10 31.65 30.04 58.07 0.41 0.05 0.89 0.16 Qwen3-VL-8B 60.20 31.83 30.03 58.28 0.41 0.06 0.90 0.1 InternVL3.5-2B 57.37 28.78 27.52 55.70 ––––InternVL3.5-4B 58.32 30.07 28.96 57.01 ––––InternVL3.5-8B 59.50 30.66 29.10 57.35 ––––
+
+Table 4: Analysis on different backbones. Q&A reasoning and Trajectory planning are both evaluated on the Qwen-series backbones, while the others cover Q&A reasoning only. Bold and underlined values denote the best and second-best, respectively.                            
+
+> Input Modality ST-P3 Metrics UniAD Metrics
+> Veh. Img. Inf. Img. BEV L2 (m) ↓Col. (%) ↓L2 (m) ↓Col. (%) ↓
+> ✓0.42 0.11 0.89 0.39
+> ✓✓0.44 0.09 0.95 0.23
+> ✓0.40 0.00 0.86 0.01
+> ✓✓0.43 0.02 0.94 0.12
+
+Table 5: Analysis of input modalities. BEV-based inputs pro-vide more comprehensive spatial cues than raw image input. roadside cues into the ego-centric planning representation is more effective than simply treating infrastructure images as additional visual inputs. For cooperative methods, CoVL-Drive-2B further demonstrates clear advantages, reducing the average L2 error by 35.8% and the average collision rate by 95.0% relative to UniMM-V2X, respectively. These re-sults suggest that cross-view grounding contributes to more effective planning beyond fitting trajectories more accurately. 
+
+Ablation Study 
+
+We analyze factors that affect CoVL-Drive on variant back-bone, input modality and BEV tokens. Rather than treating variants as isolated settings, we use them to examine two questions: whether cooperative BEV provides useful spatial grounding, and how this spatial representation should be ex-posed to the language model. 
+
+Effect of VLM backbone. Table 4 shows that backbone scaling affects reasoning and planning differently. Qwen3-VL-4B improves all language metrics over the 2B variant, whereas the 8B model offers little additional benefit. In con-trast, trajectory planning follows a different trend: Qwen3-VL-2B achieves the best results on both metrics, with no clear gain from larger backbones. This is because CVG module al-ready projects infrastructure observations into an ego-centric BEV, eliminating the need for the language backbone to re-cover cross-view geometry during planning. We therefore adopt Qwen3-VL-4B for Q&A reasoning and Qwen3-VL-2B for trajectory planning. These results favor task-aligned spatial representations over backbone scaling. 
+
+Effect of input modality. Table 5 compares raw image inputs and BEV-based inputs. Vehicle-only inputs remain competitive, while directly adding the infrastructure image does not lead to consistent improvements. This indicates that 540 1080 2142 3224 4320 
+
+> BEV tokens
+> 0.4 0.6 0.8
+> 1.0
+> Avg. L2 (m)  ↓
+> ST-P3 L2
+> UniAD L2 ST-P3 Collision
+> UniAD Collision 0.0 0.1
+> 0.2
+> Avg. Collision  ↓
+
+Figure 5: Analysis on BEV token budgets. paired images are not sufficient for reliable cooperative plan-ning, since the model still struggle with infer cross-view geometry implicitly. In contrast, cooperative BEV provides a more stable spatial condition by aligning dual perception. And the benefit comes from infrastructure-enhanced spatial grounding rather than BEV tokenization alone. 
+
+Effect of BEV tokens. As shown in Fig. 5, increasing spa-tial detail does not yield monotonic improvements. A small token grid excessively compresses the scene and loses fine-grained layout information. Increasing the BEV tokens im-proves planning up to a moderate resolution, whereas further expansion degrades performance. This supports our choice of a compact BEV token grid that preserves the essential metric structure without introducing redundant spatial tokens. 
+
+## Conclusion 
+
+In this work, we introduce CoVL-Bench , a benchmark for cooperative autonomous driving in realistic scenario, with diverse annotations to evaluate ego-centric trajectory gen-eration. We propose CoVL-Drive to ground infrastructure cues into the ego-centric BEV space and unify cooperative visual evidence, language instructions, and ego states for un-derstanding and trajectory generation. Studies on CoVL-QA 
+
+reveal substantial differences in how models exploit hetero-geneous information. CoVL-Drive achieves strong trajectory accuracy and validity, demonstrating the value of broader scene context for cooperative reasoning and planning. Acknowledgments 
+
+This work was supported by National Natural Science Foundation of China (Grant No. U24B20127, 52402394, 52672525, T2588101 and 52302397), Fundamental and In-terdisciplinary Disciplines Breakthrough Plan of the Min-istry of Education of China (Grant No. JYB2025XDXM123), and Beijing Natural Science Foundation (Grant No. L259015). 
+
+## References 
+
+Boroujeni, S. P. H.; and Razi, A. 2026. VLA4CoDrive: Vision-Language-Action Dataset for Cooperative Au-tonomous Driving. In Proceedings of the IEEE/CVF Win-ter Conference on Applications of Computer Vision (WACV) Workshops , 1789–1799. Cao, J.; Zhang, X.; Wei, X.; Huang, L.; Wang, Z.; Zhang, H.; Jia, Z.; Mao, W.; Wang, H.; Liu, X.; Zhou, S.; Wang, Y.; and Zhang, S. 2026. EvoDriveVLA: Evolving Driving VLA Models via Collaborative Perception-Planning Distillation. arXiv:2603.09465. Chi, H.; Gao, H.-a.; Liu, Z.; Liu, J.; Liu, C.; Li, J.; Yang, K.; Yu, Y.; Wang, Z.; Li, W.; Wang, L.; HU, X.; SUN, H.; Zhao, H.; and Zhao, H. 2025. Impromptu VLA: Open Weights and Open Data for Driving Vision-Language-Action Models. In Belgrave, D.; Zhang, C.; Lin, H.; Pascanu, R.; Koniusz, P.; Ghassemi, M.; and Chen, N., eds., Advances in Neural Infor-mation Processing Systems , volume 38. Curran Associates, Inc. Chiu, H.; Hachiuma, R.; Wang, C.-Y.; Smith, S. F.; Wang, Y.-C. F.; and Chen, M.-H. 2026a. V2V-LLM: Vehicle-to-Vehicle Cooperative Autonomous Driving with Multimodal Large Language Models. arXiv:2502.09980. Chiu, H.; Hachiuma, R.; Wang, C.-Y.; Wang, Y.-C. F.; Chen, M.-H.; and Smith, S. F. 2026b. V2V-GoT: Vehicle-to-Vehicle Cooperative Autonomous Driving with Multi-modal Large Language Models and Graph-of-Thoughts. arXiv:2509.18053. Hu, S.; Chen, L.; Wu, P.; Li, H.; Yan, J.; and Tao, D. 2022. ST-P3: End-to-end Vision-based Autonomous Driving via Spatial-Temporal Feature Learning. arXiv:2207.07601. Hu, Y.; Yang, J.; Chen, L.; Li, K.; Sima, C.; Zhu, X.; Chai, S.; Du, S.; Lin, T.; Wang, W.; Lu, L.; Jia, X.; Liu, Q.; Dai, J.; Qiao, Y.; and Li, H. 2023. Planning-Oriented Autonomous Driving. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR) , 17853– 17862. Jia, X.; You, J.; Zhang, Z.; and Yan, J. 2025. DriveTrans-former: Unified Transformer for Scalable End-to-End Au-tonomous Driving. arXiv:2503.07656. Lei, M.; Zhou, Z.; Li, H.; Ma, J.; and Hu, J. 2026. Risk Map as Middleware: Toward Interpretable Cooperative End-to-End Autonomous Driving for Risk-Aware Planning. IEEE Robotics and Automation Letters , 11(1): 818–825. Li, H.; Cao, B.; Liang, Z.; Li, W.; Oh, J.; Chen, Y.; Liang, S.; Zhou, H.; Ma, C.; Liu, J.; Li, Z.; Zhang, P.; Long, K.; Liu, M.; Jiang, J.; Yu, C.; Liu, S.; Yu, H.; and Li, X. 2026. CATS-V2V: A Real-World Vehicle-to-Vehicle Cooperative Percep-tion Dataset with Complex Adverse Traffic Scenarios. In 
+
+Proceedings of the IEEE/CVF Conference on Computer Vi-sion and Pattern Recognition (CVPR) Findings , 2294–2303. Li, Y.; Ma, D.; An, Z.; Wang, Z.; Zhong, Y.; Chen, S.; and Feng, C. 2022. V2X-Sim: Multi-Agent Collaborative Per-ception Dataset and Benchmark for Autonomous Driving. 
+
+IEEE Robotics and Automation Letters , 7(4): 10914–10921. Liao, B.; Chen, S.; Yin, H.; Jiang, B.; Wang, C.; Yan, S.; Zhang, X.; Li, X.; Zhang, Y.; Zhang, Q.; and Wang, X. 2025. DiffusionDrive: Truncated Diffusion Model for End-to-End Autonomous Driving. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR) , 12037–12047. Lu, J.; Guan, J.; Huang, Z.; Li, J.; Li, G.; Kong, L.; Li, Y.; Wang, H.; Xu, S.; Luo, Y.; Li, F.; Dang, C.; Wang, J.; Xu, T.; Wu, J.; Wu, J.; Hao, X.; Zhang, W.; Jiang, T.; Zhang, L.; Zhou, L.; Tang, Y.; Wang, J.; Gao, Y.; Bu, X.; Tian, H.; Qiu, Y.; Jia, F.; Liu, L.; Ge, Y.; Li, H.; Shen, Y.; Cui, J.; Xie, H.; Wang, B.; Sun, H.; Zhao, J.; Huang, J.; Liu, P.; Zhu, Z.; Jiang, Y.; Guo, Z.; Gong, C.; Leng, H.; Ma, K.; Wang, N.; Chen, G.; Yang, K.; Ye, H.; and Chen, L. 2026. Xiaomi OneVL: One-Step Latent Reasoning and Planning with Vision-Language Explanation. arXiv:2604.18486. Luo, X.; Yang, F.; Fan, D.; Gao, X.; Yu, B.; Li, Z.; Tu, Z.; Zhou, Y.; and Liu, C. 2026. V2X-UniPool: Unifying Multimodal Perception and Knowledge Reasoning for Au-tonomous Driving. In Proceedings of the IEEE/CVF Con-ference on Computer Vision and Pattern Recognition (CVPR) Workshops , 747–756. Peng, J.; Lu, J.; Zhou, Y.; Cui, C.; Chen, Y.; and Wang, Z. 2026. OmniV2X: A Generative Foundation Planner for Ef-ficient End-to-End Cooperative Driving. arXiv:2606.21165. Qiao, Z.; Li, H.; Cao, Z.; and Liu, H. X. 2025. LightEMMA: Lightweight End-to-End Multimodal Model for Autonomous Driving. arXiv:2505.00284. Song, Z.; Xia, C.; Wang, C.; Yu, H.; Zhou, S.; and Niu, Z. 2026. UniMM-V2X: MoE-Enhanced Multi-Level Fusion for End-to-End Cooperative Autonomous Driving. In Pro-ceedings of the AAAI Conference on Artificial Intelligence ,volume 40, 9135–9143. Sun, W.; Lin, X.; Shi, Y.; Zhang, C.; Wu, H.; and Zheng, S. 2025. SparseDrive: End-to-End Autonomous Driving via Sparse Scene Representation. In 2025 IEEE International Conference on Robotics and Automation (ICRA) , 8795– 8801. Wang, J.; Li, G.; Huang, Z.; Dang, C.; Ye, H.; Han, Y.; and Chen, L. 2026. VGGDrive: Empowering Vision-Language Models with Cross-View Geometric Grounding for Au-tonomous Driving. In Proceedings of the IEEE/CVF Confer-ence on Computer Vision and Pattern Recognition (CVPR) ,10954–10964. Wang, S.; Yu, Z.; Jiang, X.; Lan, S.; Shi, M.; Chang, N.; Kautz, J.; Li, Y.; and Alvarez, J. M. 2025. OmniDrive: A Holistic Vision-Language Dataset for Autonomous Driv-ing with Counterfactual Reasoning. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR) , 22442–22452. Xing, S.; Qian, C.; Wang, Y.; Hua, H.; Tian, K.; Zhou, Y.; and Tu, Z. 2025a. OpenEMMA: Open-Source Multimodal Model for End-to-End Autonomous Driving. In Proceedings of the Winter Conference on Applications of Computer Vision (WACV) Workshops , 1001–1009. Xing, Z.; Zhang, X.; Hu, Y.; Jiang, B.; He, T.; Zhang, Q.; Long, X.; and Yin, W. 2025b. GoalFlow: Goal-Driven Flow Matching for Multimodal Trajectories Generation in End-to-End Autonomous Driving. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR) , 1602–1611. Xu, R.; Chen, C.-J.; Tu, Z.; and Yang, M.-H. 2025. V2X-ViTv2: Improved Vision Transformers for Vehicle-to-Everything Cooperative Perception. IEEE Transactions on Pattern Analysis and Machine Intelligence , 47(1): 650–662. Yan, F.; Tao, B.; Zheng, N.; Nie, L.; Li, Q.; and Yin, Z. 2025. Multitask Collaborative Perception for Vehicle-to-Everything Considering Impaired Communication. IEEE Transactions on Instrumentation and Measurement , 74: 1– 13. Yin, L.; Ju, R.; Guo, G.; and Cheng, E. 2026. Diffrefiner: Coarse to fine trajectory planning via diffusion refinement with semantic interaction for end to end autonomous driv-ing. In Proceedings of the AAAI Conference on Artificial Intelligence , volume 40, 12009–12017. You, J.; Jiang, Z.; Huang, Z.; Shi, H.; Gan, R.; Wu, K.; Cheng, X.; Li, X.; and Ran, B. 2026a. V2X-VLM: End-to-End V2X cooperative autonomous driving through large vision-Language models. Transportation Research Part C: Emerging Technologies , 183: 105457. You, J.; Li, P.; Jiang, Z.; Tang, W.; Huang, Z.; Gan, R.; Liu, J.; Zhao, Y.; Chen, S.; and Ran, B. 2026b. V2X-QA: A Compre-hensive Reasoning Dataset and Benchmark for Multimodal Large Language Models in Autonomous Driving Across Ego, Infrastructure, and Cooperative Views. arXiv:2604.02710. Yu, H.; Yang, W.; Ruan, H.; Yang, Z.; Tang, Y.; Gao, X.; Hao, X.; Shi, Y.; Pan, Y.; Sun, N.; Song, J.; Yuan, J.; Luo, P.; and Nie, Z. 2023. V2X-Seq: A Large-Scale Sequential Dataset for Vehicle-Infrastructure Cooperative Perception and Fore-casting. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR) , 5486– 5495. Yu, H.; Yang, W.; Zhong, J.; Yang, Z.; Fan, S.; Luo, P.; and Nie, Z. 2025. End-to-end autonomous driving through V2X cooperation. In Proceedings of the AAAI conference on artificial intelligence , volume 39, 9598–9606. Zha, Y.; Shangguan, W.; Chen, J.; Chai, L.; Qiu, W.; and López, A. M. 2025. Heterogeneous Multiscale Cooperative Perception for Connected Autonomous Vehicles via V2X Interaction. IEEE Internet of Things Journal , 12(14): 26633– 26645. Zhang, X.; Zhou, Z.; Wang, Z.; Ji, Y.; Huang, Y.; and Chen, H. 2025. Co-MTP: A Cooperative Trajectory Prediction Framework with Multi-Temporal Fusion for Autonomous Driving. In 2025 IEEE International Conference on Robotics and Automation (ICRA) , 801–807. Zhou, Z.; Xiang, H.; Zheng, Z.; Zhao, S. Z.; Lei, M.; Zhang, Y.; Cai, T.; Liu, X.; Liu, J.; Bajji, M.; Xia, X.; Huang, Z.; Zhou, B.; and Ma, J. 2025. V2XPnP: Vehicle-to-Everything Spatio-Temporal Fusion for Multi-Agent Perception and Pre-diction. In Proceedings of the IEEE/CVF International Con-ference on Computer Vision (ICCV) , 25399–25409. Zhu, M.; Zhu, Y.; Zhu, Y.; Chen, Q.; Qu, D.; Fu, S.; and Yang, Q. 2026a. M3CAD: Towards Generic Cooperative Autonomous Driving Benchmark. arXiv:2505.06746. Zhu, R.; Zhao, J.; Zhang, D.; Wang, G.; Chen, X.; Zhang, S.; Gong, J.; Zhou, Q.; Zhang, W.; Wang, N.; Tan, F.; Xu, Z.; Zhou, H.; Yao, H.; Zhang, C.; Liu, L.; Liu, X.; Di, X.; and Li, B. 2026b. SparseAD: Sparse Query-Centric Paradigm for Efficient End-to-End Autonomous Driving. IEEE Trans-actions on Artificial Intelligence , 7(6): 3399–3413. See Together, Understand Better, Drive Smarter: A Vision-Language Reasoning and Planning Benchmark for Cooperative Autonomous Driving 
+
+## Supplementary Material 
+
+In this supplementary material, we first provide the CoVL-QA annotation results in greater detail. We then report ad-ditional ablations on the training strategy and positional em-beddings, followed by qualitative analyses of Cross-View Grounding and the reasoning and planning results. The sup-plementary material is organized as follows: 
+
+• Appendix A describes the annotation format and repre-sentative results of CoVL-QA. 
+
+• Appendix B offers the ablation study on trajectory plan-ning and language reasoning, including component ab-lation, training strategy, positional embedding and input modality. 
+
+• Appendix C presents qualitative visualizations of the cross-view grounding and reasoning and planning results. 
+
+## A CoVL-QA 
+
+CoVL-QA explicitly links driving actions to scene facts and risk evidence. In particular, action QAs describe agent po-sitions and motions in relation to the ego path, retaining view-specific evidence for risk assessment and maneuver se-lection. In terms of diversity, CoVL-QA spans six semantic categories, with 81.45% unique QA pairs. Moreover, 16.92% of vehicle QAs (11,366) and 80.90% of action QAs (24,209) require supplementary infrastructure observations, account-ing for 21.60% of the dataset. These results demonstrate diversity in both question content and cross-view evidence requirements, particularly for interaction-risk reasoning and driving decisions. To illustrate the annotation structure of CoVL-QA, we present results from straight-driving and turning scenarios in Figure S1 and Figure S2. Each scene pairs synchronized ego and infrastructure observations with scene-level anno-tations and open-ended Q&A covering object awareness, lane localization, macro-level traffic conditions, visibility, risk forecasting, and safety planning. The questions range from identifying nearby traffic participants and road geome-try to assessing potential conflicts and selecting an appropri-ate maneuver. In this way, the annotations connect cross-view observations with driving decisions and provide supervision for cooperative reasoning, and planning. 
+
+## B Experiment 
+
+B.1 Effect on component 
+
+The planning ablation examines BEV-guided context aggre-gation (BGCA) and validity-aware gated residual fusion (VA-GRF) shown in Table S1. Adding BGCA reduces both L2 error and collision rate, demonstrating its effectiveness in improving the cooperative BEV representation. VAGRF fur-ther reduces L2 error and notably lowers the collision rate under UniAD. Combining both components yields consis-tent improvements across all metrics, achieving an L2 error                           
+
+> BGCA VAGRF ST-P3 UniAD
+> L2 (m) ↓Col. (%) ↓L2 (m) ↓Col. (%) ↓
+> 0.46 0.06 0.99 0.22
+> ✓0.43 0.04 0.92 0.19
+> ✓0.44 0.06 0.95 0.16
+> ✓✓0.40 0.00 0.86 0.01
+
+Table S1: Ablation study of BGCA and VAGRF. Bold value denotes the best result.                  
+
+> Training ST-P3 Metrics UniAD Metrics
+> L2 (m) ↓Col. (%) ↓L2 (m) ↓Col. (%) ↓
+> Joint 0.40 0.00 0.86 0.01
+> freeze 0.44 0.04 0.95 0.14
+
+Table S2: Analysis of training paradigms of stage 2. Freeze fixes the BEV encoder, Joint fine-tunes it with the MLLM. 
+
+Bold value denotes the best result.                          
+
+> PE ST-P3 Metrics UniAD Metrics
+> L2 (m) ↓Col. (%) ↓L2 (m) ↓Col. (%) ↓
+> w/o 0.42 0.05 0.89 0.20 MLP 0.41 0.01 0.89 0.07 Learnable 0.45 0.00 0.97 0.01
+> Sinusoidal 0.40 0.00 0.86 0.01
+
+Table S3: Analysis of positional embedding in BEV tok-enization. Bold and underlined values denote the best and second-best, respectively. of 0.40m and 0.86m, with collision rates of 0.00% and 0.01% under ST-P3 and UniAD, respectively. These results demon-strate the complementary effects of BGCA and VAGRF, the former establishes cross-view spatial correspondence, while the latter selectively fuses spatially valid features. 
+
+B.2 Effect on training strategy 
+
+We examine how the cooperative BEV representation should be trained with MLLM in Table S2. Joint fine-tuning consis-tently improves both L2 error and collision rate over freezing the BEV encoder. This suggests that the Stage 1 BEV en-coder provides a strong spatial initialization, but freezing its parameters limits adaptation to the task-conditioned plan-ning objective. Joint optimization instead better aligns the cooperative BEV representation with trajectory generation, resulting in more accurate and reliable planning. Input Modality Scene Perception High-level Planning Overall RGB BEV RO-L ↑ GPT Score ↑ RO-L ↑ GPT Score ↑ RO-L ↑ GPT Score ↑                             
+
+> Veh. Img. Inf. Img. Veh. BEV Inf. BEV
+> ✓58.51 82.97 49.06 71.92 55.51 79.47
+> ✓✓59.64 84.65 50.13 76.58 56.63 82.09
+> ✓56.59 77.75 47.64 67.82 53.76 74.60
+> ✓✓58.70 83.85 56.71 86.60 58.07 84.72
+
+Table S4: Ablation study of input modalities and representations for cooperative Q&A reasoning. Bold and underlined values denote the best and second-best, respectively. 
+
+B.3 Effect on positional embedding 
+
+Table S3 compares four positional embedding (PE) schemes for BEV tokens. Removing PE changes the L2 error only slightly, but noticeably increases the collision rate. Learnable PE achieves the lowest collision rate at the cost of higher L2 error, while MLP-based embeddings improve collision per-formance without sacrificing trajectory accuracy. In contrast, sinusoidal PE achieves the lowest L2 errors under both eval-uation protocols and remains competitive in collision rate, offering the best overall balance. These findings indicate that preserving geometric consistency is more critical than in-creasing the expressiveness of position mapping. Sinusoidal PE preserves this correspondence and therefore better sup-ports trajectory generation by the MLLM. 
+
+B.4 Effect on reasoning input modality 
+
+Table S4 compares four input configurations across RGB and BEV representations. Adding infrastructure image to vehicle image consistently improves all reasoning metrics, demonstrating the complementary value of roadside observa-tions. However, using vehicle BEV alone yields lower scores than vehicle RGB across all metrics. In contrast, combin-ing vehicle and infrastructure BEV achieves the best per-formance in high-level planning and overall evaluation, im-proving ROUGE-L and GPT Score from 50.13 and 76.58 to 56.71 and 86.60, respectively, compared with coopera-tive RGB inputs. Although cooperative RGB achieves the highest scores in scene perception, these results suggest that cross-view BEV representations are particularly beneficial for high-level driving reasoning, where spatially aligned in-frastructure cues provide complementary context. 
+
+## C Visualization 
+
+C.1 Cross-View Grounding 
+
+Figure S3 visualizes the grounding process with synchro-nized ego and infrastructure views. The ego BEV responds mainly within the vehicle’s forward view and weakens in oc-cluded and lateral regions, whereas the infrastructure sensor captures the intersection and cross traffic more clearly. In the first row, the infrastructure view captures traffic cues on the blind-spot. In the fourth row, regions weakly represented in the ego BEV are enhanced in the cooperative BEV through the infrastructure observations. Consistent with this pattern, the corresponding gate maps concentrate the fusion weights on geometrically valid regions that provide complementary context, particularly in lateral and intersection areas. Thus, cross-view grounding aligns information from both view in ego-centric BEV space and provides structured visual repre-sentation for reasoning and planning. 
+
+C.2 Reasoning and planning 
+
+Figure S4 presents representative results of CoVL-Drive un-der different scenarios. Instances cover diverse driving be-haviors, including straight driving, left turns, right turns, and stationary states, covering common challenging driving patterns. Across these scenarios, the predicted trajectories closely follow the ground truth while conforming to lane directions and intersection layouts. For straight cases, the predicted trajectories remain well aligned with the drivable corridor; for turning cases, CoVL-Drive follows the intended path curvature, without evident oscillation or lateral drift. These observations suggest that CoVL-Drive can translate cooperative scene representations into geometrically consis-tent and executable plans across different maneuvers. In addition to trajectory planning, the visualization also demonstrates scene-aware Q&A reasoning ability of CoVL-Drive. The infrastructure view supplements the ego obser-vation by capturing distant and occluded regions that are poorly observed from the vehicle. Based on cooperative rep-resentation, CoVL-Drive identifies decision-relevant regions (e.g., crosswalks, curbside areas, and intersection conflict zones) and determines an appropriate driving response, such as proceeding, slowing down, or maintaining a safe following distance. These results highlight two capabilities of CoVL-Drive, feasible trajectory prediction and interpretable rea-soning grounded in the cooperative scene. Q&A Reasoning 
+
+Semantics Description 
+
+Q: Is the intersection occupied by moving vehicles? 
+
+A: Yes. Vehicles are moving through, including the light-colored box truck and the black sensor-equipped sedan entering from the bottom approach. 
+
+Q: Is the light-colored box truck already entering the intersection area? 
+
+A: Yes. It has moved forward from the bottom approach into the intersection area. 
+
+Q: Are pedestrians visible directly ahead? 
+
+A: No. No pedestrians are visible in the forward path. 
+
+Q: Should I continue straight? 
+
+A: Yes. Continue straight at a controlled speed. 
+
+Q: What is the road condition? 
+
+A: The road surface appears slightly damp. 
+
+Q: What should I monitor until I move farther into the intersection? 
+
+A: Monitor the box truck ahead-left, the open space ahead, the crosswalk, and side approaches. 
+
+# ... 
+
+Ego  Infrastructure 
+
+Infrastructure : The roadside camera captures a wide, multi -lane 
+
+signalized intersection with clear pavement markings, crosswalks, 
+
+and directional arrows. Traffic density is moderate with steady 
+
+flow. A light -colored box truck is  traveling straight forward  from 
+
+the bottom approach in a through lane. The ego vehicle is visible in 
+
+the lane to  the right of the box truck , also entering the 
+
+intersection area from the bottom approach. The two vehicles 
+
+maintain  a same -direction , adjacent -lane relationship  rather  ... 
+
+Ego : From the ego perspective, it is daytime with cloudy skies and a slightly damp road surface. The ego vehicle is entering the intersection area and moving over the crosswalk under a green signal. The primary nearby dynamic target is the light-colored box truck ahead-left in the adjacent left lane, traveling in the same direction. The truck remains directly visible and is not crossing laterally through the ego vehicle's intended path. Other ... 
+
+Planning : Continue straight through the intersection area at a controlled speed. Maintain a safe lateral gap from the light-colored box truck ahead-left. Monitor the truck as the main adjacent-lane vehicle rather than treating it as crossing traffic. Keep scanning the open path ahead, the crosswalk, and side approaches. 
+
+Ego vehicle Figure S1: CoVL-QA annotations for a straight-driving scenario. The annotations include scene semantics and multi-turn Q&A centered on the ego perception, the infrastructure perception, and the high-level planning. Q&A Reasoning 
+
+Semantic Description 
+
+# ... 
+
+Ego  Infrastructure 
+
+Infrastructure : The roadside view captures a large, multi-lane signalized intersection. The traffic signal for the bottom approach is red, and multiple passenger vehicles are queued in an orderly manner at the stop line. The black sedan is inside the intersection core and following a left-turn path from the upper-left approach toward the lower-right side of the frame. A light-colored car follows nearby from the same approach. On the right side of the intersection, a two-wheeler rider is traveling through the ... 
+
+Ego : From the ego view, the conditions are daytime with cloudy skies and a dry road surface. The ego vehicle is actively navigating a left turn inside a wide intersection. The immediate forward path remains clear of a direct obstacle, while lane markings in the intersection core are limited. A line of vehicles is visible ahead-right near a far-side stop line, and a two-wheeler rider is visible near the far-right crosswalk. A dark vehicle is visible ahead-left ... 
+
+Planning : Continue the left turn at a controlled speed. Maintain a smooth turning line through the sparsely marked intersection core. Monitor the visible vehicles ahead-right, the two-wheeler rider near the far-right crosswalk, and the dark vehicle ahead-left. Be prepared to adjust speed smoothly if the forward path changes. 
+
+Ego vehicle  Q: Is the main central conflict area heavily congested? 
+
+A: No. The intersection is moderately occupied, with the turning sedan and nearby traffic. 
+
+Q: What is the traffic condition at the bottom 
+
+approach stop line? 
+
+A: Several vehicles are queued in an orderly line and remain stopped at the bottom approach stop line. 
+
+Q: Can I see any vehicle directly cutting across my turn from the front? 
+
+A: No. No vehicle is directly cutting across the forward turning path in the ego view. 
+
+Q: Is there a dark vehicle visible ahead-left? 
+
+A: Yes. A dark vehicle is visible ahead-left on another approach, separated from the immediate turn path. 
+
+Q: Should I continue the left turn or brake suddenly? 
+
+A: Continue the left turn at a controlled speed. 
+
+Q: What should I monitor most carefully before exiting the intersection? 
+
+A: Monitor the forward path, the vehicles ahead-right, 
+
+the two-wheeler rider near the far-right crosswalk, and the dark vehicle ahead-left. Figure S2: CoVL-QA annotations for a turning scenario. The annotations include scene semantics and multi-turn Q&A centered on the ego perception, the infrastructure perception, and the high-level planning. (a) Raw images  (b) Ego BEV  (c) Cooperative BEV  (d) Gate 
+
+> Ego
+> Infrastructure
+> Ego
+> Infrastructure
+> Ego
+> Infrastructure
+> Ego
+> Infrastructure
+
+Figure S3: Qualitative visualizations of Cross-View Grounding on BEV representation. The BEV maps are visualized in the ego coordinate system, with the ego vehicle located at the bottom center and the forward direction pointing upward. After incorporating infrastructure representation, the cooperative BEV shows stronger responses in regions covered by the roadside view. The gate map visualizes the learned soft fusion weights for infrastructure features, where purple regions indicate stronger weighting of the roadside branch. The matched enhancement in the cooperative BEV and gate map shows that the CVG selectively injects infrastructure observation into the ego-centric BEV representation rather than uniformly merging both views. Ego 
+
+Infrastructure 
+
+> Ego vehicle
+> (a) Straight (b) Turn left (c) Turn right (d) S tationary
+
+Ego 
+
+Infrastructure 
+
+> Ego vehicle
+
+Ego 
+
+Infrastructure 
+
+> Ego vehicle
+> Ego vehicle
+
+Ego 
+
+Infrastructure 
+
+Q: Does V2X confirm that the broader conflict area ahead is still occupied? 
+
+A: Yes. Infrastructure-derived information shows that the broader intersection conflict area is still occupied by moving vehicles. 
+
+Q: What is the safest i mmediate  action now? 
+
+A: Continue through the intersection core at a controlled low speed while maintaining a safe following distance behind the black sedan ahead. 
+
+Q: Should I proceed into the turn now? 
+
+A: Yes. Continue the right turn slowly and smoothly. 
+
+Q: What area still needs attention during the turn? 
+
+A: The right-side crosswalk and curbside area. 
+
+Q: Is the immediate forward path open in my view? 
+
+A: Yes. The space directly ahead in the current turn path appears open. 
+
+Q: Is the left side of my forward view clearer now? 
+
+A: Yes. The left side is clearer, and the white sedan is no longer a major obstruction. 
+
+Q:  What roadway features remain visible on the right? 
+
+A:  A bicycle lane and curbside area remain visible. 
+
+Q:  Should I continue straight? 
+
+A:  Yes. Continue straight at a controlled speed. 
+
+Q: Should I make a sudden speed change w/o a new conflict? 
+
+A: No. Maintain controlled speed and adjust only if the surrounding traffic changes. 
+
+Q: Is the immediate forward area directly blocked? 
+
+A: No. The immediate forward area is not directly blocked. 
+
+Q: Are pedestrians blocking the immediate path? 
+
+A: No. No pedestrians are visible blocking the path. Figure S4: Qualitative visualizations of CoVL-Drive with various scenes on planning and reasoning. CoVL-Drive performs both tasks within a cooperative autonomous driving framework. The predicted trajectory conforms to the local road geometry, while the generated response reflects scene-level reasoning over ego and infrastructure observations.

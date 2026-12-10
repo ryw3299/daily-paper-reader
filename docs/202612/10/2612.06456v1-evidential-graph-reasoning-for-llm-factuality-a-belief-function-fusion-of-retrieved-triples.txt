@@ -1,0 +1,684 @@
+Title: Evidential Graph Reasoning for LLM Factuality: A Belief-Function Fusion of Retrieved Triples
+
+URL Source: https://arxiv.org/pdf/2612.06456v1
+
+Published Time: Mon, 07 Dec 2026 01:08:33 GMT
+
+Number of Pages: 21
+
+Markdown Content:
+# Evidential Graph Reasoning for LLM Factuality: A Belief-Function Fusion of Retrieved Triples 
+
+Afshin Sadeghi 1* Sebastian Schmidt 1 Sujan Sai Gannamaneni 1 Michael Mock 1,2 
+
+> 1
+
+AI Assurance and Assessments (AAA), Fraunhofer IAIS, Germany 
+
+> 2
+
+University of Bonn, Germany 
+
+{firstname.lastname}@iais.fraunhofer.de 
+
+Abstract 
+
+In claim verification, retrieval-augmented gen-eration (RAG) reduces hallucination by supply-ing external context, but the retrieved evidence is combined inside the model’s generation, so each fact’s influence on the verdict is not rep-resented, and a verdict is returned even when the evidence is weak or conflicting. We study whether structuring that evidence as a knowl-edge graph (KG) of atomic facts and explicitly modeling each fact’s contribution can improve the factual consistency of large language mod-els (LLMs). We propose Evidential Graph Reasoning, a Dempster–Shafer reasoner over knowledge-graph triples that (i) attributes graded support and refutation to each fact, (ii) fuses them through compositional soft-logic operators, and (iii) abstains and defers when the fused mass supports no verdict. The aggregation is an ex-plicit computation, so each fact’s contribution to the outcome is inspectable rather than in-ferred. Across AVeriTeC and PubHealth, with three language models, we find a retrieval-binding boundary: symbolic fusion improves accuracy over a strong no-retrieval baseline only when retrieved triples carry directional signal. High neutral-triple rates and, retrospectively, wrong-signed evidence explain when this advantage disappears. 
+
+1 Introduction 
+
+Large language models (LLMs) are increasingly capable text generators, yet they still produce fluent but factually incorrect outputs. Recent work sug-gests that hallucination may be intrinsic to current language models rather than a transient limitation (Banerjee et al., 2024; Kalai et al., 2025), raising concerns about trustworthiness and factual consis-tency of LLM-based systems.  
+
+> *Code and interactive paper page: https://www.afshn. com/research/evidential-graph-reasoning/
+
+Figure 1: Triples with attributed polarity scores. Conflicting retrieved triples can prevent a symbolic verdict: balanced support and refutation are absorbed as ignorance, leading the symbolic layer to abstain. 
+
+Factfulness often refers to consistency with sup-plied background information rather than universal truth (Dreyer et al., 2023). In fact verification, a claim is checked against evidence to produce a verdict: confirmed, refuted, or not enough infor-mation (NEI). We use abstention or deferral for the case where a reasoner lacks sufficient evidence to commit, so the final prediction falls back to the parametric LLM. Figure 1 illustrates conflicting evidence, where retrieved triples point in opposite directions. Retrieval-augmented generation (RAG) (Lewis et al., 2020) addresses these factuality challenges by grounding predictions in retrieved documents, but document retrieval is sensitive to segmenta-tion and can bury decisive facts in irrelevant con-text (Liu et al., 2024a). Graph-RAG instead re-trieves facts and relations structured as a subgraph, 1arXiv:2612.06456v1 [cs.CL] 3 Dec 2026 85.1% Gold 59.1% Answer 91.6% Docs 62.7% PubHealth 34.6% Gold 18.1% Answer 33.5% Docs 49.7% PubHealth  
+
+> Neutral matched triples Misleading refuted claims
+
+Figure 2: Noise level on the four benchmarks. Left: share of matched triples that neither support nor refute the claim. Right: 
+
+> share of refuted claims whose retrieved triples support the claim more often than they refute it. Most retrieved evidence is non-directional, and up to half of the refuted claims come with evidence that points the wrong way.
+
+reducing dependence on text chunks and exposing semantic links (Barry et al., 2025). However, graph construction can retain source noise and extraction errors, and most Graph-RAG systems still pass re-trieved subgraphs back to an LLM for reasoning, leaving evidence combination opaque. We benchmark on substantially noisy real-world, uncurated data built from the raw source documents of AVeriTeC (Schlichtkrull et al., 2023) and from PubHealth (Kotonya and Toni, 2020). Across all four benchmarks, 59 –92% of matched triples carry no polarity, and for 18 –50% of refuted claims, most retrieved triples support the claim rather than refute it (Figure 2). An LLM reading this evidence has no explicit signal to separate decisive facts from neutral or misleading ones, and when it errs, its free-text reasoning does not expose which piece of evidence caused the error. The problem is com-pounded by the tendency of LLMs to overcom-mit under uncertainty rather than abstain when evi-dence is insufficient (Wen et al., 2025; Zhou et al., 2024). Reliable fact verification over such evidence therefore needs an explicit abstention mechanism that can be traced back to the individual facts. To address these challenges, we propose Ev-idential Graph Reasoning for knowledge-graph-based claim verification. Rather than treating all retrieved evidence as equally decisive, we construct a Dempster–Shafer valuation network over graph-derived triples. It organizes atomic evidence into a graph belief function (GBF), combining triples through compositional operators for conjunctive support, causal chains, temporal ordering, and evi-dential absence. The symbolic layer commits to a verdict when the fused evidence is decisive and oth-erwise defers to the no-retrieval language model. Our contributions are threefold. First, we intro-duce an evidential graph-fusion method for fact ver-ification, with triple-level mass assignment, com-positional graph operators, and a verdict/absten-tion rule. Second, we evaluate Evidential Graph Reasoning on AVeriTeC and PubHealth with three language models, showing when symbolic fusion improves over a strong no-retrieval baseline. Third, we identify a retrieval-binding boundary: sym-bolic fusion improves when retrieved evidence car-ries directional signal, but this advantage disap-pears when retrieved evidence is frequently wrong-signed. Neutral-triple rate and polar coverage pro-vide label-free screening for whether retrieved evi-dence is non-neutral, while wrong-signed evidence explains failures retrospectively and requires la-beled data. 
+
+2 Related Work 
+
+Our method relates to three lines of work: de-compositional fact verification, graph-based RAG, and conflict-aware verification with belief-function combination. We review related work on aspects of the three topics in the following. 
+
+Decompositional Fact Verification : FactScore (Min et al., 2023) is a fact-checking validation ap-proach that targets factual precision in long-form LLM text generation. Similar to our study, it de-composes facts into their atomic form; however, it does so in sentence form rather than as triples in knowledge graphs. FactScore is complemen-tary to our study as it decomposes claims, but we decompose both claims and evidence graphs. An-other decompositional approach is (Kamoi et al., 2023), which decomposes claims into subclaims and assigns entailment labels based on Wikipedia evidence sentences that support a subclaim. Wad-den et al. (2020) have trained a BERT-based model on domain knowledge to retrieve and reason about the factfulness of scientific statements, where they verify parts of a claim using background facts that relate to them. In contrast to this study, we do not merely decompose and label, but also fuse the de-composed evidence with an explicit belief function that also quantifies conflict and abstention. 
+
+Graph-based RAGs : Several Graph-based ap-2proaches provide factual grounding to LLMs by retrieving a related subgraph in the context win-dow. Medical GRAG (Wu et al., 2024) retrieves a source subgraph and generates explanations of the medical terms in its response. KG 2RAG (Zhu et al., 2025) models fact-level relationships among retrieved chunks by utilizing a resource graph. GraphRAG (Edge et al., 2024) builds a hierarchi-cal community structure over an extracted graph and answers queries by LLM summarization over the relevant communities. As with the above, the evidence is combined by the language model rather than through an explicit calculus. Path-based methods exploit paths between entities to construct subgraphs that justify an answer, as in (Das et al., 2018). These systems surface which subgraph or path supports an answer but delegate the combination of that evidence to an LLM. We instead compute the verdict by explicit belief fu-sion. FLEEK (Bayat et al., 2023) indicates whether a knowledge graph supports parts of a statement, but neither identifies the specific supporting facts nor quantifies the degree of grounding; our belief masses quantify how strongly the evidence sup-ports, refutes, or leaves the claim uncertain. 
+
+Conflict-aware Verification: AVeriTeC (Schlichtkrull et al., 2023), a benchmark of real-world claims verified against web evidence, annotates claims with four verdicts: Supported, Refuted, Not Enough Evidence, and Conflicting Evidence/Cherry-picking. While these categories are retained in the AVeriTeC shared task at the FEVER workshop (Schlichtkrull et al., 2024; Akhtar et al., 2025), the last two are among the hardest classes: even the benchmark baseline reports low per-class F1 on the conflicting and not-enough-evidence labels (Schlichtkrull et al., 2023), and at least one shared-task system scores zero on them (Malon, 2024). Approaches to the underlying conflict rely on signals external to the evidence. CONFACT (Ge et al., 2025) resolves it effectively using media source credibility. Han et al. (2026) combine model confidence with a conflict detector, showing that confidence alone is insufficient and that document order flips 11-25 % of predictions. Our fusion is complementary, analyzing conflict structurally from the belief masses (Section 3). It applies when such external signals are unavailable, as for knowledge-graph triples where source reliability is unclear, and is invariant to evidence order, since the combination is computed as a single n-ary product over all sources rather than by iterated pairwise combination. The following section details the proposed method. 
+
+3 Evidential Graph Reasoning 
+
+We present Evidential Graph Reasoning, a method for claim verification in which the verdict is com-puted by explicit belief-function fusion over re-trieved graph evidence rather than delegated to a language model. The method first converts evi-dence documents and the claim into knowledge graphs, retrieves a claim-relevant subgraph, scores each triple for its evidential contribution, and fuses these contributions into a verdict. Given a claim and its retrieved subgraph, the method returns one of three outcomes: the evidence confirms the claim, refutes it, or is insufficient to decide. 
+
+3.1 Evidence Context Construction 
+
+We construct evidence graphs from raw text using LLM-based open information extraction, with a few-shot chain-of-thought template that constrains triple structure and output format (detailed in Ap-pendix A.2). Claims are extracted the same way. To identify claim-relevant subgraphs, we match en-tities by cosine similarity between text embeddings, resolving variants of the same entity and contextu-alising matched entities with their neighborhoods (detailed in Appendix A.4.1). The matched entities and their one-hop neighbours form a context graph 
+
+Gctx = ( V, E ), which we prune to a connected subgraph using All-Steiner-trees minimization. 
+
+3.2 Graph Belief Function 
+
+This section details graph belief function (GBF ), a reasoner grounded in Dempster–Shafer theory that estimates claim plausibility from a set of triples. The belief-function formulation represents igno-rance explicitly, as mass that commits to neither verdict, so the NEI outcome arises from the fusion rather than from a tuned threshold. Under Yager’s rule this mass absorbs both weak evidence and bal-anced disagreement, a conflation we return to in Section 4.3. GBF comprises two key concepts. 
+
+Key Concept 1: Evidential Polarity Rather than treating factual relations as binary, we model the re-lation between a claim and an evidence triple with two scores capturing evidential direction, direct-ness, and the relation strength. For each evidence triple i, assign a polarity on a five-point scale: 
+
+Ei ∈ {− 2, −1, 0, +1 , +2 },
+
+3where +2 denotes direct support, +1 indirect sup-port, 0 no directional evidence, −1 indirect refuta-tion, and −2 direct refutation. Each triple addition-ally receives a weight 
+
+Wi ∈ [0 , 1] ,
+
+giving the degree to which the triple supports or refutes the claim, independently of whether that support is direct or indirect. Note that Wi is a property of the evidential relation itself, not the language model’s confidence in its own labelling. 
+
+Key Concept 2: Unified Evidential Plausibility Estimation We define a claim’s plausibility as a function of the collective evidential support and refutation provided by the retrieved triples, thereby generalizing from individual triple-level polarity estimation to subgraph-level evidential reasoning through opinion fusion grounded in Dempster– Shafer Theory (DST) (Dempster, 1967; Shafer, 1976). 
+
+Evidential opinion fusion. For each graph-derived triple i with polarity 
+
+Ei ∈ {− 2, −1, 0, +1 , +2 } and weight Wi ∈ [0 , 1] 
+
+defined in Key Concept 1, we construct a Basic Belief Assignment (BBA) mi, a mass function over the power set 2Θ, where the frame of discernment 
+
+Θ = {C, R }, with C denoting Confirmed and R
+
+denoting Refuted :
+
+mi({C}) = 
+
+ max( Ei,0) 2
+
+2
+
+Wi,mi({R}) = 
+
+ max( −Ei,0) 2
+
+2
+
+Wi,mi({C, R }) = 1 − mi({C}) − mi({R}).
+
+Graphs from noisy documents contain many weak, indirect matched triples ( |Ei|=1 , mean Wi ∈
+
+[0 .36 , 0.51] ; Appendix B). Under a linear construc-tion, their accumulated mass pushes the fusion to-ward a verdict. Squaring the normalised amplitude makes indirect evidence four times weaker than di-rect evidence without changing Wi, so the fusion is more likely to abstain when the evidence is mainly indirect. We refer to this as the L2 construction . A linear amplitude (L1) performs on par on Gold and Answer but lowers accuracy and macro-F1 on Docs by 2.1 and 3.7 points and accuracy on PubHealth by 1.9 points, as it doubles the standalone commit rate on Docs (Appendix J). The ignorance element {C, R } represents un-certainty over the full frame of discernment and captures evidence that is too weak, indirect, or am-biguous to commit belief to either verdict. Neutral triples ( Ei=0 ) yield mi({C, R })=1 and contribute only uncertainty in the fusion, while indirect evi-dence yields a larger ignorance mass, reflecting its limited informativeness. 
+
+Combination and verdict. We adopt Yager’s rule (Yager, 1987), which reassigns conflicting mass to the ignorance set Θ rather than normal-ising it away as in Dempster’s rule. This avoids the counterintuitive amplification that normalisation produces under high conflict, at the cost of conflat-ing conflict with ignorance in m(Θ) ; we examine this trade-off in Appendix E. We apply the rule in 
+
+n-ary batch form, taking the products sC , sR, sΘ
+
+over all sources simultaneously and reallocating the total conflict once at the root. Iterated pairwise application of Yager’s rule is commutative but not associative, since the reallocation occurs at each step; the batch form used here is invariant to the order of its inputs. Unlike summing signed masses, which has no ignorance channel and needs a tuned threshold to abstain, Yager’s rule abstains through 
+
+m(Θ) without one (Appendix K). Defining 
+
+sC = Y
+
+> i
+
+ mi({C}) + mi({C, R }),sR = Y
+
+> i
+
+ mi({R}) + mi({C, R }),sΘ = Y
+
+> i
+
+mi({C, R }),
+
+and, by inclusion–exclusion, the conflict mass 
+
+K = 1 − sC − sR + sΘ on the empty set, the fused opinion assigns sC − sΘ to {C}, sR − sΘ
+
+to {R}, and sΘ + K to {C, R }. The verdict is 
+
+ˆy = arg max( m({C}), m ({R}), m ({C, R })) , so NEI arises without a tuned threshold from evidence that is either too weak to commit or mutually con-tradictory. The product form assumes independent sources, which retrieved evidence does not always satisfy. We explore the effect of mitigations we tested in Section 4.3. 
+
+Hierarchical evidential fusion (H-GBF). The flat graph belief function (GBF) described above treats all retrieved triples as independent evidence sources of equal structural standing. Usually, knowledge graphs include compound logical pat-terns that a single-level Yager product cannot repre-sent. We consider patterns such as conjunctive sup-port, causal chains, temporal ordering and negation-by-absence. We generalise the fusion to become 4Operator ˜mφ({C}) / ˜mφ({R})                            
+
+> Conjunction Q
+> imi({C})/1−Q
+> i(1 −mi({R}))
+> Chain min imi({C})/max imi({R})
+> Temporal μ/0(flipped if relation fails) Aggregation a/¯r(1 −a)
+> Neg. by absence 0/κ(1 −max imi({C}))
+
+Table 1: Compositional operators. Where μ =min i(mi({C}) + mi({R})) , and a = σ(2( P      
+
+> imi({C})−
+> τa)) , and ¯r=1
+> l
+> P
+> imi({R}).
+
+attentive to these patterns by extending it to a hier-archical valuation network (Shenoy, 1989; Shenoy and Shafer, 1990), yielding what we call Hierar-chical GBF (H-GBF). H-GBF arranges the BBAs into a rooted di-rected acyclic graph. Leaves are atomic triples carrying the L2 BBAs defined above. Com-pound nodes φ1, . . . , φ m are propositions iden-tified by an LLM group identifier, each with a type from {CONJUNCTION , CHAIN , TEMPORAL ,
+
+> AGGREGATION
+
+, NEGATION _BY _ABSENCE } and a confidence γφ ∈ [0 , 1] . A leaf may be a child of more than one compound, so the structure is a DAG rather than a tree. The root is the claim node, obtained by Yager combination over all compound BBAs plus any orphan leaves. The flat pipeline is the degenerate case with no compounds. 
+
+Compositional operators. Each compound φ
+
+has children {c1, . . . , c l} and a type-specific opera-tor computing a consistency bound ˜mφ from their BBAs (Table 1). Conjunction requires joint support and breaks under a single refutation; chain prop-agates the weakest positive link; temporal routes mass by an LLM-assessed ordering relation; ag-gregation soft-thresholds a count of supporting children; and negation-by-absence makes a local closed-world inference, emitting refutation propor-tional to the absence of support scaled by a cov-erage estimate κ. In each case ˜mφ({C, R }) takes the remaining mass, with the polar terms rescaled proportionally if they sum above 1. Appendix D gives the derivations and parameter definitions. The group identifier also emits a compositional score (Eφ, W φ), yielding a direct BBA mLLM  
+
+> φ
+
+via the same L2 construction. The compound’s raw BBA mixes this estimate with the operator bound: 
+
+λφ = γφ · ˜mφ({C, R }),mraw  
+
+> φ
+
+(A) = λφ mLLM  
+
+> φ
+
+(A) + (1 − λφ) ˜ mφ(A),
+
+(1) for A ∈ {{ C}, {R}} . The weight is adap-tive: when the children are uninformative ( ˜mφ({C, R }) → 1) the LLM’s compositional esti-mate dominates; when they already carry strong po-lar mass, the atomic evidence prevails, preventing a compound from overriding a correct atomic verdict. Chain compounds bypass the mixture, enforcing that a broken link invalidates the chain regardless of LLM confidence. 
+
+Coverage estimate κ. The coverage term in negation-by-absence is computed from the re-trieved subgraph rather than supplied by the lan-guage model: 
+
+κ(c) = min 
+
+
+
+1, |{ t∈Gctx (c): E(t)<0}| 
+
+> nref
+
+
+
+,
+
+the normalised count of refuting-polarity triples in the subgraph retrieved for claim c, with nref aper-model reference percentile. κ is bounded in 
+
+[0 , 1] and requires no additional model call (Ap-pendix G.1.1). 
+
+Compound discounting. Each raw BBA is fur-ther attenuated by Shafer’s discounting opera-tor (Shafer, 1976) using the same confidence: 
+
+mφ(A) = γφ mraw  
+
+> φ
+
+(A) for A ∈ {{ C}, {R}} , with the remainder assigned to {C, R }. Applying γφ
+
+twice ensures that a low-confidence grouping con-tributes mainly ignorance to the root, regardless of which side of the mixture dominates. 
+
+Root-level filtering. Repeated fusion of many weak, same-direction BBAs can overemphasize redundant evidence under Yager’s combination rule. To mitigate this effect, we optionally filter root BBAs after compound construction. When enabled (k > 0), we retain the k root BBAs with the highest 
+
+m({C}) and the k with the highest m({R}), and fuse only these; otherwise, all root BBAs are fused. 
+
+The H-GBF Verdict assignment. Given aclaim’s scored triples and its compound hierarchy, H-GBF evaluates compound BBAs bottom-up by Yager combination, applies the root-level top-k fil-ter described above, and fuses the retained sources into a root mass  m({C}), m ({R}), m (Θ) . The verdict is arg max over the three; when m(Θ) dom-inates, the claim is deferred to the Vanilla-LLM prior πLLM , which sees the claim without retrieved evidence. We write H-GBF for the fusion verdict alone and H-GBF (full) for the complete decoder including this deferral. Deferral is unconditional rather than gated on the type of abstention; we justify this choice empirically in Section 4.3. 54 Evaluation 
+
+We first describe the experimental setup, then re-port results across four benchmarks and analyse where symbolic fusion helps. 
+
+4.1 Experimental Setup Datasets. AVeriTeC (Schlichtkrull et al., 2023) is a real-world fact-checking dataset used in the AVeriTeC shared task at the Seventh FEVER work-shop (Schlichtkrull et al., 2024). We use the shared-task knowledge store 1, which supplies raw web documents retrieved with the Google Search API, so that evidence must be located in hetero-geneous, incomplete, and noisy text documents. The dataset contains 4,568 real-world claims from 
+
+50 fact-checking organisations, annotated as Sup-ported , Refuted , Not Enough Evidence , or Con-flicting Evidence/Cherry-picking . For evaluation, SUPPORTED , R EFUTED , and {N OT ENOUGH EVI -
+
+> DENCE
+
+, C HERRY -PICKING } map to C ONFIRMED ,REJECTED , and I NSUFFICIENT EVIDENCE , respec-tively. Each claim carries three document types, which we treat as three benchmarks of increasing difficulty. Answer is a short passage addressing the claim directly, though possibly partial. Gold is a document related to the claim, containing noisy and sometimes conflicting content. Docs com-prises four background documents per claim, of which we retain the first 12 ,000 characters each, so that pure-noise sources are present. We use the first 1,200 claims from the train split, compris-ing roughly 14 .6M input tokens and about 95 Mafter graph construction and Wikidata enrichment. Per-mode counts differ because some claims lost their evidence to missing values or extraction fail-ures on noisy documents, leaving 588 , 787 and 
+
+1,041 claims for Gold, Answer and Docs. Pub-Health (Kotonya and Toni, 2020) contains 11 ,832 
+
+public-health claims spanning biomedical science and healthcare policy, each with a resource docu-ment that may support, refute, or leave the claim in-conclusive. We use the first 1,230 , of which 1,166 
+
+survive extraction and retrieval; the corpus is ap-proximately 3.2M tokens, rising to 32 M processed. All systems, including the baselines, are evaluated on the same surviving claims within each mode. 
+
+Metrics. We report accuracy, the fraction of claims whose predicted verdict matches the hu-man label, and macro-F1, the unweighted mean of 
+
+> 1https://huggingface.co/chenxwh/AVeriTeC , folder
+> data_store/knowledge_store/train .
+
+per-class F1 over C ONFIRMED , R EJECTED , and INSUFFICIENT EVIDENCE , so that the minority INSUFFICIENT EVIDENCE class counts equally. For standalone fusion (Table 4) we also report the commit rate, the share of claims receiving a polar verdict, and compute both metrics on committed claims only. 
+
+Extraction and matching statistics. Claims for which retrieval returns no matched triples are still scored, since standalone H-GBF returns NEI on the empty hierarchy and the full decoder defers to the Vanilla-LLM prior. Claim-similarity matching at τ =0 .60 removes 87 –88% of extracted triples on Gold and Docs but only 13% on Answer, whose evidence is written in direct response to the claim. Coverage, the fraction of claims retaining at least one matched triple, is 99 .7% on Answer and 95 .7% 
+
+on PubHealth but falls to 84 .4% on Docs. Full statistics are in Appendix B. 
+
+Implementation details. We extract evidence graphs with GPT-4.1 (OpenAI, 2025) using a few-shot chain-of-thought template (detailed in Appendix A.2). A comparison with Qwen3.5-397B (Qwen Team, 2026) on a common evidence set shows that the latter matches or exceeds GPT-4.1 on five of six extraction-quality diagnostics. We therefore chose GPT-4.1 for API stability rather than extraction quality (Appendix A.3) 2 For ver-ification we compare GPT-4.1, Gemma-4-31B-it (Google DeepMind, 2026), and Llama-3.3-70B-Instruct (AI, 2024). Evidence triples are retrieved when either endpoint entity is semantically similar to a claim entity, using Qwen3-Embedding-0.6B at τ =0 .60 , chosen from {0.5, 0.6, 0.7} as the best coverage/accuracy trade-off; this matches surface variants such as “the largest ocean” and “the Pa-cific”. We use the approximate all-Steiner-trees implementation of steinernetpy (Sadeghi, 2025). For the text-based baseline we use FAISS (Johnson et al., 2019) with the same embedding model and threshold used for entity matching; for the graph-based baseline we adapt the summarisation stage of GraphRAG (Edge et al., 2024) to our Steiner-pruned subgraph, so that both baselines consume the same retrieved evidence. Root-level filtering is set per benchmark from the evidence budget: 
+
+k=0 (disabled) on Answer ( 5.3 matched triples per claim) and PubHealth, whose pools are small, k=1 
+
+> 2We release the knowledge graphs generated in our experi-ments.
+
+6Neutral Misleading claims (%) Benchmark triples (%) CONF REJ NEI Gold 85.1 3.3 34.6 82.4 Answer 59.1 5.4 18.1 67.0 Docs 91.6 7.9 33.5 74.5 PubHealth 62.7 3.9 49.7 93.1  
+
+> Table 2: Noise level per benchmark: percentage of neutral matched triples ( Ei=0 ) and of claims with misleading evi-dence. For CONF/REJ, a claim is misleading if its majority retrieved polarity opposes the gold label; for NEI, if its major-ity polarity is non-neutral.
+
+on Gold, and k=4 on Docs ( 92 .2), matching the four documents retrieved per claim. Sensitivity to 
+
+k is reported in Appendix D.1, and computational cost and hardware in Appendix C. These configura-tions are held fixed throughout the evaluation that follows. 
+
+4.2 Experiments 
+
+This section first characterizes what the retrieved evidence contains, since this determines what any fusion method can recover, and then compares the proposed method against retrieval-based and para-metric baselines across the four benchmarks. 
+
+Evidence quality and noise level. Table 2 (sum-marised in Figure 2) reports two properties of the retrieved evidence that constrain what any fusion method can recover. The first is the proportion of matched retrieved triples carrying no polarity, which contribute no directional information: 85 .1% 
+
+on Gold and 91 .6% on Docs, against 59 .1% on An-swer. Directional signal is thus present in under a tenth of the retrieved evidence on the two dens-est benchmarks. The second is the proportion of claims for which retrieved triples oppose the gold label more often than support it. This affects re-futed claims across all four benchmarks, ranging from 18 .1% on Answer to 49 .7% on PubHealth, where nearly half of refuted claims are supported by the majority of their retrieved evidence. The proportion is higher still for claims labeled not-enough-evidence ( 67 –93% ), which by definition should carry no directional evidence, yet for which retrieval returns polar triples in most cases. The neutral-triple rate and polar coverage are observ-able without labels, but whether polar evidence is wrong-signed is only knowable retrospectively from labeled data. Table 3 compares Evidential Graph Reasoning against three baselines that all resolve their final verdict with an LLM, making the comparison like-for-like on the resolution mechanism. Vanilla-LLM is GPT-4.1 with no retrieval, and measures what the parametric prior alone achieves. RAG retrieves raw text passages by embedding similarity and passes them to the LLM. GraphRAG Adapted-Summary summarises the Steiner subgraph with an LLM be-fore verdict generation. H-GBF (full) fuses the same subgraph through the belief-function hierar-chy and defers to the Vanilla-LLM prior on ab-stention (Section 3.2). The fusion component in isolation, together with additional triple-based base-lines, is reported in Table 4. Here n is the num-ber of claims in each evaluation set. All systems are evaluated on the same claims within a bench-mark, including those for which retrieval returns no matched triples. For such claims the fusion re-ceives no evidence and assigns all mass to Θ. In Table 3, H-GBF (full) defers them to the Vanilla-LLM prior, whereas in Table 4 standalone GBF and H-GBF output I NSUFFICIENT EVIDENCE , and such claims are excluded from committed accuracy and macro-F1. The pattern across the four benchmarks is mixed and tracks retrieval quality rather than method. H-GBF (full) gives the highest accuracy on Gold, Answer and PubHealth, exceeding the parametric baseline by 0.85 , 3.56 and 0.68 points, and on An-swer it also achieves the best macro-F1. On Docs it falls below Vanilla-LLM on both metrics ( −0.48 
+
+accuracy). Thus the benefit is selective: the fusion improves accuracy when directional evidence is usable, while macro-F1 remains sensitive to class imbalance and deferral behavior. RAG loses accuracy to the parametric prior on every benchmark but attains the best macro-F1 on PubHealth ( 59 .51 ), where the class distribution is most skewed. GraphRAG (adapted-summary) is weakest throughout and degrades sharply on Docs (24 .11% accuracy), where the retrieved subgraph is largest and least directional. We analyse this dependence on evidence quality in Section 4.3. 
+
+Contribution of the fusion layers. Table 4 sepa-rates what each layer of structure contributes, hold-ing the input fixed: all three rows receive the same top-k matched triples per claim and none uses an LLM fallback. They differ only in how those triples are turned into a verdict. The first column feeds them to the LLM as text and reads its verdict; it commits on every claim, having no abstention channel. The second constructs an L2 BBA per triple and combines them at the root by Yager’s 7Gold (n=588 ) Answer (n=787 ) Docs (n=1 ,041 ) PubHealth (n=1 ,166 )
+
+Method Acc mF1 Acc mF1 Acc mF1 Acc mF1 Vanilla-LLM (GPT-4.1) 68.03 53.84 72.17 54.22 70.22 52.69 67.07 56.45 RAG (raw text) 56.46 51.72 61.75 55.75 54.66 50.19 66.64 59.51 
+
+GraphRAG (adapted-summary) 49.15 43.49 52.73 48.02 24.11 19.69 51.89 50.48 H-GBF (full, ours) 68.88 51.06 75.73 † 55.90 69.74 52.14 67.75 54.03 ‡
+
+Table 3: Accuracy / macro-F1 (%) with GPT-4.1 across four benchmarks. Best per column in bold. All methods produce their verdict via an LLM. H-GBF results use retrieval threshold τ =0 .60 , Shafer discounting on compound BBAs, and the per-benchmark root top-k of Section 4.1. †/‡: H-GBF significantly above/below Vanilla-LLM (paired bootstrap, 95% CI excludes zero); all other differences from Vanilla-LLM are within noise. Against GraphRAG every difference is significant in H-GBF’s favour. Against RAG, H-GBF has significantly higher accuracy on Gold, Answer and Docs and significantly lower macro-F1 on PubHealth (Appendix I). 
+
+rule, without compound operators. The third adds the compound layer before root fusion. Both fu-sion methods abstain when the fused root places its argmax on Θ, so their accuracies are conditional on committing. The commit rates indicate a row with lower accuracy but much lower commit rate may be a higher-precision decoder that declined to guess. The comparison of Belief fusion against the LLM judge shows the benefit of structured aggre-gation over raw retrieval-conditioning on identical evidence, where the LLM judge commits on all counts and is correct on 20 .6% of Docs claims, while flat fusion commits on a third and is correct on 55 .1% of those. The comparison of the hier-archical layer against flat fusion shows the com-pound operators’ effect, which is largest on Docs. There, the commit rate rises from 32 .9% to 55 .6% 
+
+and committed accuracy increases from 55 .10 to 
+
+70 .98 . However, on PubHealth the hierarchy re-duces committed accuracy from 69 .03 to 63 .27 ,which is consistent with a regime in which struc-tured aggregation over misleading evidence leads to incorrect symbolic commitments. 
+
+4.3 Analysis Diagnostics. We tested whether the results are driven by source dependence, conflict handling, or the decision rule. Because belief-function prod-ucts assume distinct bodies of evidence, dupli-cated triples can inflate support; we evaluated cosine discounting and cluster deduplication of near-duplicates, and neither improved macro-F1, whereas per-polarity root filtering did, indicating that count inflation is better controlled by limiting the number of fused sources than by attenuating each one. In addition, Yager’s rule conflates con-flict with ignorance: an unnormalized conjunctive                            
+
+> Benchmark LLM judge GBF H-GBF
+> Gold 42.18 / 39.24 (100) 70.31 / 47.78 (38.9) 73.37 / 47.00 (65.1) Answer 53.11 / 49.26 (100) 80.32 / 53.89 (47.1) 83.56 /54.03 (54.9) Docs 20.56 / 16.55 (100) 55.10 / 38.70 (32.9) 70.98 / 37.97 (55.6) PubHealth 45.88 / 46.57 (100) 69.03 /46.64 (58.1) 63.27 / 45.63 (55.6)
+
+Table 4: Standalone verdict inference of GBF and H-GBF without LLM fallback. Metrics include accuracy / macro-F1 on committed claims (commit rate, % of claims committed). Best accuracy and macro-F1 per benchmark in bold. 
+
+variant separates them measurably on PubHealth, where conflict is most prevalent ( d=0 .42 ), but not on the other three benchmarks, and yields no deci-sion rule that improves macro-F1. Finally, scaling 
+
+m(Θ) before the arg max recovers macro-F1 on Docs and PubHealth, but chiefly by increasing de-ferral rather than by improving the fused verdict, so we retain the unweighted rule; the pignistic trans-form and plausibility are unsuitable here since both remove the abstention channel. Full results are in Appendices D.1, E and F. 
+
+Choice of deferral rule. The full system defers to πLLM on every abstention rather than gating on the type of abstention. This is because ignorance-driven abstentions outnumber conflict-driven ones by 3–6:1 on the deferred subset, and πLLM resolves 
+
+72 –79% of them correctly. Conflict-triggered over-rides are therefore upper-bounded at below 50% 
+
+precision under the class prior (detailed in Ap-pendix E). 
+
+The effect of misleading evidence. On Pub-Health, H-GBF slightly improves accuracy over Vanilla-LLM (67.75 vs. 67.07) but loses macro-F1 (54.03 vs. 56.45). The misleading-claims column of Table 2 explains this macro-F1 gap. Both systems commit polar verdicts, but by dif-ferent routes: Vanilla-LLM can override the face-value polarity of retrieved facts using parametric 8Vanilla H-GBF (full) LLM Mode Acc mF1 Acc mF1 Gemma-4-31B-it Gold 64.46 48.99 66.67 49.81                             
+
+> Answer 66.58 50.87 71.79 †56.04 †
+> Docs 64.55 49.08 64.84 48.72 PubHealth 55.32 47.83 57.63 †45.50 Llama-3.3-70B Gold 67.60 51.93 64.27 ‡48.86 ‡
+> Answer 69.17 54.32 70.08 53.71 Docs 67.03 52.26 66.83 52.24 PubHealth 62.51 49.19 61.81 46.22 ‡
+
+Table 5: Cross-LLM results. Accuracy and macro-F1 for Vanilla-LLM and full H-GBF with Gemma and Llama (GPT-4.1 in Table 3). Bold marks cells where H-GBF ex-ceeds Vanilla on that metric; †/‡ mark differences significantly above/below Vanilla (paired bootstrap, 95% CI excludes zero; Appendix I). Llama: claims with a valid verdict in both runs. 
+
+knowledge, whereas H-GBF encodes that polarity into the BBAs and commits by arg max over the fused mass. Where misleading evidence is rare, it matches or exceeds Vanilla-LLM; where it is com-mon, the fusion commits mass on wrong-signed evidence, and deferral cannot repair this, since it fires only when the fusion abstains. 
+
+The effect of absent signal. Docs poses the op-posite difficulty: its evidence is not misleading but empty, with almost no matched triple carry-ing polarity. Deferring to the parametric prior is the correct response, and H-GBF (full) does so on most claims. Docs illustrates sparse directionality rather than net-negative commitment. Although 
+
+91 .6% of matched triples are neutral, where the hierarchy identifies a subset on which it commits with high precision: standalone H-GBF reaches 
+
+70 .98% committed accuracy at 55 .6% commit rate (Table4). This does not translate into a full-system gains because the remaining claims mostly defer to an already strong parametric prior, and resid-ual polar commitments do not improve macro-F1. Thus the Docs limitation is insufficient directional coverage, not low committed precision. Table 4 isolates the decision layer: on identical retrieved triples, belief-function aggregation achieves higher committed accuracy than the LLM judge on all four benchmarks, and higher macro-F1 on Gold, Answer and Docs (tied on PubHealth). 
+
+Dependence on the underlying LLM. Keep-ing the GPT-4.1 knowledge graphs fixed, we re-run triple scoring and group identification with Gemma-4-31B-it and Llama-3.3-70B (Table 5). With Gemma, H-GBF improves accuracy on all four benchmarks, significantly on Answer and Pub-Health, and macro-F1 on Gold and Answer. Llama emits compounds for only 2–19% of claims, versus 
+
+∼96% for GPT-4.1, so H-GBF largely reduces to flat fusion and deferral and falls below Vanilla on Gold. Performance is therefore bounded by the group identifier’s compositional capability. REJ precision on PubHealth remains statistically indis-tinguishable across models (57.4%, 67.3%, 56.2%; overlapping 95% CIs), so lower compound emis-sion does not inflate false refutations (Appendix H). 
+
+5 Conclusion 
+
+We presented Evidential Graph Reasoning, atraining-free symbolic alternative to the LLM-as-judge step in fact checking and LLM validation, which computes verdicts by explicit belief-function fusion over knowledge-graph triples. Each triple contributes a basic belief assignment, composi-tional operators aggregate these assignments over a hierarchy, and the system commits only when the fused evidence is decisive, otherwise abstaining and deferring to the no-retrieval LLM. Commit-ted symbolic decisions are inspectable at the triple level, while abstentions are explicit rather than hid-den inside an LLM generation step. Across AVeriTeC and PubHealth, H-GBF is more accurate than raw-text RAG and adapted GraphRAG in all four GPT-4.1 settings. On the less noisy Answer and Gold ( 59 –85% neutral triples), it exceeds RAG by 12 –14 and GraphRAG by 20 –
+
+23 accuracy points, and on Answer it also signifi-cantly outperforms the no-retrieval LLM, suggest-ing that data curation would widen its advantage. The method gains most where parametric mem-ory is weaker: 5.2 accuracy and macro-F1 points with Gemma-4-31B-it on Answer. When noise reaches the level of Docs ( 92% neutral triples), the gains over the no-retrieval LLM vanish for all three models, and where half of the refuted claims carry wrong-signed evidence, as on PubHealth, macro-F1 falls below that baseline. As future work, the fusion can be combined with agentic methods that use a high ignorance mass 
+
+m(Θ) as a signal to trigger further retrieval or tool calls, and commit only once the fused evidence becomes decisive. 
+
+Limitations 
+
+Two aspects of the method bound its applicability. Yager’s rule reassigns conflict mass to the ig-9norance set, so the deployed decision rule cannot distinguish an absence of evidence from strong con-tradictory evidence using the root masses alone. Re-computing the pre-redistribution conflict per claim shows this is not negligible: on PubHealth it av-erages 0.21 overall and 0.72 on claims carrying evidence in both directions, of which 79 .6% re-solve to abstention. An unnormalized conjunctive formulation separates the two states measurably on that benchmark ( d=0 .42 ) but not on the other three, and no decision rule built on the separation improves macro-F1 within confidence intervals. The belief masses are built from language-model polarity scores that are not calibrated against ob-served reliability. Therefore, a mass of 0.8 does not mean the triple supports the claim in 80% of such cases. Calibrating them would require a model trained specifically for triple-level evidential scor-ing, which to our knowledge does not exist, and a mapping fitted on one set of triples offers no guar-antee of generalizing to another. 
+
+Ethical Considerations 
+
+Automated fact verification can mislead if its ver-dicts are taken at face value. Our method com-mits confidently when retrieved evidence is wrong-signed, as on PubHealth, and its belief masses are not calibrated, so their apparent precision should not be read as reliability. We see the method as support for human fact-checkers, whose triple-level traces make errors easier to inspect, not as a replace-ment for them. All datasets are publicly released and used under their original licences. 
+
+Acknowledgements 
+
+We used an AI assistant to help in polishing the writing and writing evaluation scripts. All code and outputs were reviewed and verified by the authors, who take responsibility for the content. 
+
+References 
+
+Meta AI. 2024. The llama 3 herd of models. arXiv preprint arXiv:2407.21783 .Mubashara Akhtar, Rami Aly, Yulong Chen, Zhenyun Deng, Michael Schlichtkrull, Chenxi Whitehouse, and Andreas Vlachos. 2025. The 2nd automated verification of textual claims (averitec) shared task: Open-weights, reproducible and efficient systems. In Proceedings of the Eighth Fact Extraction and VERification Workshop (FEVER) , pages 201–223. Sourav Banerjee, Ayushi Agarwal, and Saloni Singla. 2024. Llms will always hallucinate, and we need to live with this. CoRR , abs/2409.05746. Mariam Barry, Gaëtan Caillaut, Pierre Halftermeyer, Ra-heel Qader, Mehdi Mouayad, Fabrice Le Deit, Dim-itri Cariolaro, and Joseph Gesnouin. 2025. Graphrag: Leveraging graph-based efficiency to minimize hal-lucinations in llm-driven RAG for finance data. In 
+
+Proceedings of the 31st International Conference on Computational Linguistics, COLING 2025 - Work-shops, Abu Dhabi, UAE, January 19-24, 2025 , pages 54–65. Association for Computational Linguistics. Farima Fatahi Bayat, Kun Qian, Benjamin Han, Yisi Sang, Anton Belyi, Samira Khorshidi, Fei Wu, Ihab F. Ilyas, and Yunyao Li. 2023. FLEEK: factual error detection and correction with evidence retrieved from external knowledge. In Proceedings of the 2023 Con-ference on Empirical Methods in Natural Language Processing, EMNLP 2023 - System Demonstrations, Singapore, December 6-10, 2023 , pages 124–130. Association for Computational Linguistics. Rajarshi Das, Shehzaad Dhuliawala, Manzil Zaheer, Luke Vilnis, Ishan Durugkar, Akshay Krishnamurthy, Alex Smola, and Andrew McCallum. 2018. Go for a walk and arrive at the answer: Reasoning over paths in knowledge bases using reinforcement learning. In 
+
+6th International Conference on Learning Represen-tations, ICLR 2018, Vancouver, BC, Canada, April 30 - May 3, 2018, Conference Track Proceedings .OpenReview.net. Arthur Dempster. 1967. Upper and lower probabili-ties induced by a multi-valued mapping. Annals of Mathematical Statistics , 38. Thierry Denoœux. 2019. Decision-making with belief functions: A review. International Journal of Ap-proximate Reasoning , 109:87–110. Sébastien Destercke and Thomas Burger. 2013. To-ward an axiomatic definition of conflict between be-lief functions. IEEE transactions on cybernetics ,43(2):585–596. Markus Dreyer, Mengwen Liu, Feng Nan, Sandeep Atluri, and Sujith Ravi. 2023. Evaluating the tradeoff between abstractiveness and factuality in abstractive summarization. In Findings of the Association for Computational Linguistics: EACL 2023, Dubrovnik, Croatia, May 2-6, 2023 , pages 2044–2060. Associa-tion for Computational Linguistics. Darren Edge, Ha Trinh, Newman Cheng, Joshua Bradley, Alex Chao, Apurva Mody, Steven Truitt, and Jonathan Larson. 2024. From local to global: A graph RAG approach to query-focused summariza-tion. CoRR , abs/2404.16130. Ziyu Ge, Yuhao Wu, Daniel Wai Kit Chin, Roy Ka-Wei Lee, and Rui Cao. 2025. Resolving conflict-ing evidence in automated fact-checking: A study on retrieval-augmented llms. In Proceedings of the 34th International Joint Conference on Artificial 
+
+10 Intelligence (IJCAI) . ArXiv:2505.17762; dataset: 
+
+https://github.com/zoeyyes/CONFACT .Google DeepMind. 2026. Gemma 4 technical report. Google DeepMind Technical Report. Open-weight model release. Yikun Han, Mengfei Lan, and Halil Kilicoglu. 2026. When evidence conflicts: Uncertainty and order ef-fects in retrieval-augmented biomedical question an-swering. In BioNLP 2026 , pages 630–643. Jeff Johnson, Matthijs Douze, and Hervé Jégou. 2019. Billion-scale similarity search with GPUs. IEEE Transactions on Big Data , 7(3):535–547. Adam Tauman Kalai, Ofir Nachum, Santosh S Vem-pala, and Edwin Zhang. 2025. Why language models hallucinate. arXiv preprint arXiv:2509.04664 .Ryo Kamoi, Tanya Goyal, Juan Diego Rodriguez, and Greg Durrett. 2023. Wice: Real-world entailment for claims in wikipedia. In Proceedings of the 2023 Conference on Empirical Methods in Natural Lan-guage Processing, EMNLP 2023, Singapore, Decem-ber 6-10, 2023 , pages 7561–7583. Association for Computational Linguistics. Neema Kotonya and Francesca Toni. 2020. Explainable automated fact-checking for public health claims. In 
+
+Proceedings of the 2020 Conference on Empirical Methods in Natural Language Processing, EMNLP 2020, Online, November 16-20, 2020 , pages 7740– 7754. Association for Computational Linguistics. Patrick Lewis, Ethan Perez, Aleksandra Piktus, Fabio Petroni, Vladimir Karpukhin, Naman Goyal, Hein-rich Küttler, Mike Lewis, Wen-tau Yih, Tim Rock-täschel, Sebastian Riedel, and Douwe Kiela. 2020. Retrieval-augmented generation for knowledge-intensive NLP tasks. In Advances in Neural In-formation Processing Systems 33: Annual Confer-ence on Neural Information Processing Systems 2020, NeurIPS 2020, December 6-12, 2020, virtual .Chen Ling, Xujiang Zhao, Xuchao Zhang, Yanchi Liu, Wei Cheng, Haoyu Wang, Zhengzhang Chen, Takao Osaki, Katsushi Matsuda, Haifeng Chen, and Liang Zhao. 2023. Improving open information extraction with large language models: A study on demonstra-tion uncertainty. CoRR , abs/2309.03433. Nelson F. Liu, Kevin Lin, John Hewitt, Ashwin Paran-jape, Michele Bevilacqua, Fabio Petroni, and Percy Liang. 2024a. Lost in the middle: How language models use long contexts. Transactions of the Asso-ciation for Computational Linguistics , 12:157–173. Pai Liu, Wenyang Gao, Wenjie Dong, Lin Ai, Ziwei Gong, Songfang Huang, Zongsheng Li, Ehsan Hoque, Julia Hirschberg, and Yue Zhang. 2024b. A survey on open information extraction from rule-based model to large language model. In Findings of the Association for Computational Linguistics: EMNLP 2024, Miami, Florida, USA, November 12-16, 2024 , pages 9586– 9608. Association for Computational Linguistics. Christopher Malon. 2024. Multi-hop evidence pursuit meets the web: Team papelo at fever 2024. In Pro-ceedings of the Seventh Fact Extraction and VERifi-cation Workshop (FEVER) , pages 27–36. Sewon Min, Kalpesh Krishna, Xinxi Lyu, Mike Lewis, Wen-tau Yih, Pang Koh, Mohit Iyyer, Luke Zettle-moyer, and Hannaneh Hajishirzi. 2023. Factscore: Fine-grained atomic evaluation of factual precision in long form text generation. In Proceedings of the 2023 Conference on Empirical Methods in Natural Language Processing , pages 12076–12100. OpenAI. 2025. ChatGPT (version 4.1). Large language model. Accessed: December 7, 2026. Qwen Team. 2026. Qwen3.5: Towards native multi-modal agents. Afshin Sadeghi. 2025. steinernetpy: a python pack-age that implements the steiner tree approach to find the most efficient way to connect a set of points (nodes). https://github.com/afshinsadeghi/ steinernetpy .Afshin Sadeghi and Holger Fröhlich. 2013. Steiner tree methods for optimal sub-network identification: an empirical study. BMC bioinformatics , 14(1):144. Michael Schlichtkrull, Yulong Chen, Chenxi White-house, Zhenyun Deng, Mubashara Akhtar, Rami Aly, Zhijiang Guo, Christos Christodoulopoulos, Oana Cocarascu, Arpit Mittal, James Thorne, and Andreas Vlachos. 2024. The automated verification of textual claims (AVeriTeC) shared task. In Proceedings of the Seventh Fact Extraction and VERification Work-shop (FEVER) , pages 1–26, Miami, Florida, USA. Association for Computational Linguistics. Michael Sejr Schlichtkrull, Zhijiang Guo, and Andreas Vlachos. 2023. Averitec: A dataset for real-world claim verification with evidence from the web. In 
+
+Thirty-seventh Conference on Neural Information Processing Systems Datasets and Benchmarks Track .Glenn Shafer. 1976. A Mathematical Theory of Evi-dence . Princeton University Press, Princeton, NJ. Prakash P Shenoy. 1989. A valuation-based language for expert systems. International Journal of Approxi-mate Reasoning , 3(5):383–411. Prakash P Shenoy and Glenn Shafer. 1990. Axioms for probability and belief-function propagation. In Ma-chine intelligence and pattern recognition , volume 9, pages 169–198. Elsevier. Philippe Smets. 1990. The combination of evidence in the transferable belief model. IEEE Transactions on pattern analysis and machine intelligence , 12(5):447– 458. Philippe Smets. 2005. Decision making in the tbm: the necessity of the pignistic transformation. Interna-tional journal of approximate reasoning , 38(2):133– 147. 
+
+11 David Wadden, Shanchuan Lin, Kyle Lo, Lucy Lu Wang, Madeleine van Zuylen, Arman Cohan, and Hannaneh Hajishirzi. 2020. Fact or fiction: Verifying scientific claims. In Proceedings of the 2020 Con-ference on Empirical Methods in Natural Language Processing, EMNLP 2020, Online, November 16-20, 2020 , pages 7534–7550. Association for Computa-tional Linguistics. Bingbing Wen, Jihan Yao, Shangbin Feng, Chenjun Xu, Yulia Tsvetkov, Bill Howe, and Lucy Lu Wang. 2025. Know your limits: A survey of abstention in large language models. Transactions of the Association for Computational Linguistics , 13:529–556. Junde Wu, Jiayuan Zhu, and Yunli Qi. 2024. Med-ical graph RAG: towards safe medical large lan-guage model via graph retrieval-augmented gener-ation. CoRR , abs/2408.04187. Ronald R Yager. 1987. On the dempster-shafer frame-work and new combination rules. Information sci-ences , 41(2):93–137. Kaitlyn Zhou, Jena Hwang, Xiang Ren, and Maarten Sap. 2024. Relying on the unreliable: The impact of language models’ reluctance to express uncertainty. In Proceedings of the 62nd Annual Meeting of the Association for Computational Linguistics (Volume 1: Long Papers) , pages 3623–3643. Xiangrong Zhu, Yuexiang Xie, Yi Liu, Yaliang Li, and Wei Hu. 2025. Knowledge graph-guided retrieval augmented generation. In Proceedings of the 2025 Conference of the Nations of the Americas Chapter of the Association for Computational Linguistics: Hu-man Language Technologies, NAACL 2025 - Volume 1: Long Papers, Albuquerque, New Mexico, USA, April 29 - May 4, 2025 , pages 8912–8924. Associa-tion for Computational Linguistics. 
+
+12 A Appendix 
+
+A.1 Evidence Context Construction Details 
+
+Claims and evidential datasets are often in raw text format; therefore, knowledge graph construction is a basic processing step. This task is usually referred to as Open Information Extraction (OIE) (Liu et al., 2024b). Neural OIE methods, particularly when trained on test-set data, are more effective than unsupervised OIE methods. However, they are less practical due to their training requirements. We favor using LLMs with few-shot samples, which are more effective than supervised OpenIE methods and are typically trained on a more diverse training set. In experiments of (Ling et al., 2023), language models outperformed Rule-based and generation-based methods on OIE2016. We design an LLM-based extraction procedure with curated example demonstrations that desig-nate correct triple structure and entity relation pat-terns, including cases where one subject is associ-ated with multiple objects in a sentence (detailed in A.2). As shown in Appendix Figure 3, in ad-dition to evidential documents, claims are subject to graph extraction in order to extract their related subgraphs. To identify subgraphs in the evidence knowledge graph that are relevant to the claims, we match their entities using cosine similarity between the corresponding text embeddings. To improve the matching rate and capture implicit and multi-hop relations, we identify identical entities with differ-ent names (detailed in A.4.1) and contextualize the query(claim) entities with neighbours up to two hops away. In addition, we enrich the prompt en-tities with triples from the Wikidata corpus that describe them. We match entities between the query graph and evidence graphs by computing cosine similarity be-tween their text embedding representations. The matched entities, together with their one-hop neigh-bors, form a context graph Gctx = ( V, E ) for the claim. 
+
+All-Steiner-trees minimization. Let the terminal set T ⊆ V be the claim entities together with their matched counterparts in the evidence KG (matched via cosine similarity ≥ τmatch ). Given (Gctx , T ),the all-Steiner-trees algorithm of (Sadeghi and Fröhlich, 2013), computes the union of edges that appear in at least one minimal Steiner tree connect-ing T . Unlike the classical Steiner-tree problem, which returns a single minimum-cost tree (NP-hard in general, which is approximated by randomized and heuristic algorithms), this aggregation returns a compact subgraph that preserves all short multi-hop connections between terminal nodes while dis-carding nodes and edges that do not lie on any minimal terminal-connecting path. The result is an approximation that is computable in seconds for the graph sizes we encounter (see runtime in Section 4.1). We further prune the result to the two-hop neighborhood around the claim entities, yielding the refined evidence context used by the GBF reasoner. 
+
+A.2 LLM-guided Graph Extraction 
+
+To construct knowledge graphs from textual claims and evidence documents, we employ an LLM-guided extraction procedure that converts unstruc-tured text into a graph that consists of a set of triples in the form (subject, relation, object ).The extraction procedure first instructs the model to perform named entity recognition (NER) and to restrict the subject and object of each triple to named entities. This constraint reduces ambiguity by ensuring that graph nodes correspond to identifi-able entities rather than arbitrary noun phrases. The template further enforces a strict output schema in which multi-word entities are normalized by join-ing tokens with underscores, enabling direct se-rialization of triples into N-Triples graph format. Each triple is returned on a separate line and termi-nated with a period to maintain compatibility with downstream graph processing. To improve extraction reliability, the template incorporates curated demonstrations that illustrate correct triple structures as well as counterexam-ples highlighting common extraction errors. These examples guide the model toward producing struc-turally valid triples and consistent relation patterns. In addition, complex sentences that contain multi-ple connected facts are explicitly decomposed into several related triples. Identifiers are introduced when necessary to maintain semantic links between the resulting facts. Finally, the template includes output constraints requiring the model to return only triples and to output an empty string when the input text is incom-plete or empty. These constraints reduce extrane-ous generations and ensure that the extracted graph adheres to the expected structure. Together, these design elements transform the language model from a free-form generator into a structured in-13 Figure 3: Data processing procedure for fact-checking using a graph extracted from textual resources. 
+
+Prompt Template:  
+
+> Do NER and use that to extract triples in the form of (subject relation object), where subject and objects are named entities and the relation type, from the text below. Only output triples. Connect words inside them by an underscore instead of a space, and return nothing but the triples in the output. In making entities, keep the numerical explanations with numbers as one unit, for example:
+> Examples : {An of example text and graph} When a sentence is a series of connected facts, it does not fit in one triple; break it into several triples, but make them related by giving them an ID. If an entity name is longer than one word, connect them with an underscore. Verbs are only in the relation part, and subjects and objects are entities (names). Add other triples in a new line and end each triple ends with a dot so it can be stored as an .nt file:
+> Examples :{A example text } An extracted graph like this is wrong: {wrongly made graph A} Extracted triples should look like: {corrected graph B} Again, when a long sentence is a series of two connected facts, it does not fit in one triple; break it into two and use identifiers like the example below:
+> Examples :{More examples of text} An extracted graph in this form is wrong: {wrongly made graph A} Extracted triples from this test should look like: {corrected graph B} Do not give any error message. If a sentence is incomplete or the input is empty, return an empty string. Now do the same for this text below:
+> Input text: {Claim or evidence text here.}
+
+Figure 4: Prompt template used for knowledge graph genera-tion. 
+
+formation extraction component suitable for large-scale knowledge graph construction. Figure 4 presents the template used for knowl-edge graph extraction. In addition to graph construction, we apply a post-processing step to enforce structural consis-tency in the generated N-Triples and to ensure that topic entities receive unique identifiers within each graph. 
+
+A.3 Graph Extractions Analyses 
+
+To check whether our choice of extraction model shapes the downstream results, we compare GPT-4.1 against Qwen3.5-397B under an identical few-shot chain-of-thought prompt (Appendix A.2). Both extractors are large-tier models that consis-tently follow the few-shot chain-of-thought prompt templates. The comparison is restricted to source files that both models processed in our process-ing pipeline, indexed by claim ID, and for docs by topic/document ID, such that per-triple quality is isolated from run-completion differences. Table 6 reports six diagnostics over roughly 500 claims per category. Volume is the mean triple count per source and Vocab the number of distinct predicates, both measures of extraction yield. Trivial% is the fraction of self-loop triples ( S=O), which indicate hallucinated structure, and EmptyObj% the fraction with empty or placeholder objects, which indicate incomplete facts. Ent/Triple is the ratio of distinct entities to triples: values near 1 mean each triple introduces a new entity, producing a fragmented graph, while values below ≈0.9 indicate entities are reused across triples, which is preferable for compound identification. Duplicate% is the frac-tion of exact-duplicate (S, P, O ) tuples within a source. Both extractors extract efficiently: The Self-loop rates stay below 0.7% and empty-object rates be-low 0.1% in every category, and entity-to-triple ratios fall in 0.79 –1.21 , so neither model is emit-14 ting malformed or self-referential structure. Duplicate rates are low for Answer, Docs, and claim graphs, but are higher for gold evidence and claim_prompt_extended , where repeated re-lations are more common. Qwen3.5-397B matches or exceeds GPT-4.1 on five of the six diagnostics, so extraction quality does not distinguish the two models at this scale. We use GPT-4.1 in the main experiments for API stability and reproducible tool-ing. 
+
+A.4 Details of Graph Reasoning Method A.4.1 Indirect Entity Identification 
+
+A challenge in graph context matching is the pres-ence of entity name variants such as abbrevia-tions, aliases, or alternative name forms. In ad-dition, entities mentioned in a query may not be explicitly named in the resource documents. For example, in the real-world fact-checking dataset AVeriTeC (Schlichtkrull et al., 2023), Claim 2 con-cerns Donald Trump; however, the name does not appear in the evidence corpus and is only implied through the phrase Mr. President .Another difficulty arises when an entity is re-ferred to through distinctive attributes or relations rather than by its explicit name. Such attributes, which we refer to as salient properties , describe characteristic aspects of an entity that make it iden-tifiable from context. These phenomena often lead to low recall when entities are matched through exact string compari-son between the query and the resource knowledge graph. To address indirect mentions and the use of salient properties, we introduce an Indirect Entity Identification step. This task generates a compact set of highly dis-tinctive (relation_type , property_value ) pairs asso-ciated with a target entity. These pairs are designed to be sufficiently specific so that a human or model can infer the entity even when its name is not ex-plicitly mentioned. For example, for the entity Donald Trump , the generated list may include properties such as: per-son spouse count: 3 , person signature property: Trump Tower , person television show: The Appren-tice , person presidential term: 2017–2021 , and 
+
+person social media platform: Truth Social . Such properties enable the identification of the entity in documents where the name itself does not appear. We implement this step in two ways. First, we prompt an LLM to generate a set of defining at-
+
+Prompt Template:  
+
+> List 10 distinctive properties of the entity I give you, each in one and up to three words. Include the relationship type, e.g. (country_of, person_ )
+> for each property. Ensure that these properties are unique, specific, and descriptive enough to clearly imply the identity of the entity without mentioning the name, even without additional context. Each property must be self-sufficient and representative of the entity without relying on other items for clarity. Avoid using actions or roles as properties; instead, frame properties to reflect the entity’s organizational nature or function. If applicable, ensure that the type of entity, such as ’country’, is included in the property for clarity. Respond with a comma-separated list: {entity list}
+
+Figure 5: Prompt template used for generating properties for each entity in the claims to cover the indirect mentions of an entity to be used in the extended graph entity matching. 
+
+JSON Entry: 
+
+> {"Covid": [ "disease_type_viral", "pandemic_status_global", "health_issue_infectious", "transmission_mode_airborne", "outbreak_origin_2020", "symptom_presence_respiratory", "prevention_method_vaccine", "global_impact_economic", "testing_need_mass", "containment_strategy_quarantine" ]}
+
+Figure 6: Generated list of related properties of entity claim in a claim. 
+
+tributes for the entity. Second, we query Wikidata to retrieve additional salient information. These properties are then incorporated as additional KG triples into the query representation. Figure 5 shows the prompt to generate different entity implications. Figure 6 shows an example generated list of properties for the entity "Covid". 
+
+A.5 Entity Contextualization: 
+
+It involves providing a related information sub-graph as a supportive information context about a topic. To address this, KGQA systems and Graph-RAGS typically provide up to a hop-2 neighbor-hood of reasoned (matching) entities. This ap-proach, while improving factfulness, is limited to small-scale knowledge graph generation because, in large-scale KG extraction, various forms of the same entities arise when the resource documents are large. To avoid misinterpretation and mismatches of entities across the global scope of resource documents, we further reason about the query’s 15 Source category n Volume Vocab Trivial% EmptyObj% Ent/Triple Duplicate%                                                                     
+
+> (tri/src) (#preds) (GPT/Qwen) (GPT/Qwen) (GPT/Qwen) (GPT/Qwen) gold_evidence_kg 431 88.7 / 97.8 12,620 / 12,428 0.17 / 0.00 0.03 / 0.01 1.008 / 0.922 7.27 / 5.23
+> answer_prompt_kg 424 4.9 / 6.9 1,083 / 1,416 0.00 / 0.03 0.10 / 0.00 1.209 / 1.066 0.24 / 0.14
+> evidence_kg_topic (docs) 52 105.1 / 129.9 2,466 / 2,837 0.49 / 0.00 0.00 / 0.01 1.170 / 1.079 0.04 / 0.01
+> claim_prompt_kg 503 3.1 / 5.6 938 / 1,365 0.26 / 0.00 0.06 / 0.07 1.190 / 0.979 0.45 / 0.11
+> claim_prompt_extended 481 62.9 / 103.6 1,583 / 2,225 0.67 / 0.60 0.01 / 0.01 0.838 / 0.787 8.97 / 10.51
+
+Table 6: Extractor diagnostics on the matched-source subset, reported as GPT-4.1 / Qwen3.5-397B. Higher is better for Volume and Vocab; lower for Trivial%, EmptyObj%, and Duplicate%; closer to ≲1 for Ent/Triple. The better value in each cell is bolded. 
+
+extracted entities by placing them in a context-rich form, with a summary of other possible matching contexts. This enables the acquisition of unique, contextualized entities without requiring the replacement of their identifiers with unique ID numbers. Our Entity Contextualization steps come in the following: As a primitive condition, if an entity is mentioned in text with several alternative shapes, we use only the most complete form. In addition, we add tags and numbers to entities and predicates that are not necessarily unique. For example, to connect several triples and to create a unique context for the entity tax_provisions, which is not inherently unique, we add the ti tag. So a context for it becomes these triples: (tax_provisions_ i1,expired_at, end_of_2011) (tax_provisions_ i1,are_scheduled_to_expire_in, next_10_years) (tax_provisions_ i1, would_be_extended_through, 2022) For general names, we concatenate specifying phrases to disambiguate them. We draw on the context of the source material to infer these phrases. For example, the Kaiser Commission is specific enough, so we phrase this triple as: (Kaiser_Commission_on_Medicaid_and_the _Uninsured, published, Medicaid_Enrollment_and _Expenditures _by_Federal_Core_Requirements _and _State_Options.) In addition, we provide a link to the extracted entities to Wikidata entities to enrich the entity context. 
+
+A.6 Details of Triple Scorer Template 
+
+Figure 7 details the template used to score triples following Key Concept 1 (3.2). 
+
+A.7 Compound-pattern (group) Identifier 
+
+Figure 8 shows the details the template used to identify compound-pattern following Key Concept 2 (3.2). 
+
+A.8 Details of Validation and Score Generation 
+
+We use LLMs in the LLM-as-Judge settings to jus-tify claim assessments by generating explanations grounded in the extracted knowledge graph. In these settings, the model receives a claim together with a set of triples representing the relevant evi-dence graph. The prompt instructs the model to reason over these triples and produce an explana-tion describing how the graph evidence supports or contradicts the claim. To ensure structured reasoning, the prompt re-quires the model to first analyze individual triples and explain their relation to the claim before pro-ducing a final verdict. The explanation step focuses on identifying a small subset of the most informa-tive triples from the knowledge graph and describ-ing how they contribute to the claim assessment. This encourages the model to ground its reasoning explicitly in graph evidence rather than generating free-form justifications. The final output is constrained to one of three labels: CONFIRMED , REJECTED , or INSUFFI-CIENT_EVIDENCE , corresponding to whether the claim is supported, contradicted, or cannot be deter-mined from the available graph context. Figure 9 shows the prompt template used in the LLM-as-Judge setting. 
+
+B Triple Extraction Statistics 
+
+Table 7 reports the extraction and matching stages per benchmark. Extracted is the raw triple count summed over all evidence sources; Matched is the count surviving cosine-similarity matching against the claim at τ =0 .60 , which is what enters the fu-sion. Pruning is 1 − Matched /Extracted; Cover-age is the fraction of claims retaining at least one matched triple; and Matched/claim is Matched di-vided by the coverage numerator, i.e. the mean evidence budget per operable claim. The pruning ratios differ sharply across modes. 16 Prompt Template:                    
+
+> You are an expert at evaluating evidence for claims. Your task is to determine if knowledge graph triples support or refute a claim. Claim: {claim} Reference knowledge graph: {formatted_triples} For each triple, analyze whether it supports or refutes the claim. Classify each triple as one of: •SUPPORTS_directly: direct evidence strongly supporting the claim (score +2 )•SUPPORTS_but_indirectly: indirect evidence partially supporting the claim (score +1 )•NEUTRAL: neither supports nor refutes (score 0)•REFUTES_but_indirectly: indirect evidence partially refuting the claim (score −1)•REFUTES_directly: direct evidence strongly refuting the claim (score −2)Score is the polarity score defined above ( −2to +2 ). Additionally provide a strength level between 0and 1indicating (the degree) how strongly the triple supports or refutes ( 1 = very strongly, 0 = weakly). Format your response as: Analysis: [analysis of how each triple relates to the claim] Triple: Classification: [CLASSIFICATION] Score: [SCORE] Strength: [STRENGTH]
+
+Figure 7: Prompt template for the primary triple scorer. Emits per-triple polarity E ∈ [−2, +2] and strength W ∈ [0 , 1] used to construct the L2 BBA. 
+
+Gold and Docs discard 87 –88% of extracted triples at the similarity gate, so the fusion sees only a strongly on-topic subset, whereas Answer discards 
+
+13% because its LLM-generated evidence is al-ready claim-focused. The resulting evidence bud-gets span more than an order of magnitude, from 
+
+5.3 matched triples per claim on Answer to 92 .2
+
+on Docs, which is what makes the root-level filter benchmark-dependent (Section 4.1). Beyond count, the matched triples also differ in per-triple mass: the mean strength of indirect polar triples ( |E|=1 ) is ¯W ∈ [0 .36 , 0.51] across benchmarks, so an average polar leaf contributes 
+
+¯mC ≈ 0.1 mass, while direct polar triples ( |E|=2 )reach ¯mC ≈ 0.95 .
+
+C Computational cost 
+
+For AVeriTeC, the 1,200 selected claims comprise approximately 14 .6M input tokens, computed as 
+
+(19 + 28 + 84 + 4 ×3000) × 1,200 for the claim, answer, gold and background documents respec-tively. Graph construction with Wikidata enrich-ment produced approximately 80 M output tokens, for about 95 M processed in total. For PubHealth, the 1,230 selected claims comprise approximately 
+
+3.2M input tokens ( 2,600 per claim), with graph construction adding approximately 27 M, for about 
+
+32 M processed. Per claim, graph extraction issues on average 
+
+21 LLM calls (three calls per evidence document, and 4 documents included, one call per claim text, one per answer and one per gold document), triple scoring one call per retained triple, and verdict gen-eration one further call when the LLM-as-judge variant is used; GBF itself adds none. Offline knowledge-graph construction cost approximately $602 for AVeriTeC and $221 for PubHealth (GPT-4.1 API, 10% discount), and scoring the Steiner-pruned matched subgraphs a further $129. Once the (Ei, W i) scores are cached, GBF adds no LLM calls: we reuse the cached scores, without-KG ver-dicts, and LLM-as-judge verdicts across every sub-sequent fusion ablation, so each additional compar-ison is essentially LLM-free. Experiments ran on 
+
+Intel(R) Xeon(R) Platinum 8480+ nodes. 
+
+D Compositional Operator Definitions 
+
+Each compound node φ has children 
+
+{c1, . . . , c l} ⊆ leaves ∪ compounds and atype-specific operator computing a consistency bound ˜mφ from the children’s BBAs (Table 1). 
+
+Conjunction. All children must jointly support the compound proposition, and a single refutation breaks it, giving noisy-AND on support and noisy-OR on refutation. 
+
+Chain. Transitive derivation: the compound is as strong as its weakest positive link, while the strongest refutation propagates. 
+
+Temporal. An ordering relation (be-fore/after/overlaps) between children is assessed by the group identifier. With 
+
+μ = min i(mi({C}) + mi({R})) the mini-mum combined polar mass across children, a holding relation with supportive polarity gives 17 Benchmark Sources Triples/src Extracted Matched Pruning Coverage Matched/claim 
+
+Gold 2,113 98.1 207,342 27,073 86.9% 565/588 47.9 Answer 1,083 4.4 4,780 4,153 13.1% 785/787 5.3 Docs 5,222 131.5 686,718 81,040 88.2% 879/1,041 92.2 PubHealth 1,216 62.3 75,709 19,364 74.4% 1,116/1,166 17.4 
+
+Table 7: Extraction and matching statistics per benchmark (GPT-4.1 extractor, τ =0 .60 ). 
+
+Prompt Template: You are a fact-checker who evaluates whether GROUPS of KG triples jointly support or refute a claim through compositional reasoning. The per-triple scorer has already looked at each triple in isolation; your job is to find groups where the COMBINATION of triples carries evidence that no single triple carries alone. CLAIM: {claim} RETRIEVED TRIPLES (numbered from 1). Each triple shows: • E (polarity, −2.. + 2 ) and W (strength, 0.. 1) from the primary scorer • direction: −1 (refuting) | 0 (neutral) | +1 (supporting) • directness: 0 (topical) | 1 (indirect) | 2 (explicit) • relevance: 0 (topical, silent on assertion) | 1 (partial) | 2 (exact match) • num_temp: "na" | "match" | "mismatch" | "partial" NEUTRAL triples (E =0) may still form informative compounds; num_temp="mismatch" → refuting temporal; directness =0 +
+
+relevance =2 → negation-by-absence children; directness =1 → con-junction/chain children. {triples_block} For each group, emit a compound with: • type : conjunction | chain | temporal | aggregation | nega-tion_by_absence • children : list of 1-based triple indices • polarity_hint : "supports" | "refutes" • score : compositional E in [−2, +2] 
+
+• strength : compositional W in [0 , 1] 
+
+• rationale : 1-2 sentences • confidence : 0.0 to 1.0, confidence that the group identification is correct Types: • conjunction: facts that must simultaneously hold • chain: transitive multi-hop derivation; strength = weakest link • temporal: comparison between timestamps (also emit tempo-ral_relation, temporal_holds) • aggregation: count/quantifier claim (also emit aggregation_threshold) • negation_by_absence: claim refuted because coverage is high but no supporting triple; also emit absence_topical_mass ( 0-1)Also list "orphan" triples: already-decisive individual evidence. IMPORTANT: emit a compound ONLY when the atomic per-triple scores understate the joint evidence. If individual E, W are already strong, leave them as orphans. Output ONE JSON object, no markdown, no prose: {{ "compounds": [ {{"type":"...","children":[...],"polarity_hint":"...", "score":...,"strength":...,"rationale":"...","confidence":...}} ], "or-phan_triple_ids": [...] }} 
+
+Figure 8: Prompt template for compound-pattern (group) identification. Emits typed compound BBAs 
+
+(type , children , E φ, W φ, γ φ) that feed the H-GBF-DST hierarchy. 
+
+˜mφ({C}) = μ and ˜mφ({R}) = 0 ; otherwise the assignment is flipped. 
+
+Prompt Template 
+
+You are an expert at evaluating evidence for claims. Your task is to determine if a claim is true or false based on the Reference knowledge graph. 
+
+Claim: {Claim text} 
+
+Reference knowledge graph: {formatted triples} Based on the knowledge graph triples provided, determine whether the claim is true, false, or if the Reference knowledge graph is insufficient to make a CONFIRMED/REJECTED deduction. First, analyze each triple and explain how it relates to the claim. Then provide your final verdict as one of: CONFIRMED The claim is true based on the evidence. REJECTED The claim is false based on the evidence. INSUFFICIENT_EVIDENCE There is not enough evidence to determine whether the claim is true or false. Format your response as follows: .
+
+Verdict: 
+
+[CONFIRMED / REJECTED / INSUFFICIENT_EVIDENCE] 
+
+Figure 9: Prompt template used for validation and the generation of scores 
+
+Aggregation. The compound holds when a soft-thresholded count of supporting children exceeds 
+
+τa. With a = σ(2( P
+
+i mi({C}) − τa)) and ¯r =
+
+1
+
+l
+
+P
+
+i mi({R}), opposing evidence passes through attenuated by (1 − a) and vanishes once the thresh-old is met. τa is supplied by the group identifier, with default 1.
+
+Negation by absence. A local closed-world in-ference: the subgraph covers the topic, but no re-trieved triple supports the specific claim. Refuta-tion mass is proportional to the absence of support, scaled by the coverage estimate κ.In each case ˜mφ({C, R }) = 1 − ˜mφ({C}) −
+
+˜mφ({R}), with the two polar terms rescaled pro-portionally if they sum above 1. This cannot arise for the leaf-only hierarchies the group identifier produces, since the L2 construction makes every leaf BBA single-sided, but the guard is required for compounds whose children are themselves com-pounds. 
+
+D.1 Effect of root-level top-k filtering 
+
+Table 8 compares Hybrid Acc / mF1 at k=0 (no filter) and at the per-benchmark deployed k, both 18 Mode n k Hyb filter off Hyb K=dep Gold 588 1 67.18 / 50.36 68.88 / 51.06             
+
+> Answer 787 off 75.73 / 55.90 75.73 / 55.90 Docs 1041 468.40 / 50.66 69.74 / 52.14
+> PubHealth 1166 off 67.75 / 54.03 67.75 / 54.03
+
+Table 8: Hybrid Acc / mF1 (%) with root filtering off vs the deployed k, under κrefute . Filtering improves the dense evidence modes, Gold and Docs, and is disabled by construction on the smaller evidence-pool modes, Answer and PubHealth. 
+
+evaluated on the deployed configuration with κrefute .Filtering improves both Gold ( +0 .70 mF1) and Docs ( +1 .49 mF1); Answer and PubHealth use 
+
+k=0 so the two rows coincide by construction. The predicted k never degrades a benchmark. 
+
+E Conflict-preserving fusion 
+
+E.1 Yager conflict mass 
+
+Yager’s rule folds the conflict term K = 1 − sC −
+
+sR + sΘ into m(Θ) , so the amount of conflict ab-sorbed by the fusion is not observable in its out-put. We recompute K per claim from the cached per-triple L2 BBAs to quantify it. Table 9 reports the distribution over all claims and over the subset carrying genuine disagreement, defined as at least two positively- and two negatively-scored triples. Counts are restricted to claims with at least one matched triple, since K is undefined otherwise. Conflict is substantial on three of the four bench-marks: mean K reaches 0.21 on PubHealth, 0.16 
+
+on Gold, and 0.11 on Docs, against 0.03 on Answer. On the disagreement subset, it exceeds 0.6 every-where, and roughly 80% of those claims resolve to NEI under the deployed argmax rule. Conflict and ignorance are therefore not merely conflated in principle—on the claims where the distinction mat-ters, the conflict term dominates and the resulting verdict is indistinguishable from one produced by an absence of evidence. This is the gap the m(∅)
+
+formulation below is scoped to, and the benchmark with the largest conflict mass is the one on which that diagnostic is significant. 
+
+Separating disagreement from ignorance. In our framing of Θ = {C, R }, when one source supports {C} and another supports {R},their intersection is ∅, and Yager’s rule folds that product into m(Θ) . The two distinct states ( sources disagree and sources are silent )share a single number. The unnormalized con-                               
+
+> All claims Disagreement Mode n¯KK=0 n¯KNEI Gold 565 0.16 70.3% 99 0.68 78.8% Answer 785 0.03 91.8% 18 0.51 88.9% Docs 879 0.11 78.4% 119 0.64 74.8% PubHealth 1116 0.21 63.7% 240 0.72 79.6%
+
+Table 9: Recomputed Yager conflict mass per bench-mark. K=0 gives the fraction of claims with no con-flict; NEI the fraction resolving to abstention. The dis-agreement subset comprises claims with at least two positively- and two negatively-scored triples. 
+
+junctive rule (Smets, 1990) keeps them apart. With sC = Q
+
+> i
+
+(mi({C})+ mi(Θ)) , sR =Q
+
+> i
+
+(mi({R})+ mi(Θ)) and sΘ = Q 
+
+> i
+
+mi(Θ) :
+
+m({C}) = sC − sΘ, (2) 
+
+m({R}) = sR − sΘ, (3) 
+
+m(Θ) = sΘ, (4) 
+
+m(∅) = 1 − sC − sR + sΘ. (5) Yager’s rule returns mYager (Θ) = m(Θ) + m(∅):Eqs. 4 and 5 are summed into one quantity that cannot be inverted. Here m(∅) tracks contested 
+
+claims and m(Θ) underdetermined ones. Raw m(∅) suffers from auto-conflict (Destercke and Burger, 2013): it grows with the number of combined sources and saturates toward 1. This predicts a specific failure on our densest bench-mark, and the prediction holds, on Docs, raw m(∅)
+
+gives a Cohen’s d of only 0.08 , while the pairwise-normalised form cpair = n+n−/ n++n−
+
+> 2
+
+ recov-ers d=0 .19 . We therefore restrict the combina-tion to the same top-k subset used in the main fu-sion and report m(∅)/(m(∅)+ m(Θ)) on retrieval-dense modes. 
+
+Class-prior bound on conflict gating. Convert-ing m(∅) into a rule that blocks deferral yields macro-F1 changes within paired-bootstrap 95% 
+
+CIs of zero on all four benchmarks, with significant accuracy losses on three. The reason is structural: ignorance-driven abstentions outnumber conflict-driven ones by 3–6:1 on the deferred subset, so any conflict-triggered override is bounded below 
+
+50% precision by the class prior, which is possibly the reason that unconditional deferral can be the correct default. 
+
+F Cost-sensitive Verdict Rule 
+
+The verdict rule in H-GBF is an unweighted 
+
+arg max over (m(C), m (R), m (Θ)) , which opti-19 Mode α∗ argmax Vanilla weighted Gold 10.0 48.50 50.99 48.71 Answer 2.5 53.07 52.68 52.29 Docs 5.0 43.73 49.85 50.07 ∗    
+
+> PubHealth 10.0 51.02 56.34 55.11 ∗
+
+Table 10: Macro-F1 under the unweighted and ignorance-weighted verdict rules, on identical test-half claims (seed = 42). ∗ marks a weighted-vs-argmax difference whose paired-bootstrap 95% CI excludes zero; all four weighted-vs-Vanilla differences are non-significant. 
+
+mises accuracy rather than macro-F1 and, on an imbalanced three-class task, under-predicts the mi-nority class. We test whether this accounts for part of the macro-F1 deficit on the retrieval-limited benchmarks by replacing it with an ignorance-weighted rule arg max  m(C), m (R), α m (Θ) ,in the manner of evidence-theoretic decision rules (Denoœux, 2019; Smets, 2005). Values of 
+
+α > 1 increase abstention and therefore deferral to the parametric baseline. We select α per bench-mark on a 50 /50 dev split and evaluate on the held-out half, computing all three systems on identical test claim IDs so that the paired differences are comparable. Table 10 reports the outcome. On Docs and PubHealth the weighted rule improves macro-F1 over arg max by 6.34 and 4.09 points, both CI-significant; on Gold and Answer the dev-selected 
+
+α yields no significant change. The improvement does not extend to the parametric baseline: none of the four differences against Vanilla-LLM is sig-nificant, and three are negative. The mechanism is visible in the final column. At the selected α,
+
+79 –86% of verdicts on Docs and PubHealth come from deferral rather than from the fusion, so what the weighted rule recovers is the cost of committing under unreliable evidence, not an improvement in the fused signal. This places the two deficits in the main results as artefacts of the decision rule rather than limits of the fusion itself. We retain the unweighted rule in the deployed system, since α is tuned per benchmark and its gains are produced by deferral. 
+
+G Additional analyses 
+
+G.1 The Confidence Parameter γφ
+
+The confidence γφ is supplied by the group iden-tifier rather than computed from the evidence. It expresses how certain the identifier is that a com-pound was correctly formed, and enters twice.                              
+
+> Mode nκ∈[0 ,1] κ×[0 .5,1.5] γφ∈[0 ,1]
+> Gold 588 1.48 1.86 1.18 Answer 787 0.59 0.33 0.78 Docs 1041 5.15 5.21 5.70 PubHealth 1166 3.63 2.61 2.81
+
+Table 11: Largest change in Hybrid macro-F1 over the swept range of each parameter. 
+
+Once in the mixture weight λφ and again in Shafer discounting. Since it is not measured against any external criterion, we report how far the deployed results depend on its value. 
+
+G.1.1 Sensitivity to κ and γφ
+
+Both parameters scale the polar mass reaching the root, so their influence on the output bounds how much the choice of either matters. We re-evaluate the hierarchy offline while varying each: κ pinned across [0 , 1] , κ scaled to 0.5×–1.5× its computed value, and γφ pinned across [0 , 1] . Table 11 reports the largest resulting change in Hybrid macro-F1. On Answer and Gold, both parameters have lim-ited influence: macro-F1 varies by at most 1.48 
+
+points under κ and 1.18 under γφ across their full ranges, and by less under ±50% scaling on An-swer. On Docs and PubHealth the variation is larger, reaching 5.70 and 3.63 points respectively, but is monotonic and directionally consistent for both parameters: reducing either weakens the polar mass reaching the root, which increases absten-tion and consequently deferral to the parametric baseline. On these two benchmarks, the baseline outperforms the fusion, so increased deferral raises Hybrid macro-F1. The observed sensitivity there-fore reflects the abstention rate of the decision layer rather than the quality of the fused evidential sig-nal. 
+
+H Cross-LLM analysis 
+
+Table 5(with GPT-4.1 in Table 3) report the method with three different language models performing triple scoring, group identification, and the Vanilla-LLM baseline, while holding extraction fixed to GPT-4.1 across all runs. This comparison isolates how far H-GBF depends on the capability of the model driving the fusion, independently of graph quality. The Llama-3.3-70B rows expose the con-dition under which H-GBF operates. Using the same graphs and group-identifier prompt as GPT-4.1 and Gemma-4-31B-it, under Llama-3.3-70B, H-GBF reduces to flat fusion over orphan leaves, and 20 GPT-4.1 Gemma-4-31B-it Llama-3.3-70B Mode Metric vs Vanilla vs RAG vs GraphRAG vs Vanilla vs Vanilla Gold Acc +0 .85 [−1.87 , +3 .57 ] +12 .41 [+6 .63 , +17 .86 ]* +19 .73 [+14 .80 , +24 .49 ]* +2 .21 [+0 .00 , +4 .42 ] −3.33 [−5.60 , −1.23 ]* mF1 −2.78 [−6.16 , +0 .55 ] −0.66 [−6.42 , +5 .20 ] +7 .57 [+2 .41 , +12 .84 ]* +0 .82 [−2.12 , +3 .79 ] −3.07 [−5.58 , −0.72 ]* Answer Acc +3 .56 [+1 .53 , +5 .60 ]* +13 .99 [+10 .18 , +17 .68 ]* +23 .03 [+18 .83 , +27 .10 ]* +5 .21 [+3 .05 , +7 .24 ]* +0 .91 [−1.55 , +3 .24 ]mF1 +1 .68 [−0.56 , +3 .73 ] +0 .13 [−4.28 , +4 .71 ] +7 .86 [+3 .28 , +12 .61 ]* +5 .17 [+3 .02 , +7 .35 ]* −0.62 [−3.53 , +2 .21 ]Docs Acc −0.58 [−1.83 , +0 .67 ] +15 .08 [+11 .43 , +19 .02 ]* +45 .63 [+41 .59 , +49 .86 ]* +0 .29 [−0.48 , +1 .06 ] −0.20 [−0.69 , +0 .29 ]mF1 −0.58 [−1.64 , +0 .49 ] +1 .96 [−2.03 , +6 .43 ] +32 .45 [+28 .63 , +36 .37 ]* −0.35 [−1.37 , +0 .53 ] −0.02 [−0.41 , +0 .44 ]PubHealth Acc +0 .69 [−1.03 , +2 .49 ] +1 .11 [−1.54 , +3 .86 ] +15 .87 [+12 .69 , +19 .13 ]* +2 .32 [+0 .09 , +4 .72 ]* −0.70 [−2.70 , +1 .39 ]mF1 −2.42 [−4.59 , −0.29 ]* −5.49 [−8.77 , −2.17 ]* +3 .55 [+0 .27 , +7 .08 ]* −2.33 [−4.69 , +0 .16 ] −2.97 [−4.70 , −1.08 ]* 
+
+Table 12: H-GBF (full) minus baseline, in points, with paired bootstrap 95% CIs (2,000 resamples, accuracy and macro-F1 computed on the same resampled claims). * marks intervals excluding zero. Differences are computed on claims with a verdict from both systems (e.g. 1,040 of 1,041 on Docs), so they can differ slightly from Table 3. 
+
+its accuracy falls accordingly. Further inspection shows it emits at least one compound for only 7.3% ,
+
+19 .2% , and 2.0% of claims on Gold, Answer, and Docs, against ∼96% for GPT-4.1. Therefore, once the hierarchy is empty, most claims resolve to NEI and defer to the Vanilla-LLM verdict, so on Docs it is indistinguishable from Vanilla ( 66 .83 against 
+
+67 .03 accuracy). Gains over Vanilla appear only where the group identifier produces a non-trivial hierarchy (GPT-4.1, Gemma-4-31B-it). H-GBF is thus bounded above by the group identifier’s com-positional capability. Deferral anchors abstained cases to the Vanilla-LLM prior, but wrong symbolic commitments can still reduce performance. In addition, Per-class inspection shows REJ precision on PubHealth is statistically indistin-guishable across the three models ( 57 .4% , 67 .3% ,
+
+56 .2% ; overlapping 95% CIs), so negation-by-absence does not inflate false refutations under the sparser compound emission of the weaker models. 
+
+I Paired bootstrap confidence intervals 
+
+Table 12 reports the differences between H-GBF (full) and each baseline with paired bootstrap confi-dence intervals, from which the significance mark-ers in Tables 3 and 5 are derived. 
+
+J L1 versus L2 BBA construction 
+
+We replace the squared amplitude by a linear one, 
+
+mi({C}) = max( Ei,0) 2 Wi (and symmetrically for 
+
+{R}), for both leaf and compound BBAs, keeping all other components of the deployed configuration fixed (GPT-4.1, cached scored triples, κrefute , per-benchmark root top-k, Hybrid deferral). Table 13 reports the result. 
+
+K Summation versus Yager fusion 
+
+We replace Yager’s rule at the root by a signed sum 
+
+S = P
+
+i
+
+ mi({C}) − mi({R}), keeping the hier-archy, κ, root top-k and deferral fixed (GPT-4.1). 
+
+Mode L2 (ours) L1 ∆Acc ∆mF1 Gold 68.88 / 51.06 69.90 / 51.50 −1.02 −0.45 
+
+Answer 75.73 / 55.90 75.98 / 55.83 −0.25 +0 .07 
+
+Docs 69.74 / 52.14 67.63 / 48.46 +2 .11 * +3 .69 *PubHealth 67.75 / 54.03 65.87 / 52.98 +1 .89 * +1 .05 
+
+Table 13: Hybrid accuracy / macro-F1 under the L2 and L1 BBA constructions (GPT-4.1). ∆ = L2 − L1; * marks paired bootstrap 95% CIs excluding zero (2,000 resamples). Under L1 the standalone commit rate rises on Gold and Answer and roughly doubles on Docs, and is unchanged on PubHealth. 
+
+Mode Yager (ours) Sum (θ=0 ) Sum (θdev )Gold 68.88 / 51.06 66.33 / 45.48* 68.71 / 53.06 (77) Answer 75.73 / 55.90 72.68* / 48.91* 75.60 / 55.88 (58) Docs 69.74 / 52.14 64.55* / 42.95* 70.32 / 52.86 (96) PubHealth 67.75 / 54.03 60.55* / 44.49* 67.32 / 56.35* (95) 
+
+Table 14: Hybrid accuracy / macro-F1 with Yager versus signed-sum root fusion (GPT-4.1). Parentheses: % of claims deferred to Vanilla-LLM under the tuned threshold. * marks paired bootstrap 95% CIs of the difference to Yager excluding zero (2,000 resamples). 
+
+The verdict is C ONFIRMED if S > θ , R EJECTED if 
+
+S < −θ and I NSUFFICIENT EVIDENCE (deferred) otherwise. Without a threshold ( θ=0 ), summation commits on almost every claim and is significantly worse than Yager on seven of eight cells. With 
+
+θ tuned for macro-F1 on a held-out half of each benchmark, it matches Yager, but on Docs and Pub-Health only by deferring 95 –96% of claims, so that it largely reproduces the Vanilla-LLM baseline. 21

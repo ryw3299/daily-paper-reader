@@ -1,0 +1,284 @@
+Title: BATPriors: Learning Behavior-Aware Trajectory Priors for End-to-End Autonomous Driving
+
+URL Source: https://arxiv.org/pdf/2612.13257v1
+
+Published Time: Wed, 09 Dec 2026 03:28:03 GMT
+
+Number of Pages: 11
+
+Markdown Content:
+# BATPriors: Learning Behavior-Aware Trajectory Priors for End-to-End Autonomous Driving 
+
+# Haojie Gui Chongqing University Chongqing, China 20202322@stu.cqu.edu.cn Kai Yang Tsinghua University Beijing, China kaiyang0401@gmail.com Yuansheng Lian Tsinghua University Beijing, China lys22@mails.tsinghua.edu.cn Anyou Wang Tsinghua University Beijing, China wangay26@mails.tsinghua.edu.cn Ning Deng Tsinghua University Beijing, China dengn26@mails.tsinghua.edu.cn Mengchi Cai Tsinghua University Beijing, China caimengchi@tsinghua.edu.cn Junjie Zhang Chongqing University Chongqing, China zhangjunjie587@gmail.com Xiaolin Tang Chongqing University Chongqing, China tangxl0923@cqu.edu.cn Meng Li Tsinghua University Beijing, China mengli@tsinghua.edu.cn Shen Li *
+
+# Tsinghua University Beijing, China sli299@tsinghua.edu.cn 
+
+# Abstract 
+
+A single driving scene may support multiple feasible ma-neuvers, yet existing driving datasets typically provide only one expert trajectory per scene. Learning a behavior-agnostic policy from such supervision is therefore ill-posed: deterministic regression averages over plausible modes, while winner-takes-all training requires reliable mode as-signment and can suffer from sparse or biased supervi-sion. Precomputed anchors restore explicit multimodality, but fixed path–speed patterns trade scene-specific cover-age against online selection cost. To address these chal-lenges, we propose Learning Behavior-Aware Trajectory Priors (BATPriors), an end-to-end planning framework that generates scene-conditioned trajectory priors for distinct driving behaviors. Specifically, each learnable behavior query represents a combination of lateral and longitudi-nal maneuvers and attends to hidden representations from multiple layers of a vision-language model (VLM). The tra-jectory decoder transforms the behavior features into tra-jectory priors corresponding to different driving behaviors. Building on behavior-conditioned trajectory priors, BAT-
+
+> *Corresponding author.
+
+Priors generates multiple candidate trajectories for each driving behavior and refines them using local BEV features sampled within vehicle-geometry-aware regions. These fea-tures enhance the representation of the vehicle’s spatial re-lationships with the road and surrounding traffic partici-pants at future poses, providing local geometric informa-tion to guide trajectory refinement. BATPriors achieves a PDMS of 92.7 on NAVSIM v1 and an EPDMS of 89.3 on NAVSIM v2. 
+
+# 1. Introduction 
+
+In recent years, end-to-end autonomous driving has at-tracted increasing attention by directly mapping sensory ob-servation to future trajectories or control actions [3, 8, 11], thereby reducing the error accumulation of conventional modular pipelines. However, a driving scene can admit multiple feasible behaviors, yet driving datasets typically record only one expert trajectory per scene [17]. This leaves alternative behaviors without direct supervision [41]. In complex traffic scenarios, relying on a single predicted tra-jectory can lead to overconfident predictions. To capture the multimodality of driving behaviors within 1arXiv:2612.13257v1 [cs.RO] 8 Dec 2026 Figure 1. Multimodal trajectory planning paradigms. (a) Pre-computed trajectory anchors are scored to select the final trajec-tory. (b) Scene-conditioned generation can yield candidate groups concentrated around a few behaviors. (c) BATPriors generates scene-conditioned priors indexed by lateral maneuvers and longi-tudinal speed strategies, then refines candidates around each prior using vehicle-aligned BEV features. 
+
+the same traffic scene, multimodal planning generates can-didate trajectories corresponding to different behavioral modes, thereby expanding the coverage of possible driv-ing decisions. Existing multimodal planning methods typ-ically select candidate trajectories from precomputed tra-jectory libraries or generate them dynamically based on the current scene [22, 44], as illustrated in Fig. 1(a)–(b). Scene-conditioned generation adapts candidate trajectories to the local road geometry and traffic conditions [35]. However, if candidate generation is not explicitly structured around distinct behavior modes, multiple candidates may cluster around the same maneuver and strategy, leaving other feasi-ble combinations underrepresented. Therefore, a key chal-lenge in multimodal planning is to ensure that a limited set of candidate trajectories covers diverse combinations of lat-eral maneuvers and longitudinal strategies. To address this challenge, we propose Learning Behavior-Aware Trajectory Priors (BATPriors), which leverages a VLM to jointly encode visual observations and navigation instructions and generate scene-conditioned tra-jectory priors for diverse combinations of lateral maneu-vers and longitudinal driving strategies. These behavior-conditioned priors provide initial motion patterns for can-didate generation. To adapt the coarse priors to local road geometry and surrounding traffic, a diffusion planner sam-ples and refines candidates around each prior using BEV features based on vehicle geometry. Finally, a hybrid tra-jectory scorer selects the highest-scoring candidate as the final planning trajectory. The contributions are summarized as follows: • We introduce behavior-conditioned trajectory priors that organize candidate generation around distinct combina-tions of lateral maneuvers and longitudinal strategies. By supervising each behavior query with matching expert demonstrations across scenes, our method learns diverse scene-conditioned priors from single-trajectory supervi-sion. • We develop a diffusion-based planner that generates mul-tiple candidates around each behavior-conditioned prior and refines them using local BEV features sampled ac-cording to the vehicle geometry at future poses. • BATPriors achieves a PDMS of 92.7 on NAVSIM v1 and an EPDMS of 89.3 on NAVSIM v2, both on the navtest split, demonstrating its effectiveness in multimodal tra-jectory planning. 
+
+# 2. Related Work 
+
+End-to-End Autonomous Driving. End-to-end au-tonomous driving frameworks, such as UniAD [8] and VAD [11], integrate perception and motion prediction into a unified planning framework [27, 38]. Building upon these advances, multimodal planning extends the plan-ning space from a single trajectory to multiple candidates. VADv2 [12] and Hydra-MDP [21] select trajectories from precomputed libraries, restricting the diversity of candidate trajectories to the coverage of predefined trajectory vocab-ularies. SparseDriveV2 [28] addresses this limitation by constructing separate libraries of geometric paths and speed profiles, expanding trajectory coverage through their com-binations. To generate trajectories that adapt to scene-specific road geometry and traffic conditions, recent studies have ex-plored generative planning approaches. DiffusionDrive [23] initializes a truncated diffusion process with offline-clustered trajectory anchors and refines them through scene-conditioned denoising. AnchDrive [2] extends this ap-proach by combining static anchors with dynamically gen-erated, scene-aware anchors, while DiffRefiner [40] pre-dicts coarse trajectories from scene context and subse-quently refines them through diffusion. These methods incorporate scene information into trajectory initializa-tion or refinement. In contrast, BATPriors learns scene-conditioned trajectory priors for explicit combinations of lateral maneuvers and longitudinal strategies, which serve as initialization for diffusion sampling. During refinement, the planner extracts vehicle-geometry-aware BEV features along candidate trajectories, incorporating road geometry and surrounding traffic information at the ego vehicle’s pre-dicted future poses. 
+
+Vision–Language Models for Driving Planning. VLMs primarily facilitate trajectory planning through two mecha-nisms: high-level guidance and feature-level conditioning. In the former, VLMs provide intermediate plans or ma-neuver commands to guide downstream planners [13, 31]. In the latter, vision-language features directly condition diffusion-based planners for continuous trajectory genera-tion [10, 20]. These mechanisms can be integrated into a coarse-to-fine planning framework, where coarse plans ini-2tialize trajectory candidates, which are subsequently refined using VLM and BEV features [37]. Meanwhile, natural lan-guage offers an explicit means of scene understanding and safety reasoning in autonomous driving. Textual chain-of-thought reasoning allows models to describe traffic scenes, identify critical traffic participants, and anticipate the con-sequences of alternative maneuvers before planning [29]. Such reasoning can be further enhanced through structured feedback that explains why certain maneuvers are unsafe and how they can be corrected [30]. Building on the ability of vision–language models to capture planning-relevant scene context, BATPriors uses shared VLM features to generate trajectory priors for dis-tinct driving behaviors within the same scene. Each scene-conditioned prior corresponds to a combination of a lateral maneuver and a longitudinal strategy and serves as an an-chor for generating candidate trajectories. During train-ing, each expert trajectory supervises only the prior asso-ciated with its behavior label. These behavior-aware pri-ors subsequently initialize diffusion-based candidate gener-ation across distinct driving modes. 
+
+# 3. Methodology 
+
+3.1. Framework Overview 
+
+As shown in Fig. 2, BATPriors uses a VLM to encode multi-view observations, ego-motion information, and navigation instructions. Each behavior query attends to features from multiple VLM layers to generate a scene-conditioned trajec-tory prior for a distinct combination of a lateral maneuver and a longitudinal strategy. The planner samples multiple candidates around each prior and refines them through dif-fusion, guided by local BEV features sampled according to the vehicle’s position and heading at each predicted pose. The planner combines the scores from the internal and ex-ternal scorers to select the best candidate as the final trajec-tory. 
+
+3.2. Behavior-Aware Trajectory Prior Learning 
+
+The BATPriors module assigns a learnable query vector to each driving behavior mode, defined by a combination of lateral and longitudinal maneuvers. Specifically, each query vector aggregates scene information relevant to its associ-ated behavior from latent planning features across multiple layers of the VLM. Moreover, the decoder maps the result-ing features to a scene-conditioned trajectory prior for each mode. During training, the trajectory regression supervision technique is used only to the prior branch that matches the expert trajectory’s behavior label. Consequently, the cor-responding query can extract the VLM features needed to generate trajectories for its assigned behavior. Let Blat and Blon denote the sets of lateral and longitu-dinal maneuvers, respectively. Thus, each driving behavior mode is represented as an ordered pair: 
+
+b = ( blat , b lon ) ∈ B lat × B lon (1) In addition, a distinct learnable query vector qb is assigned to each maneuver pair b. For example, one mode combines leftward motion with reduced longitudinal progress relative to a constant-speed reference. To provide visual context for these behavior queries, a dual-tower vi-sual encoder consisting of DINOv2[24] and SigLIP[42] ex-tracts features from the current and historical frames. The resulting visual embeddings Evis , together with textual em-beddings Etext encoding the ego-vehicle state and naviga-tion command and the learnable Vectors A, are jointly pro-cessed by the LLM backbone. Let Li denote the latent planning features extracted from the i-th selected layer of the VLM backbone, where i =1, . . . , M and M is the number of selected layers: 
+
+{Li}Mi=1 = VLM( Evis , Etext , A) (2) To obtain behavior-conditioned representations, each learnable query qb progressively attends to the latent fea-tures from the selected VLM layers. Starting from q0 
+
+> b
+
+= qb,the query is updated through cross-attention: 
+
+qib = CrossAttn  qi−1 
+
+> b
+
+, Li, Li , i = 1 , . . . , M (3) The final query qMb encodes the latent features rele-vant to maneuver mode b. We replicate it across T future steps and add temporal positional embeddings et to form the decoder input. The temporal decoder Dtemp then pre-dicts longitudinal, lateral, and heading residuals relative to a constant-speed reference trajectory Pcv . The behavior-conditioned trajectory prior is obtained as 
+
+∆Pb = Dtemp 
+
+ {qMb + et}Tt=1 
+
+
+
+Pb = Pcv + ∆ Pb
+
+(4) where ∆Pb = {(∆ st, ∆nt, ∆θt)}Tt=1 denotes the predicted waypoint-wise residuals. We supervise only the trajectory prior from the branch corresponding to the expert behavior mode b, using a com-bination of residual and absolute trajectory losses: 
+
+L = 0 .5Lres (b) + 0 .5Labs (b) (5) where Lres combines the L1 errors of the longitudinal and lateral residuals with the absolute heading error, while Labs 
+
+measures the mean squared error between the reconstructed and ground-truth positions. b denotes the behavior mode assigned to the expert trajectory. Both loss terms are eval-uated only for the trajectory prior predicted by the branch corresponding to b.3Figure 2. Overall architecture of BATPriors. (a) Behavior-Aware Trajectory Prior Learning. During training, the expert behavior label identifies the query whose decoded prior receives trajectory regression supervision. At inference, all behavior queries attend to VLM-encoded scene features via cross-attention to produce one scene-conditioned prior per behavior mode. (b) Geometry-Aware Trajectory Generation and Refinement. We replicate and perturb each prior to form a group of noisy candidates. At each pose along a candidate trajectory, we sample local features from the current BEV feature map within a region defined by the vehicle’s length and width and oriented along its heading. Colors distinguish lateral maneuvers across the prior, noisy, and refined trajectory groups. (c) Hybrid Selector. 
+
+The internal and external scorers independently evaluate the same refined candidates. The selector returns the trajectory with the highest sum of normalized scores. 
+
+3.3. Geometry-Aware Trajectory Generation and Refinement 
+
+The behavior-aware trajectory priors provide scene-conditioned initializations for distinct driving modes. To capture variations within each mode, we generate multiple candidates around each prior through diffusion-based sam-pling and refine them using local BEV features extracted according to the vehicle geometry at future poses. Specifically, for each behavior-specific prior, we inde-pendently sample G Gaussian noise vectors ϵb,g to initialize diverse candidates centered around the same prior. At each denoising step, a rectangular sampling region is constructed at every future waypoint along each candidate trajectory. Each region is centered at the predicted position, aligned with the vehicle heading, and sized according to the vehi-cle dimensions with additional clearance. Then, the sam-pling coordinates are transformed into the BEV frame, and we aggregate the extracted features through masked average pooling: 
+
+vℓ =
+
+PJj=1 mℓj fℓj 
+
+max 
+
+PJj=1 mℓj , 10 −6
+
+ (6) where mℓj is a binary mask indicating the validity of the j-th sampling location at waypoint ℓ, and fℓj ∈ RC denotes its corresponding BEV feature. Each vehicle-aligned sampling region spans Llon longitudinally and Llat laterally, account-ing for the vehicle dimensions with additional clearance. We discretize the region into a uniform Nlon × Nlat grid and sample C-dimensional BEV features at the cell centers, yielding J = Nlon Nlat feature vectors per waypoint. To aggregate the waypoint-level BEV features into a trajectory-level representation, we predict waypoint weights from the candidate trajectory embedding h ∈ RC . The weighted features are then fused with the candidate embed-ding through a residual connection: 
+
+a = softmax ( Wah + ba)
+
+hBEV = h + ϕo
+
+> Nw
+
+X
+
+> ℓ=1
+
+aℓvℓ
+
+! (7) where a = ( a1, . . . , a Nw ) contains the waypoint weights, 
+
+Nw = 8 is the number of waypoints, and Wa, ba, and ϕo
+
+are learnable parameters. At denoising iteration r, the decoder takes the BEV-enhanced candidate embedding hBEV as its query. The re-sulting representation is further modulated by the diffusion timestep embedding associated with kr , yielding ehr for tra-jectory refinement. The regression head predicts waypoint-wise longitudi-nal, lateral, and heading residuals from ehr . The pre-dicted offsets are transformed from the local frame of each behavior-specific prior waypoint to reconstruct the trajec-tory, i.e. ,
+
+bp(r) 
+
+> ℓ
+
+= pref  
+
+> ℓ
+
++ R(θref  
+
+> ℓ
+
+)
+
+"
+
+∆s(r)
+
+> ℓ
+
+∆n(r)
+
+> ℓ
+
+#
+
+(8) 4where pref  
+
+> ℓ
+
+and θref  
+
+> ℓ
+
+denote the position and heading of the ℓ-th prior waypoint, respectively, and R is the planar rotation matrix. To train the timestep-conditioned residual predictor, G
+
+supervision groups are constructed using the same unper-turbed behavior-specific priors. Let ∆P⋆ denote the resid-ual between the expert trajectory and its matched prior. For each group j, we define 
+
+ρj = jG
+
+∆P(j)target = ρj ∆P⋆
+
+kj = round ( T (1 − ρj )) 
+
+(9) where j is the index of each group. ρj represents the correction ratio of the corresponding supervision group, while kj denotes its associated diffusion timestep, with T
+
+representing the total number of diffusion timesteps. All groups share the same unperturbed behavior-specific prior but are assigned different residual targets and timestep con-ditions. Specifically, a larger correction ratio corresponds to a smaller timestep index, indicating supervision closer to the terminal stage of the reverse diffusion process. The final group is supervised using the full residual between the ex-pert trajectory and its matched prior. Only the branch cor-responding to the expert behavior mode (b) is supervised, using equally weighted residual and planar position losses. 
+
+L = 1
+
+G
+
+> G
+
+X
+
+> j=1
+
+
+
+0.5 L(j)res (b) + 0 .5 L(j)abs (b)
+
+
+
+(10) The residual loss measures the discrepancy between the pre-dicted offsets and ρj ∆P⋆, while the position loss compares the reconstructed waypoints with the corresponding group-specific target positions. 
+
+3.4. Hybrid Trajectory Selector 
+
+To select the final planning trajectory from the refined can-didates, we employ a scene-conditioned trajectory scorer. Each candidate is augmented with a sinusoidal slot encod-ing representing its driving intention. We extract local BEV features along the candidate’s future poses using heading-aligned sampling regions and fuse them with surrounding-agent and ego-vehicle features through cross-attention. The resulting representation is decoded into criterion-specific scores for trajectory evaluation. Following DriveSuprim [39], we use different training objectives for continuous and discrete driving evaluation criteria: 
+
+LBCE = − 1
+
+N
+
+> N
+
+X
+
+> i=1
+
+[yi log σ(zi) + (1 − yi) log(1 − σ(zi))] ,
+
+Lrank = 1
+
+|P| 
+
+X
+
+> (i,j )∈P
+
+max {0, m − sign( qi − qj )( zi − zj )} .
+
+(11) where N denotes the number of candidate trajectories, yi is the criterion-specific score provided by the simulation eval-uator, zi is the logit predicted by the corresponding scoring head, and σ(zi) is the predicted score. In detail, the binary cross-entropy (BCE) loss is em-ployed to supervise per-trajectory scores for drivable area compliance, no at-fault collision, driving comfort, and time-to-collision (TTC). For ego progress (EP), a pairwise mar-gin ranking loss is adopted to learn the relative ordering of candidate trajectories. For each candidate pair (i, j ) ∈ P 
+
+within the same scene, the simulation-based progress scores 
+
+qi and qj determine the ranking direction, which encourages the predicted progress logits to follow this ordering with a minimum margin m.Finally, a hybrid scoring mechanism is adopted to rank candidate trajectories. The trained internal scorer and the frozen external scorer [14] independently evaluate the same candidate set, each assigning a composite score to every tra-jectory. To account for differences in scoring scales, we normalize the outputs of each scorer separately across the entire candidate set. The normalized scores are then fused with equal weights, and the highest-scoring trajectory is se-lected as the final planning output. 
+
+# 4. Experiments 
+
+4.1. Experimental Setup 
+
+Datasets and Metrics. We evaluate our model on the NAVSIM v1 [4] and NAVSIM v2 [1] benchmarks. The NAVSIM v1 test split contains 12,146 scenes. For each scene, the model predicts a 4-second trajectory at 2 Hz. For NAVSIM v1, we use the Predictive Driver Model Score (PDMS) as the primary evaluation metric. PDMS com-bines five components: no at-fault collision (NC), drivable-area compliance (DAC), ego progress (EP), time to collision (TTC), and driving comfort (C). For NAVSIM v2, we use the Extended Predictive Driver Model Score (EPDMS). It extends PDMS with additional criteria for driving-direction compliance, traffic-light compliance, and continuity across successive planned trajectories. 
+
+Behavior Mode Definition and Labeling. We label expert trajectories using their time-weighted offsets from a constant-speed reference trajectory. The longitudinal thresholds correspond to the offsets induced by constant ac-celerations of ±0.5 m /s2 over the 4-second planning hori-zon. We estimate the lateral thresholds from training tra-5jectories with absolute lateral offsets below 1 m . The lower and upper thresholds lie two standard deviations below and above the mean lateral offset of this subset, respectively. Following the lateral–longitudinal maneuver decomposition in [5], we combine the three labels on each axis to obtain nine driving behavior modes. 
+
+Implementation Details. We conduct all experiments on a server equipped with four NVIDIA RTX A6000 GPUs. We train the model in three stages. First, we fine-tune the Qwen2.5-0.5B [25] language backbone using low rank adaptation (LoRA) [7]. The dual-tower visual encoder con-sists of frozen DINOv2 and SigLIP towers. Trajectory su-pervision trains each behavior query to adaptively extract scene features relevant to its assigned mode from the VLM. Second, the BEV scene encoder is frozen, and the diffusion generator is trained with behavior-specific trajectory priors as anchors. Third, we replace the trajectory prediction head of the second-stage model with a new scoring head and train the resulting model as the internal trajectory scorer. At inference, the internal scorer and an external scorer [14] adopted from prior work evaluate the same candidate trajec-tories. 
+
+4.2. Experimental Results 
+
+Quantitative Results on NAVSIM-v1. As shown in Table 1, BATPriors achieves a PDMS of 92.7 on the NAVSIM-v1 navtest split. We first compare BATPriors with two closely related generative planners, DiffusionDriveV2 and ManeuverFlow. DiffusionDriveV2 initializes diffusion with predefined trajectory anchors, while ManeuverFlow gener-ates candidates by conditioning a flow-based model on ma-neuver modes. In contrast, BATPriors initializes diffusion with scene-conditioned trajectory priors corresponding to distinct combinations of lateral maneuvers and longitudinal speed strategies. BATPriors outperforms DiffusionDriveV2 and ManeuverFlow by 1.5 and 2.1 PDMS points, respec-tively. Compared with other trajectory refinement methods and representative baselines, BATPriors achieves the high-est overall PDMS among the compared methods and a joint-highest DAC, while remaining competitive in NC and TTC. 
+
+Quantitative Results on NAVSIM-v2. As shown in Table 2, BATPriors achieves the highest overall EPDMS among all methods in the table, surpassing EponaV2 by 0.4 points. It also ranks first in NC, DAC, TLC, EP, and TTC, demonstrating particularly strong performance in drivable area compliance (99.0) and ego progress (90.4). Compared with DiffusionDrive and DiffusionDriveV2, two closely related diffusion-based planners that generate candidates from predefined trajectory anchors, BATPriors employs scene-conditioned trajectory priors indexed by combina-tions of lateral maneuvers and longitudinal speed strategies, achieving EPDMS improvements of 1.1 and 1.8 points, re-spectively. 
+
+Qualitative Evaluation on NAVSIM-v1. Fig. 3 shows how BATPriors plans a left turn at an intersection. By pair-ing each lateral maneuver with multiple longitudinal speed strategies, the behavior-conditioned priors provide several ways to execute the turn while preserving other maneu-ver options. The refinement module samples BEV features around the ego vehicle’s projected footprint along each can-didate, providing local road geometry and traffic context for adjusting the candidate waypoints. In this example, the selected trajectory follows the expert’s turning arc more closely than the corresponding coarse prior, while exhibit-ing a smoother initial segment than the expert trajectory. 
+
+4.3. Ablation Study 
+
+Comparison of Trajectory Prior Variants. As shown in Fig. 4, we compare three ways to construct trajectory priors. Clustered anchors reuse the precomputed trajectories from [46] as priors in our pipeline. Both query-based variants decode scene-conditioned priors from VLM features. Free queries have no predefined behavior assignments, while each behavior-mode query is assigned to a specific combi-nation of a lateral maneuver and a longitudinal speed strat-egy. When scored directly without geometry refinement, clus-tered anchors, free queries, and behavior-mode queries achieve PDMS scores of 83.7, 88.5, and 89.0, respectively. The 4.8-point gain from Clustered anchors to free queries suggests that scene-conditioned priors provide better can-didates for planning, explicit behavior assignments yield a further 0.5-point gain. This assignment strategy gives each query a distinct and well-defined behavioral role, encourag-ing the trajectory prior set to cover diverse driving modes and thereby improving overall planning performance. After trajectory refinement and generation, the PDMS scores for the three prior variants improve by 5.8, 3.9, and 3.7 points, respectively. These consistent gains demon-strate that incorporating vehicle-geometry-aware BEV fea-tures enables the model to better capture surrounding scene context, thereby improving overall planning performance. Moreover, behavior-mode queries generate candidates covering a broader range of driving behaviors than other prior variants under the same scene and candidate budget. Consequently, they maintain a higher overall PDMS after trajectory refinement and generation. 
+
+Comparison of Different BEV Features As shown in Fig. 5, we compare two approaches to using BEV features to guide trajectory refinement. Full BEV conditions the re-finement module on the entire BEV feature map. In con-trast, Geometry-Aware BEV samples local features at each candidate waypoint within a region defined by the ego ve-hicle’s dimensions and aligned with its heading. Geometry-aware sampling improves PDMS from 92.4 to 92.7, with gains in the scene-related safety metrics, includ-6Table 1. Comparison of different methods on the NAVSIM-v1 navtest split. Abbreviations: NC (No at-fault Collision), DAC (Drivable Area Compliance), TTC (Time-to-Collision), C (Comfort), EP (Ego Progress), and PDMS (Predictive Driver Model Score) The best and second-best distinct scores in each metric are shown in bold and underlined, respectively. Method Venue NC ↑ DAC ↑ TTC ↑ C ↑ EP ↑ PDMS ↑
+
+Vision-Based End-to-End Methods 
+
+DiffusionDrive [23] CVPR 2025 98.2 96.2 94.7 100.0 82.2 88.1 ManeuverFlow [32] arXiv 2026 98.4 98.0 95.2 100.0 85.4 90.6 Hydra-MDP++ [16] arXiv 2025 98.6 98.6 95.1 100.0 85.7 91.0 SGDrive [15] CVPR 2026 98.6 97.8 96.2 100.0 85.8 91.1 DiffusionDriveV2 [46] arXiv 2025 98.3 97.9 94.8 99.9 87.5 91.2 iPad [6] IEEE RA-L 2026 98.6 98.3 94.9 100.0 88.0 91.7 SparseDriveV2 [28] ECCV 2026 98.5 98.4 95.0 99.9 88.6 92.0 
+
+Vision-Language-Action Methods 
+
+AutoVLA [45] NeurIPS 2025 98.4 95.6 98.0 99.9 81.9 89.1 DriveVLA-W0 [19] ICLR 2026 98.7 99.1 95.3 99.3 83.3 90.2 ReCogDrive [20] ICLR 2026 97.9 97.3 94.9 100.0 87.3 90.8 LWDrive [37] arXiv 2026 98.8 98.4 96.2 99.8 87.3 92.0 LatentVLA [34] arXiv 2026 98.9 98.2 95.2 100.0 88.2 92.4 
+
+World-Model-Based Methods 
+
+WoTE [18] ICCV 2025 98.5 96.8 94.9 99.9 81.9 88.3 DriveWorld-VLA [9] ICML 2026 99.1 98.2 96.1 100.0 85.9 91.3 
+
+BATPriors (Ours) – 98.9 99.1 96.5 99.7 87.7 92.7 
+
+Table 2. Planning performance on the NAVSIM-v2 navtest split. Abbreviations: NC (No at-fault Collision), DAC (Drivable Area Com-pliance), DDC (Driving Direction Compliance), TLC (Traffic Light Compliance), EP (Ego Progress), TTC (Time-to-Collision), LK (Lane Keeping), HC (Human Comfort), EC (Extended Comfort), and EPDMS (Extended Predictive Driver Model Score). The highest and second-highest distinct scores in each column are shown in bold and underlined, respectively. Method Venue NC DAC DDC TLC EP TTC LK HC EC EPDMS 
+
+Vision-Based End-to-End Methods 
+
+DiffusionDrive [23] CVPR 2025 98.2 96.2 99.5 99.8 87.4 97.3 96.9 98.4 87.7 88.2 DiffusionDriveV2 [46] arXiv 2025 97.7 96.6 99.2 99.8 88.9 97.2 96.0 97.8 91.0 87.5 SGDrive [15] CVPR 2026 98.6 94.3 99.5 99.9 86.0 97.9 96.1 98.3 85.9 86.2 
+
+Vision-Language-Action Methods 
+
+DriveVLA-W0 [19] ICLR 2026 98.4 95.2 99.4 99.9 86.6 97.9 97.8 98.3 82.7 86.9 ExploreVLA [26] ECCV 2026 98.8 96.2 99.6 99.8 87.1 98.2 97.8 98.3 86.8 88.8 
+
+World-Model-Based Methods 
+
+WoTE [18] ICCV 2025 98.5 96.8 98.8 99.8 86.1 97.9 95.5 98.3 82.9 87.7 PWM [43] NeurIPS 2025 98.8 95.9 99.4 99.9 86.4 98.4 97.6 98.3 85.3 88.2 DriveLaW [33] CVPR 2026 98.7 96.9 99.6 99.8 87.5 98.3 97.6 98.4 77.4 88.6 EponaV2 [36] arXiv 2026 98.5 97.4 99.5 99.9 87.9 98.1 97.7 98.2 77.4 88.9 
+
+BATPriors (Ours) – 98.9 99.0 98.8 100.0 90.4 98.5 94.1 97.6 65.7 89.3 
+
+ing TTC, NC, and DAC. This suggests that conditioning on the full BEV feature map may introduce irrelevant scene in-formation that interferes with trajectory refinement. In con-trast, geometry-aware BEV sampling focuses on local fea-tures around the vehicle’s predicted future poses, providing more relevant spatial context for trajectory refinement. 
+
+Comparison of Trajectory Selection Methods. Table 3 compares three strategies for ranking the same refined trajectory candidates. The internal and external scorers achieve PDMS values of 92.0 and 91.4, respectively. Com-7Figure 3. Qualitative visualization of the BATPriors planning pipeline. (a) Trajectory prior generation; (b) Candidate refinement; (c) Final trajectory selection.                         
+
+> Figure 4. Effect of BEV-guided trajectory generation on PDMS for three trajectory prior variants on the NAVSIM v1 navtest split. Table 3. Effect of different trajectory selection strategies on plan-ning performance. Selector NC DAC TTC CEP PDMS Internal only 98.6 98.4 95.4 99.9 88.2 92.0 External only 98.7 98.3 95.6 99.5 86.6 91.4 Hybrid 98.9 99.1 96.5 99.7 87.7 92.7
+
+bining their normalized scores raises PDMS to 92.7, outper-forming the two scorers individually by 0.7 and 1.3 points, respectively. These results suggest that the two scorers pro-vide complementary ranking signals for selecting trajecto-ries with better overall planning performance. 
+
+> Figure 5. Effect of different BEV sampling strategies on trajectory refinement
+
+# 5. Conclusion 
+
+We presented BATPriors, an end-to-end autonomous driv-ing planning framework trained entirely through supervised learning. By associating each scene-conditioned trajectory prior with a distinct combination of lateral maneuver and longitudinal speed strategy, BATPriors generates candidates covering diverse driving behaviors with fewer trajectory an-chors. These candidates are further refined through vehicle-aligned BEV diffusion, leveraging local road geometry and surrounding traffic context. A hybrid scorer then selects the final planning trajectory. Experiments on NAVSIM v1 and v2 demonstrate the effectiveness of BATPriors. 8References 
+
+[1] Wei Cao, Marcel Hallgarten, Tianyu Li, Daniel Dauner, Xunjiang Gu, Caojun Wang, Yakov Miron, Marco Aiello, Hongyang Li, Igor Gilitschenski, Boris Ivanovic, Marco Pavone, Andreas Geiger, and Kashyap Chitta. Pseudo-simulation for autonomous driving. In Proceedings of The 9th Conference on Robot Learning , pages 4709–4722. PMLR, 2025. 5 [2] Jinhao Chai, Anqing Jiang, Hao Jiang, Shiyi Mu, Zichong Gu, and Shugong Xu. Anchdrive: Bootstrapping diffu-sion policies with hybrid trajectory anchors for end-to-end driving. In International Workshop on Advanced Computa-tional Intelligence and Intelligent Informatics , pages 137– 148. Springer, 2025. 2 [3] Kashyap Chitta, Aditya Prakash, Bernhard Jaeger, Zehao Yu, Katrin Renz, and Andreas Geiger. Transfuser: Imitation with transformer-based sensor fusion for autonomous driv-ing. IEEE Transactions on Pattern Analysis and Machine Intelligence , 45(11):12878–12895, 2023. 1 [4] Daniel Dauner, Marcel Hallgarten, Tianyu Li, Xinshuo Weng, Zhiyu Huang, Zetong Yang, Hongyang Li, Igor Gilitschenski, Boris Ivanovic, Marco Pavone, et al. Navsim: Data-driven non-reactive autonomous vehicle simulation and benchmarking. Advances in Neural Information Processing Systems , 37:28706–28719, 2024. 5 [5] Nachiket Deo and Mohan M. Trivedi. Convolutional so-cial pooling for vehicle trajectory prediction. In Proceed-ings of the IEEE Conference on Computer Vision and Pattern Recognition (CVPR) Workshops , 2018. 6 [6] Ke Guo, Haochen Liu, Xiaojun Wu, Jia Pan, and Chen Lv. ipad: Iterative proposal-centric end-to-end autonomous driv-ing. IEEE Robotics and Automation Letters , 2026. 7 [7] Edward J Hu, Yelong Shen, Phillip Wallis, Zeyuan Allen-Zhu, Yuanzhi Li, Shean Wang, Lu Wang, and Weizhu Chen. Lora: Low-rank adaptation of large language models. arXiv preprint arXiv:2106.09685 , 2021. 6 [8] Yihan Hu, Jiazhi Yang, Li Chen, Keyu Li, Chonghao Sima, Xizhou Zhu, Siqi Chai, Senyao Du, Tianwei Lin, Wenhai Wang, et al. Planning-oriented autonomous driving. In 
+
+2023 IEEE/CVF Conference on Computer Vision and Pat-tern Recognition (CVPR) , pages 17853–17862. IEEE, 2023. 1, 2 [9] Feiyang Jia, Lin Liu, Ziying Song, Caiyan Jia, Hangjun Ye, Xiaoshuai Hao, and Long Chen. DriveWorld-VLA: Unified latent-space world modeling with vision–language–action for autonomous driving. In Proceedings of the 43rd Inter-national Conference on Machine Learning , pages 51836– 51856. PMLR, 2026. 7 [10] Anqing Jiang, Yu Gao, Zhigang Sun, Yiru Wang, Jijun Wang, Jinghao Chai, Qian Cao, Yuweng Heng, Hao Jiang, Yunda Dong, et al. Diffvla: Vision-language guided dif-fusion planning for autonomous driving. arXiv preprint arXiv:2505.19381 , 2025. 2 [11] Bo Jiang, Shaoyu Chen, Qing Xu, Bencheng Liao, Jiajie Chen, Helong Zhou, Qian Zhang, Wenyu Liu, Chang Huang, and Xinggang Wang. Vad: Vectorized scene representation for efficient autonomous driving. In 2023 IEEE/CVF In-ternational Conference on Computer Vision (ICCV) , pages 8306–8316. IEEE, 2023. 1, 2 [12] Bo Jiang, Shaoyu Chen, Hao Gao, Bencheng Liao, Qian Zhang, Wenyu Liu, and Xinggang Wang. Vadv2: End-to-end vectorized autonomous driving via probabilistic plan-ning. In International Conference on Learning Represen-tations , pages 68886–68900, 2026. 2 [13] Bo Jiang, Shaoyu Chen, Bencheng Liao, Xingyu Zhang, Wei Yin, Qian Zhang, Chang Huang, Wenyu Liu, and Xinggang Wang. Senna: Bridging large vision-language models and end-to-end autonomous driving. International Journal of Computer Vision , 134(9):407, 2026. 2 [14] Ellington Kirby, Alexandre Boulch, Yihong Xu, Yuan Yin, Gilles Puy, ´ Eloi Zablocki, Andrei Bursuc, Spyros Gidaris, Renaud Marlet, Florent Bartoccioni, et al. Driving on regis-ters. In Proceedings of the IEEE/CVF Conference on Com-puter Vision and Pattern Recognition , pages 32058–32069, 2026. 5, 6 [15] Jingyu Li, Junjie Wu, Dongnan Hu, Xiangkai Huang, Bin Sun, Zhihui Hao, Xianpeng Lang, Xiatian Zhu, and Li Zhang. Sgdrive: Scene-to-goal hierarchical world cognition for autonomous driving. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR) , pages 4032–4042, 2026. 7 [16] Kailin Li, Zhenxin Li, Shiyi Lan, Yuan Xie, Zhizhong Zhang, Jiayi Liu, Zuxuan Wu, Zhiding Yu, and Jose M Alvarez. Hydra-mdp++: Advancing end-to-end driv-ing via expert-guided hydra-distillation. arXiv preprint arXiv:2503.12820 , 2025. 7 [17] Shen Li, Kai Yang, Zichun Wei, Yuan Zheng, Zhige Chen, and Xiaolin Tang. A survey on interaction-aware decision-making for autonomous driving: Challenges, solutions, and perspectives. IEEE Transactions on Intelligent Transporta-tion Systems , 2026. 1 [18] Yingyan Li, Yuqi Wang, Yang Liu, Jiawei He, Lue Fan, and Zhaoxiang Zhang. End-to-end driving with online trajec-tory evaluation via bev world model. In 2025 IEEE/CVF International Conference on Computer Vision (ICCV) , pages 27137–27146. IEEE, 2025. 7 [19] Yingyan Li, Shuyao Shang, Weisong Liu, Bing Zhan, Haochen Wang, Yuqi Wang, Yuntao Chen, Xiaoman Wang, Yasong An, Chufeng Tang, LU HOU, Lue Fan, and Zhaoxi-ang Zhang. Drivevla-w0: World models amplify data scaling law in autonomous driving. In International Conference on Learning Representations , pages 7890–7911, 2026. 7 [20] Yongkang Li, Kaixin Xiong, Xiangyu Guo, Fang Li, Sixu Yan, Gangwei Xu, Lijun Zhou, Long Chen, Haiyang Sun, Bing Wang, Kun Ma, Guang Chen, Hangjun Ye, Wenyu Liu, and Xinggang Wang. Recogdrive: A reinforced cog-nitive framework for end-to-end autonomous driving. In In-ternational Conference on Learning Representations , pages 157518–157556, 2026. 2, 7 [21] Zhenxin Li, Kailin Li, Shihao Wang, Shiyi Lan, Zhiding Yu, Yishen Ji, Zhiqi Li, Ziyue Zhu, Jan Kautz, Zuxuan Wu, et al. Hydra-mdp: End-to-end multimodal planning with multi-target hydra-distillation. arXiv preprint arXiv:2406.06978 ,2024. 2 
+
+9[22] Zhenxin Li, Wenhao Yao, Zi Wang, Xinglong Sun, Joshua Chen, Nadine Chang, Maying Shen, Zuxuan Wu, Shiyi Lan, and Jose M Alvarez. Generalized trajectory scor-ing for end-to-end multimodal planning. arXiv preprint arXiv:2506.06664 , 2025. 2 [23] Bencheng Liao, Shaoyu Chen, Haoran Yin, Bo Jiang, Cheng Wang, Sixu Yan, Xinbang Zhang, Xiangyu Li, Ying Zhang, Qian Zhang, et al. Diffusiondrive: Truncated diffusion model for end-to-end autonomous driving. In 2025 IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR) , pages 12037–12047. IEEE, 2025. 2, 7 [24] Maxime Oquab, Timoth´ ee Darcet, Th´ eo Moutakanni, Huy V. Vo, Marc Szafraniec, Vasil Khalidov, Pierre Fernandez, Daniel HAZIZA, Francisco Massa, Alaaeldin El-Nouby, Mido Assran, Nicolas Ballas, Wojciech Galuba, Russell Howes, Po-Yao Huang, Shang-Wen Li, Ishan Misra, Michael Rabbat, Vasu Sharma, Gabriel Synnaeve, Hu Xu, Herve Je-gou, Julien Mairal, Patrick Labatut, Armand Joulin, and Pi-otr Bojanowski. DINOv2: Learning robust visual features without supervision. Transactions on Machine Learning Re-search , 2024. Featured Certification. 3 [25] Qwen, An Yang, Baosong Yang, Beichen Zhang, Binyuan Hui, Bo Zheng, Bowen Yu, Chengyuan Li, Dayiheng Liu, Fei Huang, Haoran Wei, Huan Lin, Jian Yang, Jianhong Tu, Jianwei Zhang, Jianxin Yang, Jiaxi Yang, Jingren Zhou, Jun-yang Lin, Kai Dang, Keming Lu, Keqin Bao, Kexin Yang, Le Yu, Mei Li, Mingfeng Xue, Pei Zhang, Qin Zhu, Rui Men, Runji Lin, Tianhao Li, Tianyi Tang, Tingyu Xia, Xingzhang Ren, Xuancheng Ren, Yang Fan, Yang Su, Yichang Zhang, Yu Wan, Yuqiong Liu, Zeyu Cui, Zhenru Zhang, and Zihan Qiu. Qwen2.5 technical report, 2025. 6 [26] Zihao Sheng, Xin Ye, Jingru Luo, Sikai Chen, and Liu Ren. Explorevla: Dense world modeling and exploration for end-to-end autonomous driving. In European Conference on Computer Vision , pages 266–284. Springer, 2026. 7 [27] Wenchao Sun, Xuewu Lin, Yining Shi, Chuang Zhang, Hao-ran Wu, and Sifa Zheng. Sparsedrive: End-to-end au-tonomous driving via sparse scene representation. In 2025 IEEE International Conference on Robotics and Automation (ICRA) , pages 8795–8801. IEEE, 2025. 2 [28] Wenchao Sun, Xuewu Lin, Keyu Chen, Zixiang Pei, Xiang Li, Yining Shi, and Sifa Zheng. Sparsedrivev2: Scoring is all you need for end-to-end autonomous driving. In European Conference on Computer Vision , pages 446–463. Springer, 2026. 2, 7 [29] Kefei Tian, Yuansheng Lian, Kai Yang, Xiangdong Chen, and Shen Li. C-cot: Counterfactual chain-of-thought with vision-language models for safe autonomous driving. arXiv preprint arXiv:2605.10744 , 2026. 3 [30] Kefei Tian, Yuansheng Lian, Kai Yang, Xiangdong Chen, and Shen Li. Safealign-vla: A negative-enhanced safe align-ment framework for risk-aware autonomous driving. arXiv preprint arXiv:2605.19524 , 2026. 3 [31] Xiaoyu Tian, Junru Gu, Bailin Li, Yicheng Liu, Yang Wang, Zhiyong Zhao, Kun Zhan, Peng Jia, Xianpeng Lang, and Hang Zhao. Drivevlm: The convergence of autonomous driving and large vision-language models. arXiv preprint arXiv:2402.12289 , 2024. 2 [32] Yuhao Wei, Yong Chen, Chen Yang, Yingchen Wang, Delin Ouyang, Lingfeng Qi, Qi Lan, Zhanhua Zhang, Jie Li, and Guofa Li. Maneuverflow: Maneuver hypothesis genera-tion with future evidence for trajectory evaluation and re-finement in end-to-end autonomous driving. arXiv preprint arXiv:2610.13409 , 2026. 7 [33] Tianze Xia, Yongkang Li, Lijun Zhou, Jingfeng Yao, Kaixin Xiong, Haiyang Sun, Bing Wang, Kun Ma, Guang Chen, Hangjun Ye, et al. Drivelaw: Unifying planning and video generation in a latent driving world. In Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition , pages 39701–39712, 2026. 7 [34] Chengen Xie, Bin Sun, Tianyu Li, Junjie Wu, Zhihui Hao, XianPeng Lang, and Hongyang Li. Latentvla: Efficient vision-language models for autonomous driving via latent action prediction. arXiv e-prints , pages arXiv–2601, 2026. 7[35] Zebin Xing, Xingyu Zhang, Yang Hu, Bo Jiang, Tong He, Qian Zhang, Xiaoxiao Long, and Wei Yin. Goalflow: Goal-driven flow matching for multimodal trajectories genera-tion in end-to-end autonomous driving. In 2025 IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR) , pages 1602–1611. IEEE, 2025. 2 [36] Jiawei Xu, Zhizhou Zhong, Zhijian Shu, Mingkai Jia, Mingxiao Li, Jia-Wang Bian, Qian Zhang, Kaicheng Zhang, Jin Xie, Jian Yang, et al. Eponav2: Driving world model with comprehensive future reasoning. arXiv preprint arXiv:2605.14696 , 2026. 7 [37] Chen Yang, Yuhao Wei, Ze Xu, Ziheng Zou, Shuang Liang, Delin Ouyang, Lingfeng Qi, Jie Li, and Guofa Li. Lwdrive: Layer-wise world-model-guided vision-language model planning for autonomous driving. arXiv preprint arXiv:2606.29879 , 2026. 3, 7 [38] Kai Yang, Shen Li, Ming Wang, and Xiaolin Tang. In-teractive decision-making integrating graph neural networks and model predictive control for autonomous driving. IEEE Transactions on Intelligent Transportation Systems , 26(5): 6991–7005, 2025. 2 [39] Wenhao Yao, Zhenxin Li, Shiyi Lan, Zi Wang, Xinglong Sun, Jose M Alvarez, and Zuxuan Wu. Drivesuprim: To-wards precise trajectory selection for end-to-end planning. In Proceedings of the AAAI Conference on Artificial Intelli-gence , pages 11910–11918, 2026. 5 [40] Liuhan Yin, Runkun Ju, Guodong Guo, and Erkang Cheng. Diffrefiner: Coarse to fine trajectory planning via diffu-sion refinement with semantic interaction for end to end au-tonomous driving. In Proceedings of the AAAI Conference on Artificial Intelligence , pages 12009–12017, 2026. 2 [41] Rui Yu, Xianghang Zhang, Runkai Zhao, Huaicheng Yan, and Meng Wang. Distilldrive: End-to-end multi-mode au-tonomous driving distillation by isomorphic hetero-source planning model. In 2025 IEEE/CVF International Con-ference on Computer Vision (ICCV) , pages 26188–26197. IEEE, 2025. 1 [42] Xiaohua Zhai, Basil Mustafa, Alexander Kolesnikov, and Lucas Beyer. Sigmoid loss for language image pre-training. In Proceedings of the IEEE/CVF International Conference on Computer Vision (ICCV) , pages 11975–11986, 2023. 3 
+
+10 [43] Zhida Zhao, Talas Fu, Yifan Wang, Lijun Wang, and Huchuan Lu. From forecasting to planning: Policy world model for collaborative state-action prediction. In Advances in Neural Information Processing Systems , pages 134585– 134611. Curran Associates, Inc., 2025. 7 [44] Wenzhao Zheng, Ruiqi Song, Xianda Guo, Chenming Zhang, and Long Chen. Genad: Generative end-to-end au-tonomous driving. In European Conference on Computer Vision , pages 87–104. Springer, 2024. 2 [45] Zewei Zhou, Tianhui Cai, Seth Zhao, Yun Zhang, Zhiyu Huang, Bolei Zhou, and Jiaqi Ma. Autovla: A vision-language-action model for end-to-end autonomous driving with adaptive reasoning and reinforcement fine-tuning. In 
+
+Advances in Neural Information Processing Systems , pages 27920–27956. Curran Associates, Inc., 2025. 7 [46] Jialv Zou, Shaoyu Chen, Bencheng Liao, Zhiyu Zheng, Yue-hao Song, Lefei Zhang, Qian Zhang, Wenyu Liu, and Xing-gang Wang. Diffusiondrivev2: Reinforcement learning-constrained truncated diffusion modeling in end-to-end au-tonomous driving. arXiv preprint arXiv:2512.07745 , 2025. 6, 7 
+
+11
