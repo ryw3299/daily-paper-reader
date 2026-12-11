@@ -48,17 +48,17 @@
 <section class="dpr-home-dashboard-card dpr-home-report-card">
   <div class="dpr-home-dashboard-header">
     <div>
-      <span class="dpr-home-dashboard-kicker">2026-12-10</span>
+      <span class="dpr-home-dashboard-kicker">2026-12-11</span>
       <h3 class="dpr-home-dashboard-title">今日汇总</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">共 8 篇</strong>
+    <strong class="dpr-home-dashboard-count">共 7 篇</strong>
   </div>
   <dl class="dpr-home-dashboard-stats">
     <div class="dpr-home-dashboard-stat"><dt>累计更新</dt><dd>1 次</dd></div>
-    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>1</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>0</dd></div>
     <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>7</dd></div>
   </dl>
-  <p class="dpr-home-dashboard-body">最近更新：2026-12-10 08:13:18 UTC<br>状态：成功</p>
+  <p class="dpr-home-dashboard-body">最近更新：2026-12-11 10:13:29 UTC<br>状态：成功</p>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-brief-card">
   <div class="dpr-home-dashboard-header">
@@ -69,9 +69,9 @@
     <strong class="dpr-home-dashboard-count">AI</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<p>今天筛读 8 篇 AI 论文，其中精读 1 篇：得分 8.0 的《BadCarrier》聚焦 GraphRAG 检索接口的提示注入风险。</p>
-<p>最值得关注两个方向：一是 GraphRAG 安全，二是用证据图推理提升 LLM 事实性；速读还涉及视觉语言导航与自动驾驶轨迹先验。</p>
-<p>普通读者可先看 BadCarrier 了解检索增强系统的攻击面，再按兴趣跟进事实性融合与自动驾驶两篇速读。</p>
+<p>今日共生成 7 篇推荐（精读 0 篇，速读 7 篇）</p>
+<p>速读：《Layered Role Authorization for LLM-Enabled Smart-Home Assistants: Execution-Time Enforcement Against Prompt Injection》（7.0/10）, 《DriveSurgeon: LLM Agents Repair Autonomous Driving Policies by Weight Space Editing》（7.0/10）, 《Reranking Misses the Bridge: Diagnosing Multi-Hop RAG Failures with Grounded-Bridge Reranking》（6.0/10）</p>
+<p>这些结果覆盖了当下较热的方向，建议先看精读区论文的关键问题与方法。</p>
   </div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-deep-card">
@@ -80,12 +80,12 @@
       <span class="dpr-home-dashboard-kicker">今日累计</span>
       <h3 class="dpr-home-dashboard-title">精读推荐</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">1 篇</strong>
+    <strong class="dpr-home-dashboard-count">0 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="BadCarrier: Exploiting GraphRAG Retrieval Interfaces for Prompt Injection">BadCarrier: Exploiting GraphRAG Retrieval Interfaces for Prompt Injection</span></li></ul>
+<p class="dpr-home-dashboard-empty">今日暂无推荐。</p>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">kg-rag-agent <strong>1</strong></span></div>
+
 </section>
 <section class="dpr-home-dashboard-card dpr-home-skim-card">
   <div class="dpr-home-dashboard-header">
@@ -96,7 +96,7 @@
     <strong class="dpr-home-dashboard-count">7 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Evidential Graph Reasoning for LLM Factuality: A Belief-Function Fusion of Retrieved Triples">Evidential Graph Reasoning for LLM Factuality: A Belief-Function Fusion of Retrieved Triples</span></li><li><span class="dpr-home-dashboard-paper-title" title="Retrospection, Inspection and Prospection: Holistic Temporal Modeling for Vision-and-Language Navigation">Retrospection, Inspection and Prospection: Holistic Temporal Modeling for Vision-and-Language Navigation</span></li><li><span class="dpr-home-dashboard-paper-title" title="BATPriors: Learning Behavior-Aware Trajectory Priors for End-to-End Autonomous Driving">BATPriors: Learning Behavior-Aware Trajectory Priors for End-to-End Autonomous Driving</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Layered Role Authorization for LLM-Enabled Smart-Home Assistants: Execution-Time Enforcement Against Prompt Injection">Layered Role Authorization for LLM-Enabled Smart-Home Assistants: Execution-Time Enforcement Against Prompt Injection</span></li><li><span class="dpr-home-dashboard-paper-title" title="DriveSurgeon: LLM Agents Repair Autonomous Driving Policies by Weight Space Editing">DriveSurgeon: LLM Agents Repair Autonomous Driving Policies by Weight Space Editing</span></li><li><span class="dpr-home-dashboard-paper-title" title="Reranking Misses the Bridge: Diagnosing Multi-Hop RAG Failures with Grounded-Bridge Reranking">Reranking Misses the Bridge: Diagnosing Multi-Hop RAG Failures with Grounded-Bridge Reranking</span></li></ul>
   </div>
   <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">kg-rag-agent <strong>5</strong></span><span class="dpr-home-dashboard-tag">self-driving <strong>2</strong></span></div>
 </section>

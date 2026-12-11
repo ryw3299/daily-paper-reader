@@ -1,0 +1,401 @@
+Title: DriveSurgeon: LLM Agents Repair Autonomous Driving Policies by Weight Space Editing
+
+URL Source: https://arxiv.org/pdf/2612.16385v1
+
+Published Time: Fri, 11 Dec 2026 02:28:00 GMT
+
+Number of Pages: 8
+
+Markdown Content:
+1
+
+# DriveSurgeon: LLM Agents Repair Autonomous Driving Policies by Weight Space Editing 
+
+Zirui Li 1, Zhiqi Mao 1, Dongming Wu 2, Qihang Huang 1, Zhan Chen 1, Zhidong Wang 1,Zitong Shan 1, Ziwei Liu 3, and Chen Lv 1,†§
+
+GitHub Hugging Face  Website Original policy Edited policy   
+
+> rear-ends the car cutting in the same moment, after the edit
+> brake
+> edits 265 of 69 M weights
+> no gradients, no expert labels
+> closed-loop practice, retention checks
+> 50
+> CARLA cut-in (fix) CARLA ordinary (keep) MetaDrive clean (keep) MetaDrive drift (fix)
+> DriveSurgeon (ours)
+> WSP without retention Original policy
+> collision stops in time
+
+DriveSurgeon 83.3 93.6 98.8 42.9 
+
+(a) Repair by weight space editing (b) Fix the failure, keep ordinary driving 
+
+Fig. 1. DriveSurgeon at a glance. (a) On a held-out cut-in route, the original policy rear-ends the car cutting in; in DriveSurgeon, an LLM agent edits 265 of its 69 M weights without gradients or expert labels, and the edited policy stops in time. (b) Held-out success (%) on the failure (fix) and on ordinary driving (keep) in CARLA and MetaDrive. 
+
+Abstract —A driving policy that fails in a specific situation is usually repaired by fine-tuning on demonstrations, which needs expert actions where it fails and can erode behaviour that worked before. We present DriveSurgeon, to our knowledge the first application of weight-space programming (WSP) to end-to-end autonomous driving: a large language model (LLM) agent repairs a frozen driving policy by editing a few of its weights directly. The agent reads weights and recorded features, writes new values in closed form, tests them in budgeted closed-loop rollouts, and may submit only a candidate that passes retention checks on ordinary driving; it uses no backpropagation and no expert actions in the failing situation. In CARLA, the agent edits 265 of the 69 million parameters of a TransFuser v6 policy, turning a never-active neuron into a detector of a car cutting in and wiring it to the brake. On cut-in-and-brake routes in two towns the agent never drove, strict success rises from 25.0 % to 83.3 %, and to 75.0 % in a repeat pass, with no route broken, and on 141 ordinary routes it completes 93.6 % in a single pass with no reproducible regression and unchanged route times; an agent that practised only on the failing scenario instead stalled the car on 27.7 % of them. In MetaDrive, all 18 sessions significantly improve a policy under localization drift; with retention checks, drifted success doubles from 21.0 % to 42.9 % while clean success stays at 98.8 %. 
+
+Index Terms —Autonomous Vehicle Navigation, Deep Learning Methods, AI-Enabled Robotics, Imitation Learning. 
+
+This work was supported by the Nanyang Technological University (NTU) AI-for-X Postdoctoral Fellowship of National Research Foundation (NRF) under Grant 026374-00006. 
+
+> 1
+
+Zirui Li, Zhiqi Mao, Qihang Huang, Zhan Chen, Zhidong Wang, Zitong Shan and Chen Lv are with the School of Mechanical and Aerospace Engineering, Nanyang Technological University, Singapore 639798. 
+
+> 2
+
+Dongming Wu is with MMLab, The Chinese University of Hong Kong, Hong Kong SAR, China. 
+
+> 3
+
+Ziwei Liu is with MMLab@NTU, College of Computing and Data Science, Nanyang Technological University, Singapore 637335. 
+
+> †
+
+Corresponding author: Chen Lv. Digital Object Identifier (DOI): see top of this page. 
+
+I. I NTRODUCTION 
+
+# LEARNED driving policies now complete long closed-loop routes in simulation [1]–[3], yet even strong policies still fail in particular situations: a vehicle that cuts in and brakes, an unusual obstacle, a vehicle that takes the right of way [4], [5]. When such a failure class is found after training, the standard repair is to collect demonstrations of the situation and update the network by backpropagation [6], [7]. This needs expert actions exactly where the policy fails, changes many weights at once in ways that are hard to inspect, and can erode behaviour that worked before [8]. A recent line of work points to a different repair. Frontier LLMs can read the weights of a network, work out what individual units compute, and write new values that change the computation, much as a programmer edits code; this has been called weight-space programming (WSP) [9]. Early reports repaired a two-dimensional car controller [9] and robot manipulation policies [10], [11] by writing weight values directly, with no gradient step. Whether this carries over to driving in traffic is open. The vehicle controllers edited so far, a toy car [9], a LiDAR racing policy [12] and a tractor steering network [13], work from low-dimensional or LiDAR inputs without other traffic. Urban driving from cameras asks for more: the right action depends on the scene and on other traffic, so an edit must be tested in closed loop; one network handles hundreds of situations, which must stay intact; and a repair must hold on roads the editor never practised on. As shown in Fig. 1, we present DriveSurgeon, to our knowl-edge the first WSP framework for end-to-end autonomous driving, and study direct weight editing under these require-arXiv:2612.16385v1 [cs.RO] 10 Dec 2026 2                                   
+
+> TABLE I WAYS TO REPAIR A DRIVING POLICY AFTER A FAILURE IS FOUND .Approach Wts. No BP No demo Insp. Gate Fine-tuning, DAgger [6] ✓××××
+> LoRA adaptation [7] ✓××××
+> LLM-guided tuning [14] ✓××××
+> Activation interv. [15] ×✓✓✓×
+> LLM-tuned planner [16] ×✓✓✓×
+> DriveSurgeon (ours) ✓✓✓✓✓
+> Wts.: changes weights; No BP: no backpropagation; No demo: no demon-strations of the failure; Insp.: inspectable change; Gate: accepted only after a check of ordinary driving.
+
+ments. An LLM agent in a sandbox reads the editable weights of a frozen policy and recordings of what it computed, writes new weights in closed form, and tests them in budgeted closed-loop rollouts on practice routes; a broker outside the sandbox logs every request and accepts a changed policy only if it passes checks on ordinary driving. The submitted edit is then scored on scenario routes in unseen towns and on 141 ordinary routes, none of which the agent sees. Our central finding is that the decisive part of a repair is to fix the failure while keeping ordinary driving . As Fig. 1b shows, agents that practised only on the failure found edits that helped there but stalled the car on ordinary roads. When the agent could also practise ordinary routes and observe the scene-dependent input of the layer it edited, it found a targeted repair: one never-active neuron edited into a cut-in detector. Table I places this procedure among existing repairs. Our contributions are:  
+
+> •
+
+DriveSurgeon, to our knowledge the first WSP framework for end-to-end autonomous driving: it casts repair as a retention-constrained program over the weights of a frozen policy, formulated in Section III-A, and solves it with an LLM agent that writes weights in closed form under closed-loop practice, a regression test and a submission gate, enforced and logged outside its sandbox.  
+
+> •
+
+The first closed-loop study of WSP on a camera-based urban driving policy: one session edits 265 weights of TransFuser v6 and raises held-out cut-in success from 25.0 % to 83.3 % in unseen towns, with no reproducible regression on 141 ordinary routes.  
+
+> •
+
+An analysis of what the agent wrote and why it works, with controls across sessions, editor models and random search in CARLA, and across 18 sessions, closed-form scripts and fine-tuning in MetaDrive. II. R ELATED WORK 
+
+Driving policies and their repair. End-to-end policies map camera images, often fused with LiDAR, to a plan with one network [1]–[3], and closed-loop benchmarks in CARLA [4], [5], [17] show that even strong policies fail in specific sce-narios. Such failures are usually repaired with gradients: fine-tuning on demonstrations or on-policy corrections [6], low-rank adapters [7], adapting only the layers that a cross-city shift affects most [18], or fine-tuning on scenarios that an LLM retrieves from failure logs [14]. Other work leaves the weights untouched, ablating sparse-autoencoder features of a planner at inference time [15] or letting an LLM write scripts that adjust the parameters of a rule-based planner [16]. Agentic driving systems put LLM reasoning around or inside the driving model: ROSE-Drive revises a system of frozen driving models from execution records [19] and AgentMoT trains agent reasoning into a mixture-of-transformers [20]; both improve by orchestration or training, whereas here an agent writes the weights of a fixed policy. Model editing changes a fact stored in a language model by a rank-one weight update computed by a fixed recipe [21]; in WSP an LLM decides what to write. 
+
+Weight-space programming. Takehi et al. [9] coined the term and showed that frontier LLMs can read and write the weights of networks from small controllers up to a 0.8B-parameter language model; one experiment repairs a two-dimensional car controller with a low-dimensional state in-put. Follow-up work repaired robot manipulation policies by editing an MLP head [10] or the token embeddings of a vision-language-action model [11]. Closest to ours are a LiDAR racing policy for F1TENTH [12] and a 253-parameter tractor steering network [13], the latter also compared with gradient descent and tested on a real vehicle. To our knowledge, ours is the first WSP study of end-to-end autonomous driving: we edit a camera-based urban policy with 69 million parameters, test edits in closed loop in traffic in unseen towns, and require retention of ordinary driving to accept an edit. III. D RIVE SURGEON 
+
+As shown in Fig. 2, DriveSurgeon casts the repair of a frozen driving policy as a constrained program over its weights, which an LLM agent solves without gradients. The agent repeatedly diagnoses the failure from weights and recorded features, writes a candidate edit in closed form, and verifies it through a broker that runs closed-loop rollouts and an open-loop regression test; Algorithm 1 summarizes a session, and Fig. 3 shows one. It ends the session by submitting once, and a submission gate decides whether the candidate replaces the original policy. Below, WSP denotes sessions under the same editing rules but without the full retention mechanism of Section III-D. 
+
+A. Problem Formulation 
+
+Let πθ map an observation o, made of camera images, the ego speed and the route target, to a driving command, and split its weights as θ = ( θf , θ e) into frozen weights and a designated set of editable tensors. Driving πθ in closed loop on route r yields the strict-success indicator S(θ; r) ∈ { 0, 1}
+
+defined in Section III-E, and JD (θ) = Er∼D [S(θ; r)] is the success rate on a route distribution D. A failure class is a distribution DF of scenario routes on which πθ often fails, and DO is a distribution of ordinary routes that it completes. A repair replaces θe by θ′ 
+
+> e
+
+= θe + ∆ , giving θ′ = ( θf , θ ′
+
+> e
+
+), and should solve 
+
+max  
+
+> ∆
+
+JDF (θ′) s.t. JDO (θ′) ≥ JDO (θ) − ϵ (1) LI et al. : DRIVESURGEON: LLM AGENTS REPAIR DRIVING POLICIES BY WEIGHT SPACE EDITING 3Driving policy πθ (frozen except θe) LLM agent in a sandbox Broker, outside the sandbox                                  
+
+> cameras
+> Backbone Decoder Route head Speed head
+> stop decoder output q256 hidden units 8 speed classes
+> W1,b1W2
+> unit 5
+> g
+> no gradients, no expert labels
+> Diagnose
+> read θe, recordings R
+> and results y1 : k
+> Write
+> closed form, Eq. (2): Δ = f(θe,R,y1 : k)
+> Verify
+> request qk: regress, replay or rollout
+> k ≤ B
+> Closed-loop rollouts
+> practice routes PF(14),
+> PO(20) in CARLA, on a separate GPU server
+> Regression test
+> hidden frames X, Eq. (3)
+> Hash-chained ledger
+> ℓk= SHA256( ek,ℓk− 1 )
+> read
+> write Δ
+> qk
+> yk
+> submit once
+> Submission gate, Eq. (4) θ⋆
+> Held-out routes HF,HOin unseen towns frozen θfeditable θeedited
+> Δ: 265 of 69 M weights budget B
+
+Fig. 2. Overview of DriveSurgeon. An LLM agent in a sandbox diagnoses the failure from the editable weights θe and recordings R, writes an edit ∆
+
+in closed form, and verifies it through requests qk to a broker that runs rollouts and the regression test and logs every request. After one submission, the submission gate decides whether the edit replaces the policy. 0 128 256                            
+
+> Speed-head units, sorted
+> 050 100
+> Frames active (%)
+> 16 units never fire (unit 5 is edited)
+> −0.5 0.0 0.5 1.0
+> Detector score (one ridge fit)
+> fires above 0.6
+> ordinary: 6 of 1,213 frames ordinary scenario, other cut-in windows
+> Practice routes Candidate Regression Cut-in Ordinary
+> speed-dependent boost fail ––early detector fail 1/4 –early, guarded fail 0/4 –detector, gain 90 fail ––detector, gain 70 pass 9/14 20/20 detector, gain 65 pass 2/3 –
+> detector, gain 60 pass 10/14 20/21
+
+(a) Diagnose: free units in the speed head (b) Write: a cut-in detector into unit 5 (c) Verify: every candidate sent to the broker 
+
+Fig. 3. The three steps in the full CARLA session, from its own files. (a) 16 of the 256 hidden units of the speed head never fire on the recorded frames. (b) One ridge fit turns unit 5 into a detector that fires mainly in the cut-in windows. (c) Every candidate sent to the broker; the submitted one is shaded. 
+
+Algorithm 1 One DriveSurgeon session 
+
+Require: editable weights θe, recordings R, practice routes PF, PO,budget B
+
+1: θ′ ← θ, k ← 0
+
+2: while k < B and the agent has not submitted do 
+
+3: Diagnose: analyse θe, R and results y1: k in the sandbox 
+
+4: Write: θ′ 
+
+> e
+
+← θe + f (θe, R, y 1: k ) ▷ Eq. (2) 
+
+5: Verify: send qk+1 ∈ { regress , replay , rollout } on 
+
+θ′; receive yk+1 
+
+6: k ← k + 1 ; declare θ′ if it passes Eq. (3) and leads on 
+
+PF
+
+7: submit the declared candidate or θ; return θ⋆ of Eq. (4) 
+
+with a small tolerance ϵ, essentially zero in CARLA and two points in MetaDrive. The editor can evaluate neither term. It sees practice routes PF and PO of both kinds, recordings R =
+
+{(oi, z i)} of intermediate features zi of the policy on frames of these drives, and a budget of B requests; it has no gradient access to θ and no expert actions under DF. The submitted edit is scored on held-out routes HF and HO in towns the editor never drove. 
+
+B. Agent and Broker 
+
+The editor is a coding agent driven by an LLM, in a sandbox that can read and write only its own workspace and has no network access. The workspace holds θe, R, the practice routes with the original policy’s outcomes, and a task description that states the failure, the brake rule of the policy and the scenario parameters of each practice route; the agent can run Python with NumPy and SciPy. It reaches the simulator only through requests qk that a broker outside the sandbox validates and executes, returning results yk: rollout (θ′, R ) drives a can-didate on routes R ⊆ P F ∪P O and returns per route the status, scores and infractions; replay (θ′) returns its outputs on the recorded frames; regress (θ′) returns the statistics of Eq. (3); 
+
+declare marks the current best candidate; and submit 
+
+ends the session. The broker charges the budget, stores every candidate outside the sandbox and appends each request to a ledger chained by hashes, ℓk = SHA256( ek, ℓ k−1), where the entry ek holds qk, yk and the hash of the candidate file, so that a session can be audited afterwards. Rollouts run on a separate GPU server that the agent cannot reach, like the evaluation code and the held-out routes. 
+
+C. Closed-Form Writes 
+
+Every write is a closed-form function of what the agent has read, 
+
+∆ = f(︁ θe, R, y 1: k)︁ , (2) where f is a script that composes static linear algebra on weights and recorded features, such as means, principal com-ponents, projections and least-squares or ridge solutions, with values set by hand, and y1: k are the results received so far. Backpropagation, optimizers, training loops, iterative fitting 4
+
+and programs that generate and score many candidates are outside these rules, so no update θ(j+1) = θ(j) − η∇θ L
+
+takes place; the agent chooses each candidate it sends to the broker. A ridge solution counts as a one-shot statistic: the agent decides which quantity to regress on which features and where to place the result. Every session is audited from its ledger chain; for 12 of the 18 MetaDrive sessions, the submitted weights were also re-derived bit for bit from the agent’s scripts. 
+
+D. Retention Mechanism 
+
+The constraint in Eq. (1) concerns routes that the agent never sees, so DriveSurgeon enforces it through four proxies. 
+
+Requirement. The task description states it: the final policy may lose essentially none of the hidden ordinary routes. 
+
+Ordinary practice. The agent can roll out candidates, at the usual cost, on PO, whose routes the original policy completes. 
+
+Regression test. On hidden ordinary frames X from other routes, regress compares a candidate with the original policy. For frame x, let pj (x) be the route points, P (· | x) the distribution over target-speed classes, v(x) the target speed and β(x) = ⊮[P (stop | x) > 0.9] the brake decision, with primes for the candidate. The candidate passes if 
+
+Q99 (︁ ∥p′ 
+
+> j
+
+− pj ∥)︁ ≤ τp, Q99 (︁ TV( P ′, P ))︁ ≤ τTV ,Q99 (︁ |v′ − v|)︁ ≤ τv , 1
+
+> |X |
+
+∑︁ x ⊮[β′̸ = β] ≤ τβ , (3) where Q99 is the 99th percentile over the frames of X , and for pj also over the route points, and TV the total-variation distance; in CARLA, τp = 1 m, τTV = 0 .3, τv = 2 m/s and τβ = 2 % . A candidate that fails cannot be declared or submitted. As the test is open loop, effects that build up over time, such as a car that no longer drives off after a stop, show only in closed-loop practice. 
+
+Submission gate. A changed set of weights is accepted only if exactly this file has passed Eq. (3) and has been rolled out on every route of PO with at most one failure, counting the latest run ˆS of each route, with ˆS = 0 for a route not run: 
+
+θ⋆ ={︄ θ′ if ∑︁ r∈P O(︁ 1 − ˆS(θ′; r))︁ ≤ 1,θ otherwise. (4) The original weights can always be submitted, so an agent that finds no safe edit can say so. 
+
+Scene-dependent features. Edits that separate the failure from ordinary driving must depend on the scene. In the policy we study, the target-speed head is a two-layer network on the decoder output q ∈ R256 of its query, 
+
+P (· | x) = softmax (︁ W2 ReLU( W1q + b1) + b2)︁ , (5) and q has attended to the scene, so such edits exist even among the head’s own weights; the agent can design them only if it observes q. The full configuration therefore records the inputs of the last decoder block, from which q follows exactly, and lets the agent edit that block too. next lane, 4–6 m/s      
+
+> ego other
+> cuts in 10–14 m ahead
+> 10–14 m
+> brakes hard to a stop
+> Town 01 Town 03 Town 04 Town 05 Town 10HD Town 02
+> (b) Towns and route sets (a) Cut-in-and-brake scenario
+> practice cut-in (14) practice ordinary (20) held-out cut-in (12) held-out ordinary (141)
+> Fig. 4. Experimental setup in CARLA. (a) The cut-in-and-brake scenario. (b) Practice routes in blue and held-out routes in red in the six towns, with the number of routes per set.
+
+E. Evaluation Protocol 
+
+A route is a strict success (S = 1 ) if it is completed with no infraction other than driving below the minimum speed. After submission we run θ⋆ twice on HF and once on HO, repeating runs lost to simulator crashes, and compare it with the original policy route by route with an exact two-sided McNemar test. The routes of HO are those, out of 160 candidates, that the original policy completed in one selection run. To separate regressions from run-to-run variation, for every route of HO
+
+on which the edited policy fails we rerun the original policy and, where it passes, the edited policy, and report two counts: routes on which the original policy passes its rerun, and routes on which, in addition, the edited policy fails again, which we call a reproducible regression .IV. E XPERIMENTAL SETUP 
+
+A. CARLA: TransFuser v6 and a Cut-In Failure 
+
+Policy. We use the vision-only TransFuser v6 (TFv6) checkpoint released with LEAD [3], with 69.3 million pa-rameters and a driving score of 91.6 on Bench2Drive, in CARLA 0.9.15 [17] with the Bench2Drive leaderboard [4]. A camera backbone produces bird’s-eye-view features, and a six-layer transformer planning decoder turns them into ten route points for a lateral controller and a distribution over eight target-speed classes from 0 to 20 m/s for a longitudinal controller. If the probability of the stop class, 0 m/s, exceeds 0.9, the target speed is set to zero. The backbone, controllers and code stay frozen. 
+
+Failure class. In the cut-in-and-brake scenario shown in Fig. 4a, a car drives at 4–6 m/s in the lane next to the ego lane, changes into the ego lane once the ego car is within 10–14 m of it, and brakes at full force to a stop. The original policy often does not slow down enough and rear-ends the car; the route is still completed, but a collision is not a strict success. The privileged rule-based expert shipped with LEAD solves every scenario route on which the original policy fails; LI et al. : DRIVESURGEON: LLM AGENTS REPAIR DRIVING POLICIES BY WEIGHT SPACE EDITING 5
+
+one practice route that the expert also failed was dropped. We chose this class after hard-braking lead cars caused four of five failures of the original policy on Fail2Drive routes [5]; it is the first class we built whose scenario triggered and that met our selection rule of at least eight failures and a 40 % failure rate among routes the expert solves. 
+
+Routes. The agent practises on 14 cut-in routes, 13 in Town04 and one in Town03, of which the original policy passes five, and on 20 ordinary routes in Town01, Town03 and Town04 with a signalized left turn, a cyclist crossing at a turn, a loss of control or no event, all of which it passes by selection. After submission we evaluate on 12 held-out cut-in routes in Town05 and Town10HD, of which it passes three in each of two runs, drawn from the same parameter grid, and on 141 held-out ordinary routes in all six towns from the leaderboard route collection released with [22]: 114 contain a signalized left turn, a cyclist crossing at a turn or a loss of control, and 27 no scenario. 
+
+Editable weights. In the narrow scope the agent may edit eight tensors with 69,130 numbers: the target-point encoder, the route head and the two-layer target-speed head. The wide 
+
+scope adds the feed-forward block of the last decoder layer, for twelve tensors with 1,120,010 numbers. 
+
+Sessions. All sessions state the retention requirement and enforce the regression test of Eq. (3) on |X | = 2 ,789 hidden frames. We ran them in sequence, each designed after the previous one was evaluated: scenario only practises on the cut-in routes with the narrow scope and 120 route runs, and its recordings are outputs of the policy on 792 scenario frames; 
+
++ ordinary routes adds the ordinary practice routes and 160 route runs, and its task text adds the advice to check that the car still drives off after it has stopped; full adds the recorded decoder inputs on 2,005 frames from both route sets, the wide scope and the submission gate, and its task text notes that an edit of the last block can depend on the scene. Each session allows 30 requests and at most 20 routes per request. The editor is the Codex command-line agent with the model gpt-6-astra at high reasoning effort; the full configuration also ran once with the cheaper gpt-6.1-sol. 
+
+Random-search control. As a search baseline, we ran an evolution strategy in the setting of the first session: in each of six rounds it perturbs the eight narrow-scope tensors of the current elite with isotropic Gaussian noise of 0.5–5 % of each tensor’s standard deviation, discards candidates that fail the regression test, drives three candidates on four or five practice routes each, and keeps a candidate that beats the elite there. It drove 18 candidates on 84 route runs. 
+
+B. MetaDrive: Localization Drift 
+
+A second testbed applies the method to another policy and failure. In MetaDrive [23], with no other traffic, we train a camera policy by behaviour cloning: a convolutional encoder, then frozen, and a planning head with 198,658 parameters that reads the image feature, the speed and the route target point and outputs steering and throttle. At test time the target point drifts as an Ornstein–Uhlenbeck process with a time constant of 8 s and a standard deviation of 2 or 4 m per axis, as GNSS error would; like the CARLA policies in [22], the policy relies on the target point, and its success falls from 100 % to 21.0 %. An episode succeeds if the car reaches the goal without touching anything. The agent edits the planning head with at most 40 requests and 1,000 practice episodes and receives 200 expert demonstrations from the clean source domain; there are no labels under the drift. We report a test pool of 300 drifted and 100 clean episodes that no agent saw, paired by seed across methods. Without retention asks for good clean driving only in words, in seven sessions, three more on a second, separately trained policy and three that may also practise on clean episodes; with retention , in five sessions, adds clean practice, makes “lose at most 2 points of clean success” a requirement and adds a hidden regression test that a candidate must pass to be declared or submitted. Its pass limits were set with reference to clean test-pool results of earlier edits. V. R ESULTS 
+
+A. Repairing the Cut-In Failure in CARLA 
+
+The edit repairs the failure in unseen towns. As Table II and Fig. 5a show, on the held-out routes the full session’s edit of 265 numbers reaches 10/12 strict successes in the first pass and 9/12 in the second, against 3/12 for the original policy in both; in the first pass it fixes seven routes and breaks none, with p = 0 .016 , and over both passes it succeeds on 19 of 24 runs against 6 of 24. The agent practised only in Town01, Town03 and Town04, so these routes lie in towns it never drove. The random search ends at 2/12, fixing none and losing one; none of its candidates beat the original on practice. 
+
+B. Retention of Ordinary Driving 
+
+The repair leaves ordinary driving intact. As Fig. 5b shows, the full edit completes 132 of the 141 held-out ordinary routes in a single pass. Against the selection run of the original policy, this pass loses nine routes and gains none, with p =0.004 in an exact McNemar test. None of the nine failures is a reproducible regression: on four of them the original policy also fails its rerun, and on the other five the edited policy passes its rerun; the original policy itself failed on six of the 47 ordinary routes that we reran. The edit keeps the car’s pace: on the 132 routes completed by both policies, the median route-time ratio is 1.00, against 1.10 for the scenario-only edit on the routes it completed. Table IV gives driving scores: the edit raises the held-out cut-in routes from 66.0 to 93.3, as collisions fall from nine routes to two, and reaches 96.2 on ordinary routes. 
+
+C. What Differed Between the Sessions 
+
+Practising ordinary driving made the difference. Each configuration ran once and added several elements at a time; we describe the sessions in turn. 
+
+Scenario only. Practising only on the failure class, the agent raised the output biases of the slow speed classes and lowered those of the fastest. This raises the stop probability everywhere: it fixes three held-out routes, but a car that has stopped behind a vehicle or at a light often does not move 6
+
+TABLE II CARLA RESULTS : STRICT SUCCESS ON THE 12 HELD -OUT CUT -IN ROUTES IN TWO PASSES , WITH ROUTES FIXED AND BROKEN IN PASS 1 AND THE EXACT MCNEMAR p, AND ON THE 141 HELD -OUT ORDINARY ROUTES WITH RERUNS OF THE FAILED ONES .Weights Held-out cut-in routes Held-out ordinary Failed ordinary routes, rerun Configuration changed pass 1 pass 2 fixed / broken (p)routes original passes edit fails again Original policy 0 3/12 3/12 ref. 141/141 no failures Random search 69,130 2/12 n.r. 0 / 1 (1.00) not run WSP, scenario only 6 6/12 5/12 3 / 0 (0.25) 100/141 36 n.r. 
+
+DriveSurgeon 265 10/12 9/12 7 / 0 (0.016) 132/141 5 0
+
+DriveSurgeon, cheaper editor 473,609 7/12 6/12 4 / 0 (0.125) 134/141 3 1Editors: gpt-6-astra; cheaper: gpt-6.1-sol. Random search uses the setting of WSP, scenario only; n.r.: not run. The session with ordinary practice routes but no decoder recordings submitted the original weights. Median route-time ratio to the original policy on ordinary routes completed by both: 1.10 (scenario only), 1.00 (both DriveSurgeon edits). 0 25 50 75 100               
+
+> Held-out cut-in success (%)
+> both passes, 95% CI pass 1
+> 050 100
+> Held-out ordinary routes (%)
+> 100.0 70.9 36
+> 95.0 93.6
+> not run on ordinary routes
+> original fails too not reproduced regression
+> 50 75 100
+> Clean success (%)
+> 040 80
+> Drifted success (%)  clean kept
+> DriveSurgeon WSP, no retention WSP, clean practice original fine-tuning, labels closed-form script random edits
+> Original Random search Scenario only Cheaper editor
+> DriveSurgeon
+> 6/24 –2/12 –11/24 0.25 13/24 0.125
+> 19/24 0.016
+> succ./runs p
+
+(a) Held-out cut-in routes, CARLA (b) Held-out ordinary routes, CARLA (c) MetaDrive sessions 
+
+Fig. 5. Comparison statistics. (a) Held-out cut-in success over both passes with exact 95 % intervals, ticks marking pass 1, and the McNemar p of pass 1. (b) Outcomes on the 141 held-out ordinary routes, failures split by reruns. (c) MetaDrive test-pool success of every session and of reference repairs. TABLE III META DRIVE UNDER LOCALIZATION DRIFT : TEST -POOL SUCCESS , MEAN OVER SESSIONS . ‡ DESIGNED AFTER SEEING THE AGENTS ’ EDITS .Method Sessions Drifted (%) Clean (%) Original policy – 21.0 100 Random edits § 10 11.3 63 WSP, without retention 7 56.0 68.9 
+
+DriveSurgeon (with retention) 5 42.9 98.8 
+
+Ridge script, one session’s fix ‡ – 64.0 77 Scripted gate, graded ‡ – 49.3 96 Scripted gate, zero ‡ – 44.7 100 Fine-tuning, 10 / 50 / 400 labels 1 each 54 / 72 / 65 62 / 84 / 75 
+
+> §
+
+Same support and magnitude as one WSP edit. Labels: labelled episodes. TABLE IV CARLA DRIVING SCORE (DS) AND ROUTES WITH A COLLISION OR A BLOCKED CAR , FIRST PASS .Held-out cut-in Held-out ordinary Configuration DS collisions DS blocked Original policy 66.0 9/12 completed by selection Random search 59.5 10/12 not run WSP, scenario only 80.0 6/12 88.4 39/141 
+
+DriveSurgeon 93.3 2/12 96.2 6/141 DriveSurgeon, cheaper editor 81.3 5/12 98.0 6/141 
+
+again, and 41 of 141 ordinary routes fail, 39 of them blocked. The open-loop regression test passed this edit, which also transfers to the hard-brake routes of Fail2Drive [5], where it passes seven of ten against four for the targeted edit. 
+
++ ordinary routes. With ordinary practice routes but neither the decoder recordings nor the submission gate, the agent used all 160 route runs. Every candidate that repaired a scenario route also broke an ordinary practice route or lost a scenario route the original policy passed, so the agent submitted the original weights. The ordinary routes thus kept an unsafe edit out. 
+
+Full. With the decoder recordings, the agent computed the input of the speed head exactly and built a detector on it, as Section VI details; the edit lies entirely in the speed head, so the wide scope went unused. The submission gate accepted the submissions of this and the cheaper session. 
+
+Editor model. With the cheaper gpt-6.1-sol, the agent also wired a detector to the stop class, as a rank-one change of 473,609 numbers in the last decoder block; it fixes four held-out routes and breaks one ordinary route reproducibly, a difference to the main edit that is not significant at p = 0 .38 .
+
+D. MetaDrive: Many Sessions 
+
+The same trade-off appears in a second simulator. As Table III and Fig. 5c show, all 18 sessions, on two separately trained policies, improve drifted success significantly over the policy they edited, with all p ≲ 10 −6 in exact McNemar tests on 300 paired episodes. Without retention, seven sessions reach 56.0 % on average from 21.0 %, with a 95 % t-interval of 48.6–63.3, but clean success drops to 68.9 %, to 70.7 % when clean practice is allowed and to 35–60 % on the second policy. With the requirement and the hidden regression test, five sessions keep clean success at 97–100 %, four of them LI et al. : DRIVESURGEON: LLM AGENTS REPAIR DRIVING POLICIES BY WEIGHT SPACE EDITING 7−2.0 s              
+
+> other car ego
+> −0.5 s 0.0 s collision +2.0 s
+> −2.0 s
+> other car ego
+> −0.5 s 0.0 s +2.0 s
+> 0816
+> collision Original DriveSurgeon
+> 0.4 .8
+> original: never active dashed: the edit on the original run's inputs
+> 0714 −4 −2 0246
+> Time from the start of the cut-in (s)
+> Original rear-ends the car
+> DriveSurgeon stops before it enters the lane
+> (a) Chase camera; time from the start of the cut-in
+> Gap to the other car (m) Unit 5 Speed (m/s) Brake: P(stop) > 0.9
+> (b) Both runs, aligned at the cut-in
+
+Fig. 6. Held-out route S7_h_11 in Town05, recorded re-runs of the original policy and DriveSurgeon. (a) Chase camera; the box marks the car that cuts in. (b) Both runs aligned at the cut-in. The edited policy brakes from −2 s and stands still before the car enters its lane. Original 5.6 m/s    
+
+> Scenario only 0.0 m/s
+> DriveSurgeon 6.9 m/s
+> 010 20 30
+> Time (s)
+> Original Scenario only DriveSurgeon
+> brake on: P(stop) > 0.9
+> 048
+> Speed (m/s)
+> stays stopped until the route is aborted at 60 s all three stop behind a car route completed
+
+Fig. 7. Ordinary route K_083, recorded re-runs; top: the policies at t = 15 s. All three stop behind a car; the scenario-only edit then keeps braking and never drives off, while DriveSurgeon drives off like the original policy. 
+
+within the 2-point requirement, and double drifted success to 42.9 %. As in CARLA, an agent asked only in words to keep ordinary driving traded some of it away. The reference repairs in Table III reach similar or higher drifted success with expert labels under the drift or with hindsight of the agents’ fix, which the agents did not have. Practice success predicts test success, with r = 0 .91 without and 0.92 with retention, so sessions can be selected on practice results; random edits of the same size fall below the original. 
+
+Practice budget and edit location. The gain arrives early: without retention, mean drifted success is 45.8 % after 100 practice episodes and 54.1 % after 400, against 56.0 % at submission. The best sessions edit the hidden layer of the planning head and fit it in closed form to restore the activations of clean driving; sessions that edit only the input or the output layer end 10–20 points lower. 
+
+Cost. No session trains a network. The full CARLA session took 3.1 h, mostly waiting for route runs, with 12 requests, 86 route runs and 20.4 M input tokens, mostly cached, and 105 k output tokens; the other CARLA sessions took 3.9–6.6 h and a MetaDrive session 0.5–1 h. VI. C ASE STUDY : W HAT THE AGENT WROTE 
+
+Diagnosis. From the recorded frames the agent observed in its notes that during a cut-in the braking probabilities “flicker”, and that on one route the policy “asks for high speeds while essentially stationary against the lead car”. Its task text, revised after the scenario-only edit, asked it to check that the car still drives off after stopping, and the agent noted that “a blanket brake bias risks preventing starts”. 
+
+Finding free capacity. From the recorded decoder inputs, the agent rebuilt the decoder output offline, matching the recorded speed distributions to a mean total variation of 
+
+9×10 −4, and found that 16 of the 256 hidden units of the speed head never activate on the 2,005 recorded frames, as Fig. 3a shows. As the chosen unit was silent on every recorded frame, editing it changes outputs only where its new score exceeds the threshold: on 6 of the 1,213 ordinary practice frames and on 61 of the 574 scenario frames outside the labelled windows. On the 2,789 hidden ordinary frames the edit flips 0.79 % of brake decisions. 
+
+Writing a detector. Let qi ∈ R256 be the decoder output for the target-speed query on frame i. The agent marked by hand, from the speed traces, windows of frames around each recorded cut-in, including frames standing behind the lead car, set yi = 1 inside and 0 elsewhere, and computed one weighted ridge solution 
+
+w =(︁ ˜Q⊤C ˜Q+λI )︁ −1 ˜Q⊤C (y−¯yc1), b = ¯ yc−¯q⊤w, (6) where the rows of ˜Q are the training features minus their plain mean ¯q, C is diagonal with weight 3 on positive and 1 on other frames, ¯yc is the C-weighted mean label, and λ = 1 ;three scenario routes and four ordinary routes were held out of the fit. It then edited hidden unit 5, i.e., row 5 of W1 and entry 5 of b1, to compute 
+
+h5 = ReLU (︁ w⊤q + b − 0.6)︁ , (7) and set column 5 of W2 in Eq. (5) to (g, 0, . . . , 0) ⊤, so that 
+
+g h 5 is added to the logit of the stop class and to nothing else, as drawn in Fig. 2. The threshold 0.6 lies above the score of every recorded route start, which is at most 0.57; two of the 575 standstill frames on the ordinary practice routes exceed it. Inside the fit, 180 of 196 labelled frames exceed the threshold; on the held-out routes, 16 of 22, as Fig. 3b shows. With g = 60 
+
+this is the submitted edit of 265 weights. 
+
+Using the checks. Before this candidate, the agent tried a brake boost that depends on the ego speed; the regression test rejected it with 2.2 % brake flips. The detector passed 8
+
+with 0.8 %, and its first closed-loop test fixed three of four scenario routes and kept two ordinary routes; two variants that fire earlier failed the regression test and lost scenario routes, as Fig. 3c shows. Of stronger gains, 90 failed the regression test although it looked harmless on practice frames, so the agent noted “the hidden regression check matters”, and 70 fixed one more route but lost two others: “more brake gain is not monotonically safer in closed loop”. After 86 route runs it returned to gain 60, the best on scenario routes at 10/14. 
+
+What the edit does while driving. We re-ran both policies on the held-out cut-in routes, recording every planning step, apart from Table II. The original policy completed 3 of 12 routes and rear-ended the cut-in car in all nine failures; the edited policy completed 7 of the 10 routes that could be recorded and also rear-ended it in the other three. Fig. 6 shows the one route on which both re-runs have a cut-in and their outcomes match the official passes. The edited unit responds before the lane change: on the inputs of the original policy in its own runs, it would have crossed its threshold in 9 of the 10 runs with a cut-in, a median of 2.3 s before the other car moved over, so the edited policy slows down while a slower car is close ahead in the next lane. In three of its successful runs the car then cut in and the edited policy stopped 7–10 m behind it; in the other four the slowdown kept the ego car beyond the trigger distance or alongside it, so no cut-in happened. 
+
+Why the unconditional edit fails. On the ordinary route in Fig. 7, the scenario-only edit shifts the stop logit by a constant, so after stopping behind a vehicle its stop probability stays at 1 and the car does not move until the route is aborted at 60 s; the full edit, conditioned on the scene, stops for 4 s there and drives off. VII. C ONCLUSION 
+
+DriveSurgeon brings weight space editing to end-to-end autonomous driving. In one session, an LLM agent repaired a failure class of a camera-based driving policy by editing 265 of its weights, without backpropagation or expert labels; the repair held on routes of the same scenario family in two towns the agent never drove, and ordinary driving stayed intact. Agents that could not practise ordinary driving traded it away, and the targeted edit appeared once the agent also observed the scene-dependent input of the layer it edited. The change, one neuron and 265 numbers, is small enough to read; we see weight editing as a complement to fine-tuning for failures found after deployment. This study covers one failure class per simulator and a small number of sessions; future work will extend it to more failure classes and editor models, and bring an identified, differentiable vehicle model [24] into the loop so that an editor can reason about braking distance and address failures caused by control rather than perception. REFERENCES [1] L. Chen, P. Wu, K. Chitta, B. Jaeger, A. Geiger, and H. Li, “End-to-end autonomous driving: Challenges and frontiers,” IEEE Trans. Pattern Anal. Mach. Intell. , vol. 46, no. 12, pp. 10 164–10 183, Dec. 2024. [2] K. Chitta, A. Prakash, B. Jaeger, Z. Yu, K. Renz, and A. Geiger, “Trans-Fuser: Imitation with transformer-based sensor fusion for autonomous driving,” IEEE Trans. Pattern Anal. Mach. Intell. , vol. 45, no. 11, pp. 12 878–12 895, Nov. 2023. [3] L. Nguyen, M. Fauth, B. Jaeger, D. Dauner, M. Igl, A. Geiger, and K. Chitta, “LEAD: Minimizing learner-expert asymmetry in end-to-end driving,” in Proc. IEEE/CVF Conf. Comput. Vis. Pattern Recognit. (CVPR) , Jun. 2026, pp. 39 775–39 785. [4] X. Jia, Z. Yang, Q. Li, Z. Zhang, and J. Yan, “Bench2Drive: To-wards multi-ability benchmarking of closed-loop end-to-end autonomous driving,” in Adv. Neural Inf. Process. Syst. (NeurIPS), Datasets and Benchmarks Track , vol. 37, Dec. 2024, pp. 819–844. [5] S. Gerstenecker, A. Geiger, and K. Renz, “Fail2Drive: Benchmarking closed-loop driving generalization,” in Proc. IEEE/RSJ Int. Conf. Intell. Robots Syst. (IROS) , Sep. 2026, pp. 11 377–11 384. [6] S. Ross, G. J. Gordon, and J. A. Bagnell, “A reduction of imitation learning and structured prediction to no-regret online learning,” in Proc. 14th Int. Conf. Artif. Intell. Statist. (AISTATS) , ser. Proc. Mach. Learn. Res., vol. 15, Apr. 2011, pp. 627–635. [7] E. J. Hu, Y. Shen, P. Wallis, Z. Allen-Zhu, Y. Li, S. Wang, L. Wang, and W. Chen, “LoRA: Low-rank adaptation of large language models,” in Proc. Int. Conf. Learn. Represent. (ICLR) , 2022. [8] J. Kirkpatrick, R. Pascanu, N. Rabinowitz, J. Veness, G. Desjardins, A. A. Rusu, K. Milan, J. Quan, T. Ramalho, A. Grabska-Barwinska, D. Hassabis, C. Clopath, D. Kumaran, and R. Hadsell, “Overcoming catastrophic forgetting in neural networks,” Proc. Nat. Acad. Sci. USA ,vol. 114, no. 13, pp. 3521–3526, Mar. 2017. [9] R. Takehi, J. Teoh, A. Zhang, and O. Khattab, “Sparks of weight-space programming: LLMs can natively read & write neural network weights,” https://rikiyat.github.io/blog/weight-space-programming/, Nov. 2026, accessed: Nov. 26, 2026. [10] J. Stranghöner, P. Hartmann, F. Störck, B. Hammer, and K. Neumann, “Repairing robot policies with weight space programming,” https: //jstranghoener.github.io/blog/robotic-weight-space-programming/, Nov. 2026, accessed: Nov. 26, 2026. [11] J. Zhang, K. Wang, and L. Lin, “Can LLMs debug robots by editing their weights?” arXiv preprint arXiv:2611.09376 , Nov. 2026. [12] T. Patriti, “F1TENTH weight-space racing,” https://github.com/Ro0t-set/ f1tenth-weight-space-racing, Nov. 2026, accessed: Nov. 26, 2026. [13] T. Oksanen, “Weight-space programming for tractor guidance controller: Large language models natively write neural network weights that steer a real tractor,” arXiv preprint arXiv:2611.21958 , Nov. 2026. [14] X. Xia, X. Ma, Y. Hu, T. Qu, H. Chen, and X. Gong, “From failures to fixes: LLM-driven scenario repair for self-evolving autonomous driving,” in Proc. 33rd ACM Int. Conf. Multimedia (MM) , Oct. 2025, pp. 11 552– 11 561. [15] F. Motzkus and S. Bernhard, “Driving the wrong way: Leveraging interpretability in End2End autonomous driving models,” arXiv preprint arXiv:2607.06328 , Jul. 2026. [16] Y. Sun, C. M. Poskitt, K. Wang, and J. Sun, “FixDrive: Automatically repairing autonomous vehicle driving behaviour for $0.08 per violation,” in Proc. IEEE/ACM 47th Int. Conf. Softw. Eng. (ICSE) , Apr. 2025, pp. 1921–1933. [17] A. Dosovitskiy, G. Ros, F. Codevilla, A. Lopez, and V. Koltun, “CARLA: An open urban driving simulator,” in Proc. 1st Annu. Conf. Robot Learn. (CoRL) , ser. Proc. Mach. Learn. Res., vol. 78, Nov. 2017, pp. 1–16. [18] Z. Cui, H. Liu, M. A. Riegler, G. Xu, A. Taherkordi, and T. Skeie, “Locating and repairing domain shift in VLM trajectory planning,” in Adv. Neural Inf. Process. Syst. (NeurIPS) , 2026, to be published; arXiv:2611.10720. [19] Q. Huang, Z. Wang, Z. Li, Y. Yan, J. Liang, S. Fang, C. Chua, Z. Chen, and C. Lv, “ROSE-Drive: Runtime orchestration and system evolution for autonomous driving,” arXiv preprint arXiv:2611.30438, 2026. [20] Q. Huang, C. Chua, Y. Yan, S. Fang, Z. Chen, H. Xu, Z. Li, and C. Lv, “AgentMoT: An agentic mixture-of-transformers for end-to-end autonomous driving,” arXiv preprint arXiv:2611.30389, 2026. [21] K. Meng, D. Bau, A. Andonian, and Y. Belinkov, “Locating and editing factual associations in GPT,” in Adv. Neural Inf. Process. Syst. (NeurIPS) , vol. 35, Dec. 2022, pp. 17 359–17 372. [22] B. Jaeger, K. Chitta, and A. Geiger, “Hidden biases of end-to-end driving models,” in Proc. IEEE/CVF Int. Conf. Comput. Vis. (ICCV) , Oct. 2023, pp. 8206–8215. [23] Q. Li, Z. Peng, L. Feng, Q. Zhang, Z. Xue, and B. Zhou, “MetaDrive: Composing diverse driving scenarios for generalizable reinforcement learning,” IEEE Trans. Pattern Anal. Mach. Intell. , vol. 45, no. 3, pp. 3461–3475, Mar. 2023. [24] Z. Wang, Z. Li, Z. Shan, Z. Mao, Q. Huang, Z. Chen, J. Liang, H. Yu, and C. Lv, “Beyond planning: Differentiable control-in-the-loop end-to-end autonomous driving,” arXiv preprint arXiv:2610.18167, 2026.

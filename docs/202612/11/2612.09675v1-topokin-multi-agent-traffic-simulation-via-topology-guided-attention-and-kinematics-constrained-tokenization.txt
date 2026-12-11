@@ -1,0 +1,1661 @@
+1
+TopoKin: Multi-agent traffic simulation via
+topology-guided attention and kinematics-constrained
+tokenization
+Shiyu Fang, Haotian Shi, Zirui Li, Qihang Huang, Zhan Chen, Yuhao Yang,
+Jie Sun, Peng Hang, Guoyang Qin, Chen Lv, and Jian Sun
+Abstract—Multi-agent traffic simulation (MATS) transforms
+recorded driving data into interactive closed-loop environments,
+enabling scalable training and evaluation of autonomous driving
+systems. Recent methods increasingly adopt tokenized autore-
+gressive generation for MATS, but two limitations still constrain
+simulation realism: a finite vocabulary optimized for average
+reconstruction error over-allocates capacity to frequent maneuvers
+and under-represents rare, safety-critical ones; and inter-agent
+attention based on Euclidean proximity misses coordination de-
+pendencies imposed by road topology. To address these limitations,
+we propose TopoKin, a unified framework that augments existing
+autoregressive simulators with two complementary refinements
+while preserving their backbone architectures and original
+next-token training objectives. First, the motion-vocabulary
+refinement redistributes vocabulary capacity from frequent low-
+error maneuvers toward rare high-error ones through symmetry
+augmentation, shape-based compression, and kinematic filtering.
+Second, the topology refinement replaces distance-based agent
+pairing with conflict-aware attention derived from downstream
+lane connectivity. By incorporating these two refinements, TopoKin
+achieves a 1.0% relative gain in the Realism Meta Metric (RMM)
+and a 10.4% reduction in minimum average displacement error
+(minADE) over SMART on the Waymo Open Motion Dataset, with
+a 19.4% reduction in the most challenging scenes. Ablation studies
+support the complementary benefits of the two refinements, while
+transfer to CATK and TrafficBots and zero-shot evaluation on
+four additional datasets provide further evidence of applicability
+across models and domains.
+Index Terms—Multi-agent traffic simulation, Tokenized au-
+toregressive modeling, Traffic-domain priors, Conflict topology,
+Motion vocabulary
+I. INTRODUCTION
+Autonomous driving has long been trained and validated
+using open-loop replay, in which the vehicle under test is driven
+through a recorded scene while every other agent follows
+a preset trajectory without reacting [1], [2]. Replay offers
+clear benefits: data can be collected abundantly from the real
+world or through simulation, and it scales the development of
+perception, prediction, and planning systems [2], [3]. However,
+This work was supported in part by the Interdisciplinary Disciplines Break-
+through Plan of the Ministry of Education of China (No.JYB2025XDXM123),
+the National Natural Science Foundation of China (52125208, 52302502).
+Shiyu Fang, Haotian Shi, Yuhao Yang, Jie Sun, Peng Hang, Guoyang Qin,
+and Jian Sun are with the Key Laboratory of Road and Traffic Engineering of
+the State, Ministry of Education, Tongji University, Shanghai, 201804, China.
+Shiyu Fang, Zirui Li, Qihang Huang, Zhan Chen, and Chen Lv are with the
+School of Mechanical and Aerospace Engineering, Nanyang Technological
+University, 639798, Singapore.
+Corresponding author: Guoyang Qin (e-mail: 2015qgy@tongji.edu.cn).
+replay differs from deployment, where agents continuously
+respond to one another. By decoupling the vehicle from this
+mutual influence, replay removes the interactions, feedback,
+and cascading effects that govern safety at scale [1], [4]. It
+therefore cannot establish AVs’ performance among reactive
+agents. Multi-agent traffic simulation (MATS), which generates
+reactive traffic rather than replaying it, is therefore needed
+[1], [2], [5], [6].
+However, building MATS is far from easy. Conventional
+simulators are already reactive: rule-based agents accelerate,
+yield, and brake in response to one another [1]. Yet these
+simulators are unrealistic in two ways. First, their behavior
+is hand-specified rather than learned, so they handle the rare,
+context-dependent behaviors that determine safety poorly [1],
+[4]. Second, their interactions are predefined, so the resulting
+dynamics reflect what the designer anticipated rather than what
+emerges from the agents [7]. MATS must instead learn behavior
+from real data and allow interactions to emerge [1], [4], [8],
+[9]. This is difficult because each agent’s future may depend
+on the behaviors of other agents: behaviors must be generated
+jointly, while errors in one agent’s prediction propagate to
+others and compound throughout the rollout
+[1], [2], [10],
+[11]. Realism must hold not only marginally but also jointly,
+and achieving this alongside long-horizon consistency at scale
+poses substantial challenges [2].
+Tokenized autoregressive simulation (TAS) has emerged as
+a scalable approach to MATS [12], [13]. It represents short-
+horizon motion segments as tokens from a finite vocabulary and
+generates multi-agent trajectories by successively predicting
+each agent’s next token conditioned on the evolving scene [12],
+[14], [15]. This formulation supports the generation of diverse,
+interacting behaviors through discrete sequence modeling.
+However, realistic traffic simulation also requires coverage of
+long-tail behaviors relevant to autonomous driving evaluation
+and coordinated motion among agents throughout rollout. These
+requirements raise two challenges.
+a) Covering long-tail behaviors within a finite vocabulary.
+Long-tail traffic scenarios are important for evaluating
+autonomous driving safety and robustness, yet their
+key behaviors are infrequent in driving data. Motion
+variants needed for these behaviors are underrepresented
+in data-driven vocabularies, restricting motion choices
+and potentially causing accumulated deviations and
+implausible rollouts. The challenge is to retain these
+alternatives within a finite vocabulary while accurately
+arXiv:2612.09675v1  [cs.RO]  6 Dec 2026
+
+
+2
+representing common motions. This is not merely a data
+imbalance issue: a vocabulary optimized for average re-
+construction error systematically allocates most capacity
+to frequent low-error maneuvers, leaving rare high-error
+behaviors under-represented exactly where simulation
+fidelity matters most for safety.
+b) Modeling inter-agent influence for coordinated mo-
+tion. MATS requires modeling inter-agent influence to
+generate coordinated behavior [1], [7]. Existing methods
+commonly select agents for information exchange based
+on Euclidean distance [10], [12], which can overlook
+dependencies imposed by road connectivity and potential
+path conflicts [16], [17]. Distant agents may still need to
+coordinate at downstream merging or crossing regions.
+Omitting these relations can leave agents insufficiently
+responsive to one another, reducing interaction realism.
+To address these challenges, we propose TopoKin, which
+incorporates a motion prior and a topology prior into TAS. The
+motion prior refines a finite vocabulary to improve maneuver
+coverage while screening type-inconsistent primitives. The
+topology prior identifies potential conflicts among agents’
+reachable downstream lanes and supplements proximity-based
+relations with the corresponding agent pairs. Together, they
+broaden the motion alternatives available to each agent and the
+interaction information used to choose among them, supporting
+plausible motion and multi-agent coordination. We evaluate
+TopoKin on the Waymo Open Motion Dataset (WOMD) [2],
+[18] and conduct zero-shot evaluation on four additional
+datasets. Our contributions are summarized as follows:
+a) A motion-vocabulary refinement that redistributes ca-
+pacity within a fixed-size vocabulary: by elevating
+the representation of rare maneuvers and consolidating
+redundant frequent ones, it reduces reconstruction error
+in safety-critical scenarios at the cost of minor increases
+in common maneuvers.
+b) A conflict-topology attention that replaces distance-
+based agent pairing with road-connectivity-based pairing,
+capturing coordination requirements that arise from
+downstream lane conflicts rather than spatial closeness
+alone.
+c) An empirical evaluation demonstrating complementary
+and transferable gains, with cross-backbone and zero-shot
+experiments showing that both refinements generalize
+beyond the base setting.
+The paper is organized as follows. Section II reviews
+the related literature. Section III formulates tokenized multi-
+agent traffic simulation. Section IV presents TopoKin and its
+two traffic-domain priors. Section V reports the experimental
+evaluation, and Section VI concludes the paper and outlines
+future work.
+II. RELATED WORK
+A. Generative multi-agent traffic simulation
+Generative MATS learns traffic behavior from driving logs to
+simulate agents that respond to evolving scenes, providing an
+interactive alternative to fixed trajectory replay [1], [4]. Existing
+approaches learn state transitions, behavior distributions, or
+hierarchical driving policies from observed traffic episodes [4],
+[19]. TrafficSim uses a latent-variable model to represent multi-
+agent behavior [1], while TrafficBots conditions motion on
+destinations and latent behavioral styles to generate diverse
+traffic behaviors [8]. Conditional diffusion models generate
+future trajectories through iterative denoising, with conditioning
+or inference-time guidance allowing the generated behavior
+to be adjusted [20]–[24]. More recent work explores masked
+reconstruction of noisy motion sequences to support traffic
+generation under different conditioning settings [25].
+B. Tokenized autoregressive traffic simulation
+TAS represents continuous motion as discrete motion tokens
+and generates trajectories by predicting subsequent tokens [14],
+[15]. MotionLM formulates multi-agent forecasting as language
+modeling, capturing dependencies among agents’ future mo-
+tions through autoregressive generation [14]. SMART further
+discretizes motion and map information and uses next-token
+prediction for scalable multi-agent simulation [12]. Related
+work improves trajectory discretization and closed-loop train-
+ing, respectively refining motion representation and adapting
+policies to states encountered during their own rollouts [10],
+[15]. Alongside advances in model architecture and training,
+vocabulary coverage and the information exchanged among
+agents remain important for traffic simulation.
+For motion coverage, methods based on motion-segment
+vocabularies select a finite set of representative motions from
+observations to approximate continuous trajectories with low
+discretization error [12], [15]. Vocabulary quality also involves
+a trade-off between coverage and utilization. Recent tokenizer
+research identifies insufficient coverage and noise sensitivity in
+data-driven vocabularies, whereas broader rule-based coverage
+can introduce poorly utilized tokens [26]. TrajTok addresses
+this trade-off by combining rule-based vocabulary candidates
+with data-driven filtering and selection, highlighting the role
+of vocabulary design in behavior generation [26]. Meanwhile,
+studies of long-tail scenario generation highlight the value
+of infrequent, challenging traffic situations for evaluating
+and improving autonomous driving systems [22], [27]. This
+motivates examining whether a finite vocabulary preserves the
+motion variants needed across different scenarios, including
+those that occur infrequently but matter for simulation. Average
+reconstruction accuracy alone does not establish whether these
+alternatives are adequately represented; vocabulary evaluation
+should also consider the available motion choices.
+Inter-agent behavioral dependencies are another considera-
+tion. Interactive forecasting and simulation studies explicitly
+infer agent relations to generate mutually consistent and respon-
+sive motions [7], [17]. Relation-based approaches distinguish
+agents that influence an interaction from those that respond,
+and condition motion generation on these dependencies [7],
+[17]. Road structure has also been incorporated through lane
+graphs and agent–map feature fusion to capture dependencies
+along the road network [16], [28], [29]. However, encoding
+map information does not necessarily determine which agents
+exchange information. SMART, for example, incorporates map
+context while using a distance threshold to define agent–
+agent attention neighborhoods [12]. On a structured road
+
+
+3
+network, agents outside a spatial neighborhood may still require
+coordination where their downstream paths merge or cross.
+These potential dependencies may therefore be omitted from
+direct attention connections despite the availability of map
+features.
+TAS therefore needs to account for both the coverage of
+infrequent but important motions within a finite vocabulary
+and potential interactions beyond spatial neighborhoods.
+III. PROBLEM DESCRIPTION AND PRELIMINARIES
+In this section, we formulate the multi-agent traffic simu-
+lation problem and review how TAS represents motion and
+conditions token generation on agent relations. These definitions
+provide the basis for the motion and topology priors introduced
+in Sec. IV.
+A. Problem description
+We consider multi-agent traffic simulation in a driving scene
+with N dynamic agents and a high-definition map M. For
+each agent i ∈{1, . . . , N}, the observed history is denoted as
+Xi = {x−H+1
+i
+, . . . , x0
+i }, where H is the number of observed
+timesteps and xt
+i represents the dynamic state of agent i at
+time t, such as position, heading, and velocity. The semantic
+type of agent i is denoted by ci. The goal is to generate future
+trajectories Yi = {y1
+i , . . . , yT
+i } for all agents over a horizon
+of T timesteps, conditioned on the observed histories and the
+map.
+Trajectory prediction is commonly evaluated against recorded
+futures in a fixed scene [30]–[32]. In contrast, traffic simulation
+aims to model the joint future distribution of all agents:
+p∗(Y1:N | X1:N, M),
+(1)
+where X1:N = {X1, . . . , XN} and Y1:N = {Y1, . . . , YN}.
+This joint formulation is essential because the behavior of one
+agent may depend on the generated behaviors of others [33]–
+[35]. A realistic simulator should therefore produce not only
+plausible marginal motion for each agent, but also coherent
+interaction patterns at the scene level.
+B. Tokenized autoregressive simulation
+Tokenized traffic simulators represent continuous future
+motion using a finite vocabulary of discrete motion tokens.
+Let Vc = {vc
+1, . . . , vc
+|Vc|} denote the motion vocabulary for
+agent type c, such as vehicles, pedestrians, or cyclists. Each
+token vc
+m represents a short-horizon motion primitive, usually
+defined in an agent-centric coordinate frame so that it can be
+reused across scenes and agents.
+Given a future trajectory Yi, the trajectory is divided into K
+temporal segments, where each segment contains τ timesteps
+and T = Kτ. A tokenization function q(·) assigns each
+continuous segment to a discrete token index, typically by
+selecting the closest vocabulary element under a trajectory
+distance or reconstruction criterion:
+zk
+i = q
+
+ϕk
+i
+
+y(k−1)τ+1:kτ
+i
+
+; Vci
+,
+k = 1, . . . , K,
+(2)
+Distance Edge
+Topology Prior
+Euclidean Distance Edge
+Conflict-Topology Edge
+Road 
+Topology
+Vehicle
+Info
+Attention ��
+Attention ��
+Attention Matrix 
+of TopoKin �����
+�����= ��∨��
+ Conflict-Topology-Guided Attention
+Motion Prior
+Tokenization
+Decoding
+Traj
+Distribution
+Traj Compression ����  
++
+Full Traj �����  
+TopoKin
+Vocabulary �����  
+...
+�����= ����∩��
+Traj Filter ��  
+Simulate
+Fig. 1. Overview of TopoKin. The motion prior constructs a refined vocabulary
+shared by tokenization and decoding; the topology prior augments distance-
+based connections with potential conflict relations.
+where ϕk
+i (·) transforms the segment into the agent-centric coor-
+dinate frame used by the vocabulary, and zk
+i ∈{1, . . . , |Vci|}
+denotes the token assigned to the k-th future segment.
+After tokenization, multi-agent simulation can be formulated
+as autoregressive generation over future motion segments. Let
+Zk
+1:N = {zk
+1, . . . , zk
+N} denote the set of tokens for all agents at
+segment k. A tokenized model predicts the next motion token
+for each valid agent based on previously generated segments:
+pθ(Z1:K
+1:N | X1:N, M, A)
+=
+K
+Y
+k=1
+N
+Y
+i=1
+pθ
+ zk
+i | Z<k
+1:N, X1:N, M, A
+
+,
+(3)
+where Z<k
+1:N
+= {Z1
+1:N, . . . , Zk−1
+1:N } denotes the previously
+generated motion tokens. This notation follows the common
+implementation in tokenized traffic models: logits are evaluated
+for all valid agent-token positions at a future segment, while
+temporal causality is imposed across segments. The agent–
+agent attention mask A controls which agent relations are
+available when predicting the next segment of motion tokens.
+During inference, tokens are sampled autoregressively and
+decoded back into continuous motion segments using their
+corresponding vocabulary entries. These segments are then
+transformed to the scene coordinate frame and composed over
+time to obtain complete future trajectories. TopoKin introduces
+its motion prior through the type-specific vocabulary Vc and
+its topology prior through the agent–agent attention mask A,
+while retaining the autoregressive factorization.
+IV. METHODOLOGY
+Figure 1 summarizes how TopoKin introduces a motion prior
+and a topology prior into TAS. In the upper branch, motion
+candidates are compressed and filtered into a refined vocabulary
+shared by tokenization and decoding. In the lower branch, road
+topology and current agent states identify potential conflict
+relations that supplement distance-based connections. We first
+describe motion-vocabulary construction, then conflict-relation
+construction, and finally their integration into the simulator.
+A.
+Motion prior: kinematics-aware vocabulary refinement
+
+
+4
+The motion prior improves the set of motion alternatives
+available to TAS by refining the type-specific vocabulary. The
+refined vocabulary is shared by tokenization and decoding, so
+the prior affects both the training targets and the motions that
+can be composed during rollout.
+The refinement is motivated by an asymmetry in how a fixed-
+size vocabulary distributes reconstruction error. Because the
+original vocabulary is constructed by density-based clustering,
+most of its entries represent frequent, low-error maneuvers
+such as steady car-following. Rare but safety-relevant ma-
+neuvers—hard braking, sharp turns, avoidance—receive fewer
+entries and are forced onto poorly matched tokens, producing
+large errors precisely in the scenarios that matter most. The
+refinement redistributes this capacity: it adds rare maneuver
+variants, consolidates redundant frequent ones, and removes
+physically implausible candidates, so that the same number of
+tokens covers a wider range of behaviors at the cost of a small
+increase in error for common maneuvers.
+The construction comprises three steps: symmetry augmen-
+tation, DTW-based compression, and kinematic and shape-
+support filtering. Symmetry augmentation adds mirrored lateral
+maneuvers that are under-represented in data, compression
+consolidates near-duplicate frequent candidates to free capacity,
+and filtering removes candidates whose displacement exceeds
+type-specific kinematic bounds or that lack sufficient neighbor-
+hood support.
+We write a token of type c as vc
+m ∈Rτ×Q×2, where τ is
+the number of timesteps represented by one token and Q is
+the number of geometric points stored at each timestep. In
+our implementation, each token contains τ = 6 frames and
+Q = 4 points, corresponding to the four corners of the agent
+footprint in an agent-centric coordinate frame. For vocabulary
+refinement, we use the center trajectory obtained by averaging
+these four points at each timestep, while preserving the original
+corner-based token representation for motion decoding.
+The first stage, symmetry augmentation, improves the cov-
+erage of the motion vocabulary. In real-world trajectory data,
+the distribution of leftward and rightward maneuvers is often
+affected by traffic rules, road layouts, route choices, and finite-
+sample bias. As a result, one side of a maneuver may appear
+less frequently even when an analogous motion exists in the
+opposite lateral direction. For short-horizon primitives repre-
+sented in an agent-centric frame, many lateral behaviors admit
+such a symmetric counterpart. TopoKin therefore augments
+the vocabulary through a left–right transformation, reducing
+the dependence of the discrete motion space on this empirical
+imbalance.
+For a point (x, y) in a token, the flipped point is obtained
+by reflecting the lateral coordinate:
+Flip(x, y) = (x, −y).
+(4)
+The same transformation is applied to all timesteps and all
+geometric points of the token. For each agent type c, the
+augmented vocabulary is defined as
+Vc
+aug = Vc ∪{Flip(v) | v ∈Vc}.
+(5)
+Because the transformation is performed in the agent-centric
+coordinate frame, it preserves longitudinal progress and speed
+magnitude while reversing the lateral direction of the maneuver.
+The augmentation thus derives new candidates from observed
+primitives under a consistent geometric transformation, rather
+than introducing unconstrained synthetic trajectories.
+The second stage, DTW-based compression, compresses near-
+duplicate candidates after augmentation. Directly retaining all
+mirrored candidates would enlarge the discrete action space and
+introduce similar motion primitives. TopoKin therefore uses
+FastDTW, an efficient approximation to dynamic time warping,
+to compare the temporal shapes of short-horizon primitives
+[36].
+For each token vc
+m, we first derive its center trajectory by
+averaging the geometric footprint points at each timestep:
+pc
+m,t = 1
+Q
+Q
+X
+q=1
+vc
+m,t,q,
+t = 1, . . . , τ.
+(6)
+The resulting center trajectory is denoted as
+pc
+m = {pc
+m,1, . . . , pc
+m,τ}.
+(7)
+We then compute the pairwise shape distance between tokens
+as
+Dc
+mn = DDTW (pc
+m, pc
+n) ,
+(8)
+where DDTW(·, ·) denotes the FastDTW distance with Eu-
+clidean pointwise cost and compares temporal evolution rather
+than only endpoints.
+Average-linkage hierarchical clustering is performed on Dc
+mn.
+From each cluster, TopoKin selects an existing token from the
+augmented vocabulary as its representative. Each representative
+retains the original corner-based token format.
+Compared with endpoint-based compression, DTW-based
+compression better distinguishes primitives with similar start
+and end positions but different temporal evolution. For example,
+a gradual lateral drift and a sharper lateral maneuver may
+terminate at similar locations, yet they correspond to different
+interaction behaviors and should not be treated as identical
+motion primitives.
+The third stage, kinematic and shape-support filtering,
+introduces type-specific motion priors and removes isolated
+representatives. Because the vocabulary is repeatedly composed
+during rollout, we first screen each representative by the net
+displacement of its center trajectory,
+dc
+m =
+pc
+m,τ −pc
+m,1
+
+2 .
+(9)
+dc
+m ≤dc
+max,
+(10)
+where dc
+max is a type-specific displacement bound. This is a
+lightweight reachability screen rather than a complete dynamics
+model; higher-order quantities such as path length, curvature,
+acceleration, and yaw rate are left to future extensions of the
+same interface. We additionally remove representatives with
+weak local support in trajectory-shape space. For representative
+vc
+m, let NKnn(m) denote its Knn nearest neighbors under DTW
+distance. Its shape-isolation score is
+ρc
+m =
+1
+Knn
+X
+n∈NKnn(m)
+DDTW (pc
+m, pc
+n) .
+(11)
+
+
+5
+Algorithm 1: Kinematic-constrained tokenization through vocabulary
+refinement
+Input: Original vocabularies {Vc}c∈Ctype; target size M;
+type-specific displacement bounds {dc
+max}c∈Ctype;
+support-neighbor count Knn; isolation multiplier αρ
+Output: Refined vocabularies {eVc}c∈Ctype with |eVc| = M
+1 foreach agent type c ∈Ctype do
+2
+Vc
+aug ←Vc ∪{Flip(v) | v ∈Vc};
+3
+Compute center trajectories {pc
+m} for all tokens in Vc
+aug by
+averaging footprint points;
+4
+Compute pairwise DTW distances Dc
+mn between center
+trajectories;
+5
+Perform hierarchical clustering based on Dc
+mn and obtain an
+ordered list Rc containing cluster representatives followed by
+replacement candidates from the augmented vocabulary;
+6
+Vc
+feas ←∅;
+7
+Compute DTW-neighborhood support scores {ρc
+m} for all tokens
+in Rc using Knn nearest neighbors;
+8
+ηc
+ρ ←mean({ρc
+m}) + αρstd({ρc
+m});
+9
+foreach vc
+m ∈Rc do
+10
+Compute the net center-trajectory displacement
+dc
+m =
+pc
+m,τ −pc
+m,1
+
+2 ;
+11
+if dc
+m ≤dc
+max and ρc
+m ≤ηc
+ρ then
+12
+Add vc
+m to Vc
+feas;
+13
+if |Vc
+feas| = M then
+14
+break;
+15
+eVc ←Vc
+feas;
+16 return {eVc}c∈Ctype;
+Tokens with ρc
+m > ηc
+ρ are treated as weakly supported outliers
+and removed, where ηc
+ρ is the type-specific mean isolation
+score plus αρ standard deviations. Type-valid candidates are
+then used to restore the target size. The resulting vocabulary
+is denoted by eVc, with |eVc| = M. Algorithm 1 summarizes
+the construction of eVc.
+B.
+Topology prior: conflict-guided attention
+With the motion vocabulary specified, the topology prior
+addresses which other agents should inform token prediction.
+Existing tokenized simulators select interacting agents by Eu-
+clidean distance: agents within a radius exchange information,
+those outside do not. This proximity criterion captures local
+interactions but misses agents who are spatially separated yet
+must coordinate because their downstream lanes merge or cross.
+The topology prior replaces this distance criterion with a road-
+connectivity criterion: two agents are connected not because
+they are close, but because their reachable downstream lanes
+share a conflict region. It is implemented through conflict-
+topology-guided attention, as illustrated by the lower branch
+of Fig. 1.
+Distance-based masks provide useful coverage of local inter-
+actions, but agents outside one another’s spatial neighborhood
+may still need to coordinate where their downstream lanes
+merge, cross, or enter a shared conflict region. The topology
+prior recovers such potential dependencies through a conflict
+mask derived from lane connectivity and lane-level conflict
+relations. The construction consists of agent–lane matching,
+candidate lane expansion, and lane conflict query.
+The first stage is agent–lane matching. Let TM = (L, Econn)
+denote the directed lane topology extracted from the HD map,
+where L is the lane set and Econn describes directed lane
+connectivity. Lane-level conflicts are represented separately by
+Rconf. For agent i, let ri denote its current position, and let
+d(ri, ℓ) be the minimum distance to the sampled centerline of
+lane ℓ. We first form the set of geometrically compatible lanes,
+Lmatch
+i
+= {ℓ∈L | d(ri, ℓ) < δd},
+(12)
+Among the eligible lanes, the backbone’s lane-association
+routine selects ℓi using a joint distance-and-heading criterion:
+it considers both d(ri, ℓ) and the angular deviation between the
+agent’s current heading and the local lane-centerline tangent.
+Thus, when multiple lanes fall within δd, the selected lane
+is spatially close and directionally aligned with the agent’s
+motion. Agents with Lmatch
+i
+= ∅are omitted from the topology
+branch and remain covered by the base attention graph. The
+distance threshold avoids forcing distant agents into lane-level
+conflict reasoning.
+The second stage, candidate lane expansion, traverses
+directed connections from ℓi to obtain a bounded set of
+downstream lane candidates. Two lanes are connected when
+the end point of the first and the start point of the second
+are within δconn and their terminal directions differ by at
+most δhead. Starting from ℓi, breadth-first search retains lanes
+reachable within at most Htopo connection hops:
+Lcand
+i
+= {ℓ∈L | h(ℓi, ℓ) ≤Htopo},
+(13)
+where h(ℓi, ℓ) is the shortest directed hop distance. This
+expansion exposes downstream regions that may merge, diverge,
+or cross without committing to a single future route.
+The third stage, lane conflict query, determines whether
+two agents should be connected through the conflict-topology
+branch. Given the candidate lane set of each agent, TopoKin
+queries lane-level conflict relations in the map to identify agent
+pairs whose short-horizon lane candidates may enter mutually
+conflicting regions.
+Let Rconf ⊆L × L denote the lane-level conflict relation.
+A lane pair is marked as conflicting when their sampled
+centerlines approach within δconf. This geometry-based relation
+includes same-lane following as well as merging, diverging,
+and crossing configurations. For agent i, the conflict lane set
+induced by its candidate lanes is
+Ci = {ℓ′ ∈L | ∃ℓ∈Lcand
+i
+, (ℓ, ℓ′) ∈Rconf}.
+(14)
+Here, Ci contains lanes that may conflict with at least one lane
+candidate of agent i within the topological exploration range.
+Given two agents i and j, the conflict-topology mask is then
+defined as
+(AC)ij = 1
+
+Ci ∩Lcand
+j̸
+= ∅∨Cj ∩Lcand
+i̸
+= ∅
+
+,
+(15)
+where 1[·] is the indicator function, equal to one when the
+condition in brackets holds and zero otherwise. The two
+terms account for conflicts induced from either agent’s lane
+candidates, avoiding dependence on an arbitrary source-target
+ordering of the lane-level relation.
+The resulting mask supplies an interpretable set of conflict-
+induced edges to the agent–agent branch. An edge is activated
+only when the candidate lanes of the two agents contain a
+
+
+6
+Algorithm 2: Construction of the conflict-topology mask
+Input: Agent positions {ri}N
+i=1; headings {ψi}N
+i=1; lane-level
+topology TM = (L, Econn); lane conflict relation Rconf;
+hop bound Htopo; association threshold δd
+Output: Conflict-topology mask AC
+1 Initialize AC ←0N×N;
+2 Initialize mi ←0, Lcand
+i
+←∅, and Ci ←∅for all agents;
+3 for i = 1 to N do
+4
+Lmatch
+i
+←{ℓ∈L | d(ri, ℓ) < δd};
+5
+if Lmatch
+i̸
+= ∅then
+6
+ℓi ←Selectdist+head(Lmatch
+i
+);
+7
+mi ←1;
+8
+Lcand
+i
+←BFS(ℓi; Econn, Htopo);
+9
+Ci ←{ℓ′ ∈L | ∃ℓ∈Lcand
+i
+, (ℓ, ℓ′) ∈Rconf};
+10 for i = 1 to N −1 do
+11
+for j = i + 1 to N do
+12
+if mi = 1 and mj = 1 then
+13
+if Ci ∩Lcand
+j̸
+= ∅or Cj ∩Lcand
+i̸
+= ∅then
+14
+(AC)ij ←1;
+15
+(AC)ji ←1;
+16 return AC;
+conflicting lane pair. The resulting conflict connections are
+combined with the original agent–agent graph to form the
+attention mask.
+Algorithm 2 summarizes the construction. Lane connectivity
+and conflicts depend only on the scenario map and can be
+computed once per scenario. Agent–lane association and the
+resulting conflict mask are state dependent; in our implemen-
+tation, they are evaluated at the five-frame token interval and
+reused for the intervening frames.
+C. Dual-prior integration
+The two priors meet in next-token prediction: the motion
+prior supplies the vocabulary used to assign training tokens
+and decode sampled tokens, while the topology prior supplies
+the relations through which agents exchange information.
+For tokenization, the original type-specific vocabulary Vc is
+replaced by the refined vocabulary eVc from Sec. IV-A. During
+training, the tokenization function in Sec. III is applied with
+eVci for agent i, producing labels
+ezk
+i = q
+
+ϕk
+i
+
+y(k−1)τ+1:kτ
+i
+
+; eVci
+.
+(16)
+For agent–agent attention integration, let AE ∈{0, 1}N×N de-
+note the original model’s distance-based agent–agent attention
+mask at the current tokenized scene frame. TopoKin augments
+this mask with the conflict-topology mask AC constructed
+from the current agent states in Sec. IV-B:
+ATopoKin = AE ∨AC,
+(17)
+where ∨denotes element-wise logical union. This construction
+preserves the original local relations and adds conflict-induced
+connections. The matrices in Fig. 1 specify binary connectivity;
+attention weights on the admitted connections remain learned
+by the backbone. In an agent–agent attention layer, ATopoKin
+is applied as an attention bias:
+BTopoKin
+ij
+=
+(
+0,
+ATopoKin
+ij
+= 1,
+−∞,
+ATopoKin
+ij
+= 0,
+(18)
+so that masked agent pairs do not exchange information in the
+agent–agent branch. Other paths in spatio-temporal attention
+construction, including agent–map and agent-temporal attention,
+follow the original backbone design. The conflict-topology
+component thus augments the agent relations used by attention
+rather than replacing map representation learning.
+Let eZ1:K
+1:N denote token labels obtained from the refined
+vocabularies. The training loss can be written as the standard
+negative log-likelihood over future token segments:
+Ltok = −
+K
+X
+k=1
+N
+X
+i=1
+ωk
+i log pθ
+ ezk
+i |
+eZ<k
+1:N, X1:N, M, ATopoKin
+.
+(19)
+where ωk
+i ∈{0, 1} indicates whether the token label of agent i
+at segment k is valid and used for supervision. During inference,
+the model samples token indices from the refined type-specific
+vocabulary,
+bzk
+i ∈{1, . . . , |eVci|}.
+(20)
+During autoregressive token decoding, each sampled token
+bzk
+i is decoded using the corresponding element in eVci. The
+decoded motion updates the agent state, and subsequent
+predictions use the resulting multi-agent scene. The vocabulary
+is constructed offline and remains fixed during rollout. A
+simulator exposing both interfaces can use the complete
+framework; one exposing only compatible agent–agent attention
+can use the topology prior alone. TopoKin preserves the
+backbone’s decoder architecture, token ordering, and next-token
+objective without auxiliary losses.
+V. EXPERIMENTS
+In this section, we first describe the experimental setup,
+then present the main results on the Waymo Open Motion
+Dataset (WOMD), followed by an ablation study that isolates
+the two priors, a transferability analysis across backbones, and
+a zero-shot distributional generalization evaluation.
+A. Experimental setup
+We evaluate TopoKin on WOMD and report the official Sim
+Agents metrics following the Waymo Open Sim Agents Chal-
+lenge protocol [2], [18]. WOMD provides large-scale interactive
+driving scenarios with HD map annotations, making it suitable
+for evaluating map-conditioned multi-agent simulation. Unlike
+open-loop trajectory prediction, the Sim Agents benchmark
+evaluates whether simulated agents reproduce realistic behavior
+distributions during rollout, which is consistent with the
+objective of TopoKin.
+The primary metrics include the Realism Meta Metric
+(RMM), Speed Likelihood, Time-to-Collision Likelihood (TTC
+Likelihood), and minimum Average Displacement Error (mi-
+nADE). RMM serves as the main aggregate realism score.
+Speed Likelihood evaluates alignment with recorded speed
+profiles, while TTC Likelihood evaluates alignment in time-to-
+collision statistics. minADE is reported as a complementary
+trajectory-level metric that measures the closest displacement
+error between generated samples and recorded trajectories.
+
+
+7
+TABLE I
+MAIN RESULTS ON THE WOMD SIM AGENTS BENCHMARK.
+Method
+RMM↑
+Speed
+Lik.↑
+TTC
+Lik.↑
+minADE↓
+CogniBOT V1.5
+0.6288
+0.1724
+0.7885
+N/A
+TrafficBots V1.5 [8]
+0.6987
+0.3361
+0.8209
+1.8824
+VBD [22]
+0.7200
+0.3591
+0.8152
+1.4743
+GUMP [38]
+0.7431
+0.3567
+0.8276
+1.6041
+BehaviorGPT [13]
+0.7472
+0.3615
+0.8307
+1.4147
+SMART [12]
+0.7511
+0.3645
+0.8318
+1.5450
+MDG [25]
+0.7565
+0.3762
+0.8329
+1.4117
+FDrive-tiny
+0.7584
+0.3661
+0.8365
+1.4475
+TopoKin-SMART
+0.7589
+(+1.0%)
+0.3679
+(+0.9%)
+0.8299
+(-0.2%)
+1.3841
+(-10.4%)
+CATK [10]
+0.7635
+0.3854
+0.8350
+1.3206
+SMART-RLFTSim [39]
+0.7857
+0.3837
+0.8292
+1.3252
+SMART-DecompGAIL [40]
+0.7864
+0.3787
+0.8292
+1.4209
+Together, these metrics evaluate both distributional realism and
+trajectory-level quality.
+We use SMART as the primary backbone because it is a
+representative tokenized decoder-only traffic simulation model
+with an explicit motion-token formulation and competitive
+performance on the WOMD Sim Agents benchmark [12].
+For the main comparison, SMART and TopoKin-SMART are
+trained on WOMD for 32 epochs under the same data split,
+training schedule, and sampling protocol. Both variants use the
+same nominal M = 2048-entry type-specific output interface.
+They observe 11 frames and roll out 80 future frames at 10
+Hz; validation uses 32 closed-loop rollouts and top-5 sampling
+with temperature 1.0. Unless otherwise specified, we retain the
+SMART architecture and optimization configuration, including
+its sparse attention graph, and train on eight NVIDIA A800
+GPUs with seed 817.
+Finally, we evaluate zero-shot distributional generalization
+by applying SMART and TopoKin-SMART to a combined
+scenario set constructed from highD, SinD, INTERACTION,
+and CitySim. We compare the Jensen–Shannon (JS) divergence
+between generated and real behavior distributions across the
+reported statistics, where lower JS divergence indicates better
+distributional alignment.
+B. Main results on WOMD
+Table I reports the main results on the WOMD Sim Agents
+benchmark. We compare TopoKin-SMART with the SMART
+backbone and representative learned traffic simulators under the
+official Sim Agents metrics. Results for methods without a cited
+public paper are reproduced from the WOSAC leaderboard [37].
+The paired SMART and TopoKin-SMART rows form the
+primary controlled comparison, while the remaining entries
+place this increment within broader benchmark progress across
+systems with different training strategies.
+Table I shows that TopoKin-SMART improves the SMART
+backbone from 0.7511 to 0.7589 in RMM, corresponding to
+an absolute gain of 0.0078 and a relative improvement of
+about 1.0%. It also improves Speed Likelihood by 0.9% and
+reduces minADE by 10.4%. The component ablation below
+Q1
+≤0.836
+Q2
+0.836–1.241
+Q3
+1.241–1.737
+Q4
+>1.737
+Original SMART minADE group (m)
+0
+1
+2
+3
+Mean minADE (m)
+0.60
+1.02
+1.47
+2.89
+0.63
+1.09
+1.39
+2.33
+Original SMART
+TopoKin-SMART
+Fig. 2. Mean scene-level minADE across groups defined by Original SMART’s
+reference error.
+associates the minADE reduction primarily with kinematic-
+constrained tokenization, which changes the discrete motion
+vocabulary used for token prediction and decoding. Whether
+the same priors remain useful with a stronger training scheme
+is examined through CATK in the transfer study below.
+To complement the motion-coverage analysis, we further
+assess TopoKin’s performance on scenes that are challenging
+for the baseline to reproduce. We conduct an additional
+evaluation on 400 paired WOMD scenes and divide them into
+four groups of 100 according to Original SMART’s scene-level
+minADE. As shown in Fig. 2, although TopoKin-SMART
+slightly increases minADE in the two lower-error groups,
+it reduces mean minADE by 5.9% and 19.4% in the two
+higher-error groups, respectively. This pattern is consistent
+with the design intent of the motion-vocabulary refinement: by
+redistributing capacity toward under-represented maneuvers, the
+largest gains appear in scenes where the original vocabulary’s
+reconstruction error is highest, while scenes already well-
+covered by the baseline see little change.
+Figure 3 illustrates how motion-vocabulary refinement affects
+closed-loop turn execution. In the ground truth, agent 1 com-
+pletes the turn while remaining within the drivable lane around
+the central traffic island. With the original SMART vocabulary,
+the agent initially follows the turn, but the displayed top-eight
+alternatives provide insufficient right-turn curvature. When
+these locally biased motions are composed autoregressively,
+the turning error accumulates across the rollout and eventually
+carries the vehicle into the opposing lane. TopoKin-SMART
+uses a refined vocabulary constructed through symmetry aug-
+mentation, DTW-based compression, and kinematic and shape-
+support filtering. Symmetry augmentation supplements mirrored
+lateral motions, while the subsequent refinement consolidates
+near-duplicates and removes unsupported primitives, improving
+coverage of valid high-curvature right-turn motions at fixed
+vocabulary cardinality. Accordingly, none of the displayed top-
+eight alternatives leaves the drivable road during the turn, and
+the selected rollout remains close to the recorded motion. At
+the final timestamp, the alternatives also span distinct left- and
+right-turn continuations as the agent exits the narrow road.
+Figure 4 provides a complementary interaction-level example.
+Agents 0 and 2 approach a shared lane-level conflict region
+along different paths. For reference, the ground truth shows
+
+
+8
+a) Ground-Truth Motion Evolution
+b) SMART Rollout with the Original Motion Vocabulary
+c) TopoKin-SMART Rollout with the Refined Motion Vocabulary
+TopoKin-SMART
+Ground-Truth
+Original SMART 
+Fig. 3. Trajectory comparison of agent 1: (a) ground truth, (b) SMART with the original motion vocabulary, and (c) TopoKin-SMART with the refined motion
+vocabulary. The selected continuation and top-eight token alternatives are shown in (b) and (c).
+a coordinated traversal of the shared conflict region. Under
+SMART, however, the two agents initially receive little attention
+from one another, and their coupling becomes stronger only
+as their Euclidean distance decreases. The resulting interaction
+is poorly coordinated, eventually pushing agent 0 beyond the
+road boundary. By contrast, TopoKin-SMART assigns stronger
+bidirectional attention before the agents become spatially close
+because their downstream lanes already form a conflict relation.
+The attention then decreases after they pass the conflict point,
+and both agents complete the interaction within the drivable
+area. Thus, conflict-topology-guided attention aligns the timing
+of information exchange with the evolution of the lane-level
+conflict, instead of allowing it to be determined solely by
+instantaneous proximity.
+C. Ablation study
+To isolate the two priors, Table II compares the SMART base-
+line with conflict-topology-guided attention only, kinematic-
+constrained tokenization only, and the complete framework.
+All variants in this controlled study use the same 10% WOMD
+training split and are trained for 10 epochs; the table is therefore
+interpreted through within-setting comparisons rather than
+against the full-data benchmark in Table I.
+Within this shared data and training budget, conflict-topology-
+guided attention improves RMM by 0.40% and Speed Like-
+lihood by 5.34%. The result associates access to lane-level
+conflicts during token prediction with improved speed behavior
+in yielding, merging, and crossing situations. Kinematic-
+constrained tokenization produces the largest single-component
+minADE reduction, 10.61%, consistent with changing the
+motion primitives used for token prediction and decoding.
+
+
+9
+a) Ground-Truth Evolution of the Multi-Agent Interaction
+b) SMART Rollout with Distance-Based Agent Attention
+c) TopoKin-SMART Rollout with Conflict-Topology-Guided Attention
+TopoKin-SMART
+Ground-Truth
+Original SMART 
+Fig. 4. Qualitative interaction comparison among (a) the ground-truth multi-agent evolution, (b) the SMART rollout with distance-based agent–agent attention,
+and (c) the TopoKin-SMART rollout with conflict-topology-guided attention over four successive timestamps. TopoKin-SMART better matches the coordinated
+motion of agents 0 and 2 around their shared lane-level conflict region. In (b) and (c), “2 to 0” denotes agent 2 attending to agent 0, with the reverse direction
+shown by “0 to 2”; darker cells indicate larger weights, and the values on the right report the current-timestamp attention.
+When both components are used, TopoKin achieves the
+best RMM, TTC Likelihood, and minADE among all variants,
+with a 0.75% RMM gain and a 13.01% minADE reduction
+over the baseline. Although the conflict-only variant obtains
+the highest Speed Likelihood, the full model preserves most
+of this improvement while producing better TTC Likelihood
+and minADE. The two priors therefore act on complementary
+structures: the motion prior refines the vocabulary shared by
+tokenization and decoding, while the topology prior expands
+the agent relations available to attention. Their combination
+provides the best aggregate balance in this controlled setting.
+Figure 5 makes the effect of vocabulary refinement visible.
+Figure 5(a) contains isolated or atypical short-horizon trajecto-
+ries inherited from purely data-driven token construction. In
+Fig. 5(b), the motion prior replaces these patterns with refined
+representatives while retaining the nominal 2048-entry interface
+for each agent type. In particular, the red box highlights
+high-curvature right-turn vehicle primitives that are sparsely
+covered by the original vocabulary but better represented after
+refinement. This coverage supplies the road-compliant turning
+alternatives observed in Fig. 3. Figure 5(c) compares the
+resulting occupancy frequencies, illustrating how the refinement
+redistributes token use across motion patterns and provides
+more even visual coverage of opposite lateral motions for the
+displayed vehicle and cyclist tokens.
+Figure 6 visualizes conflict-topology-guided attention at
+both the relation-construction and learned-attention levels.
+Figure 6(a) shows how the relations around agent 17 evolve
+
+
+10
+b) Kinematic-Constrained TopoKin Vocabulary
+Pedestrian
+Vehicle
+Cyclist
+Cyclist
+Pedestrian
+Vehicle
+a) Original Pure Data-Driven Vocabulary
+c) Vocabulary Occupancy Frequency
+Original Vocabulary
+TopoKin Vocabulary
+Fig. 5. Comparison of the original and TopoKin-refined motion vocabularies: (a) original trajectories, (b) refined trajectories at unchanged token cardinality,
+and (c) motion-token occupancy-frequency distributions.
+TABLE II
+ABLATION STUDY OF TOPOKIN UNDER THE REDUCED-DATA SETTING (10%
+OF THE TRAINING DATA; 10 EPOCHS). CONFLICT ATTN. AND KIN. TOKEN.
+DENOTE CONFLICT-TOPOLOGY-GUIDED ATTENTION AND
+KINEMATIC-CONSTRAINED TOKENIZATION, RESPECTIVELY.
+Component
+RMM↑
+Speed
+Lik.↑
+TTC
+Lik.↑
+minADE↓
+Conflict
+Attn.
+Kin.
+Token.
+-
+-
+0.7443
+0.3426
+0.8293
+0.3628
+✓
+-
+0.7473
+(+0.40%)
+0.3609
+(+5.34%)
+0.8293
+(+0.00%)
+0.3555
+(-2.00%)
+-
+✓
+0.7493
+(+0.67%)
+0.3457
+(+0.90%)
+0.8326
+(+0.39%)
+0.3243
+(-10.61%)
+✓
+✓
+0.7499
+(+0.75%)
+0.3588
+(+4.72%)
+0.8338
+(+0.54%)
+0.3156
+(-13.01%)
+as it traverses the intersection. Green, orange, and blue edges
+denote relations induced only by spatial proximity, only by
+lane-level conflict topology, and by both, respectively. Potential
+conflict partners can therefore enter the attention graph before
+reaching the distance-based neighborhood, while the resulting
+relations evolve as agent 17 approaches and passes through
+the conflict region.
+Figure 6(b) reports the attention assigned by agent 17 to
+surrounding agents, indicating which agents contribute to its
+feature update. At timestamps 5, 20, and 40, TopoKin increases
+the attention to agent 19 over SMART by 0.20, 0.04, and 0.08,
+respectively. Agent 19 travels along the same lane as agent 17
+and directly affects its motion until completing the right turn,
+after which its attention weight decreases. Meanwhile, as the
+potential right-turn trajectory of agent 6 becomes conflicting
+with agent 17, TopoKin assigns consistently higher attention
+to agent 6 from timestamp 40 onward, with the gain reaching
+0.07 at timestamp 90.
+Similar stage-specific adjustment appears in Fig. 6(c), which
+reports how strongly surrounding agents attend to agent 17 and
+thus reflects the influence of agent 17 on their feature updates.
+For agent 6, this attention increases by 0.05 at timestamp
+55 and by 0.03 at timestamp 90. Taken together, the two
+directions show that TopoKin does not uniformly amplify all
+interactions. Instead, the added conflict relations are associated
+with a dynamic redistribution of bidirectional attention among
+relevant participants as the conflict evolves.
+D. Transferability across backbones
+Table III evaluates the transferability of TopoKin under the
+reduced-data controlled setting. We consider two additional
+backbones: CATK, which is a strong tokenized traffic model
+based on closed-loop supervised fine-tuning, and TrafficBots,
+which represents a different class of learned traffic simulators
+without a decoder-only motion-token vocabulary. Among
+the higher-performing tokenized models in Table I, CATK
+provides a released implementation that exposes both structural
+interfaces required by TopoKin; we therefore transfer the
+complete framework to CATK. TrafficBots exposes only a
+compatible agent–agent attention interface, so we transfer
+the conflict-topology component alone to examine whether
+
+
+11
+a) Evolution of Conflict-Topology Relations along Agent 17's Trajectory
+b) Agent 17's Temporal Attention to Other Agents: Original vs. TopoKin
+Original Attention Matrix
+Topology Attention Matrix
+Original-Topology Attention Difference
+Original Attention Matrix
+Topology Attention Matrix
+Original-Topology Attention Difference
+c) Other Agents' Temporal  Attention to Agent 17: Original vs. TopoKin
+Timestamp
+Timestamp
+Timestamp
+Timestamp
+Timestamp
+Timestamp
+Agent index
+Agent index
+Agent index
+Agent index
+Conflict
+Distance
+Distance & Conflict
+Fig. 6. Conflict-topology-guided attention around agent 17: (a) relation evolution along its trajectory, (b) its temporal attention to surrounding agents, and (c)
+surrounding agents’ temporal attention to it. Difference maps report Original minus TopoKin attention.
+the topology prior remains useful beyond tokenized motion
+generation.
+On CATK, TopoKin improves all reported metrics: RMM
+increases by 0.9%, Speed Likelihood by 9.6%, TTC Likelihood
+by 0.7%, and minADE decreases by 7.6%. These gains indicate
+that the two-interface formulation is not limited to the vanilla
+SMART backbone. Because CATK already exceeds TopoKin-
+SMART in Table I, the matched CATK/TopoKin-CATK im-
+provement shows that the priors complement a stronger closed-
+loop training strategy rather than merely compensating for
+limitations of the SMART baseline. The minADE reduction
+is consistent with the refined motion vocabulary, while the
+joint likelihood gains are consistent with the two components
+remaining useful after closed-loop supervised fine-tuning; the
+full-model comparison does not attribute those gains to either
+component alone.
+For TrafficBots, adding conflict-topology-guided attention
+improves RMM by 1.5%, while Speed Likelihood changes
+marginally and minADE increases by 1.3%. The result shows
+that the conflict-topology component can improve aggregate
+realism in a non-tokenized simulator, while its standalone effect
+is distinct from the full dual-prior design.
+
+
+12
+TABLE III
+TRANSFERABILITY OF TOPOKIN UNDER THE REDUCED-DATA SETTING
+(10% OF THE TRAINING DATA; 10 EPOCHS). THE ASTERISK INDICATES
+MODELS TRAINED OR ADAPTED UNDER THIS SETTING; CONF. ATTN.
+DENOTES CONFLICT-TOPOLOGY-GUIDED ATTENTION.
+Method
+RMM↑
+Speed
+Lik.↑
+TTC
+Lik.↑
+minADE↓
+TrafficBots V1.5*
+0.4941
+0.0929
+0.7518
+3.3045
+TrafficBots V1.5
++ Conf. Attn.*
+0.5016
+(+1.5%)
+0.0926
+(-0.3%)
+0.7519
+(+0.01%)
+3.3476
+(+1.3%)
+CATK*
+0.7540
+0.3622
+0.8293
+0.2935
+TopoKin-CATK*
+0.7611
+(+0.9%)
+0.3972
+(+9.6%)
+0.8352
+(+0.7%)
+0.2711
+(-7.6%)
+TABLE IV
+ZERO-SHOT DISTRIBUTIONAL EVALUATION ON HIGHD, SIND,
+INTERACTION, AND CITYSIM. LOWER JENSEN–SHANNON DIVERGENCE
+INDICATES CLOSER MATCHING TO REAL TRAJECTORY STATISTICS.
+Metric
+SMART
+TopoKin-SMART
+Linear speed
+0.1931
+0.1724
+Linear acceleration
+0.0735
+0.0670
+Yaw rate
+0.1610
+0.1294
+Yaw acceleration
+0.1219
+0.1102
+Relative speed
+0.1361
+0.1427
+Relative acceleration
+0.0728
+0.0693
+Relative distance
+0.1279
+0.1256
+TTC
+0.0833
+0.0885
+E. Zero-shot distributional generalization
+The WOMD benchmark evaluates realism under the target
+simulation protocol. To further examine whether TopoKin
+improves motion statistics beyond the WOMD domain, we con-
+duct a zero-shot distributional evaluation on trajectories com-
+bined from highD, SinD, INTERACTION, and CitySim [41]–
+[44]. These datasets cover diverse road types and interaction
+contexts, including highways, signalized intersections, round-
+abouts, and urban conflict areas. No additional training is
+performed on these datasets, so the evaluation focuses on
+whether the learned simulator can produce motion statistics
+that remain plausible under cross-dataset distribution shifts.
+Compared with SMART, TopoKin-SMART reduces the
+divergence on six out of eight metrics, including linear
+speed, linear acceleration, yaw rate, yaw acceleration, relative
+acceleration, and relative distance. The largest changes occur
+in speed- and yaw-related statistics, which is consistent with
+refining the discrete motion vocabulary. Relative speed and
+TTC instead show slight increases in divergence, indicating that
+the cross-dataset benefit is broad but not uniform. Overall, the
+result provides complementary evidence that TopoKin improves
+several individual-motion and pairwise-interaction statistics
+without target-dataset adaptation.
+VI. CONCLUSION
+This paper presents TopoKin to address two structural
+limitations in tokenized multi-agent traffic simulation. First, a
+fixed-size vocabulary built by density-based clustering over-
+represents frequent maneuvers and under-represents rare safety-
+critical ones; the motion-vocabulary refinement redistributes
+this capacity, accepting small error increases in common
+maneuvers to achieve substantial reductions in challenging
+scenes (19.4% minADE reduction in the highest-error quartile).
+Second, distance-based agent pairing misses coordination
+dependencies from road topology; the conflict-topology at-
+tention replaces it with a road-connectivity criterion that
+captures downstream merging and crossing relations. Both
+refinements preserve the backbone architecture and training
+objective, yet transfer across simulators (CATK, TrafficBots)
+and generalize to unseen datasets without additional training.
+The disproportionate gains in high-difficulty scenes suggest
+that for safety-critical simulation, how representation capacity
+is allocated matters more than how much capacity is available.
+Future work will investigate richer type-specific kinematic
+constraints and the temporal relevance of conflict relations
+during extended rollouts.
+REFERENCES
+[1] S. Suo, S. Regalado, S. Casas, and R. Urtasun, “TrafficSim: Learning
+to Simulate Realistic Multi-Agent Behaviors,” in Proceedings of the
+IEEE/CVF Conference on Computer Vision and Pattern Recognition,
+2021, pp. 10 400–10 409.
+[2] N. Montali, J. Lambert, P. Mougin, A. Kuefler, N. Rhinehart, M. Li,
+C. Gulino, T. Emrich, Z. Yang, S. Whiteson, B. White, and D. Anguelov,
+“The Waymo Open Sim Agents Challenge,” in Advances in Neural
+Information Processing Systems, vol. 36, 2023.
+[3] N. Kalra and S. M. Paddock, “Driving to Safety: How Many Miles of
+Driving Would It Take to Demonstrate Autonomous Vehicle Reliability?”
+RAND Corporation, Tech. Rep., 2016.
+[4] L. Bergamini, Y. Ye, O. Scheel, L. Chen, C. Hu, L. Del Pero, B. Osinski,
+H. Grimmett, and P. Ondruska, “SimNet: Learning Reactive Self-Driving
+Simulations from Real-World Observations,” in 2021 IEEE International
+Conference on Robotics and Automation, 2021, pp. 5119–5125.
+[5] C. Gulino, J. Fu, W. Luo, G. Tucker, E. Bronstein, Y. Lu, J. Harb,
+X. Pan, Y. Wang, X. Chen, J. Co-Reyes, R. Agarwal, R. Roelofs, Y. Lu,
+N. Montali, P. Mougin, Z. Yang, B. White, A. Faust, R. McAllister,
+D. Anguelov, and B. Sapp, “Waymax: An Accelerated, Data-Driven
+Simulator for Large-Scale Autonomous Driving Research,” in Advances
+in Neural Information Processing Systems, vol. 36, 2023, pp. 7730–
+7742. [Online]. Available: https://proceedings.neurips.cc/paper_files/
+paper/2023/hash/1838feeb71c4b4ea524d0df2f7074245-Abstract.html
+[6] Q. Li, Z. Peng, L. Feng, Q. Zhang, Z. Xue, and B. Zhou, “MetaDrive:
+Composing Diverse Driving Scenarios for Generalizable Reinforcement
+Learning,” IEEE Transactions on Pattern Analysis and Machine Intelli-
+gence, vol. 45, no. 3, pp. 3461–3475, 2023.
+[7] Q. Sun, X. Huang, B. C. Williams, and H. Zhao, “InterSim: Interactive
+Traffic Simulation via Explicit Relation Modeling,” in 2022 IEEE/RSJ
+International Conference on Intelligent Robots and Systems, 2022, pp.
+11 416–11 423.
+[8] Z. Zhang, A. Liniger, D. Dai, F. Yu, and L. Van Gool, “TrafficBots:
+Towards World Models for Autonomous Driving Simulation and Motion
+Prediction,” in 2023 IEEE International Conference on Robotics and
+Automation, 2023, pp. 1522–1529.
+[9] S. Fang, P. Hang, C. Wei, Y. Xing, and J. Sun, “Cooperative driving of
+connected autonomous vehicles in heterogeneous mixed traffic: A game
+theoretic approach,” IEEE Transactions on Intelligent Vehicles, pp. 1–15,
+2024.
+[10] Z. Zhang, P. Karkus, M. Igl, W. Ding, Y. Chen, B. Ivanovic, and
+M. Pavone, “Closed-Loop Supervised Fine-Tuning of Tokenized Traffic
+Models,” in Proceedings of the IEEE/CVF Conference on Computer
+Vision and Pattern Recognition, 2025, pp. 5422–5432.
+[11] Z. Huang, H. Liu, and C. Lv, “GameFormer: Game-theoretic Modeling
+and Learning of Transformer-based Interactive Prediction and Planning
+for Autonomous Driving,” in Proceedings of the IEEE/CVF International
+Conference on Computer Vision (ICCV), 2023, pp. 3903–3913. [Online].
+Available:
+https://openaccess.thecvf.com/content/ICCV2023/html/
+Huang_GameFormer_Game-theoretic_Modeling_and_Learning_of_
+Transformer-based_Interactive_Prediction_and_ICCV_2023_paper.html
+
+
+13
+[12] W. Wu, X. Feng, Z. Gao, and Y. Kan, “SMART: Scalable Multi-Agent
+Real-Time Motion Generation via Next-Token Prediction,” in Advances
+in Neural Information Processing Systems, vol. 37, 2024.
+[13] Z. Zhou, H. Hu, X. Chen, J. Wang, N. Guan, K. Wu, Y.-H. Li, Y.-
+K. Huang, and C. J. Xue, “BehaviorGPT: Smart Agent Simulation for
+Autonomous Driving with Next-Patch Prediction,” in Advances in Neural
+Information Processing Systems, vol. 37, 2024.
+[14] A. Seff, B. Cera, D. Chen, M. Ng, A. Zhou, N. Nayakanti, K. S. Refaat,
+R. Al-Rfou, and B. Sapp, “MotionLM: Multi-Agent Motion Forecasting
+as Language Modeling,” in Proceedings of the IEEE/CVF International
+Conference on Computer Vision, 2023, pp. 8579–8590.
+[15] J. Philion, X. B. Peng, and S. Fidler, “Trajeglish: Traffic Modeling
+as Next-Token Prediction,” in International Conference on Learning
+Representations, 2024. [Online]. Available: https://openreview.net/forum?
+id=Z59Rb5bPPP
+[16] M. Liang, B. Yang, R. Hu, Y. Chen, R. Liao, S. Feng, and R. Urtasun,
+“Learning Lane Graph Representations for Motion Forecasting,” in
+European Conference on Computer Vision, 2020, pp. 261–276.
+[17] Q. Sun, X. Huang, J. Gu, B. C. Williams, and H. Zhao, “M2I: From
+Factored Marginal Trajectory Prediction to Interactive Prediction,” in
+Proceedings of the IEEE/CVF Conference on Computer Vision and
+Pattern Recognition, 2022, pp. 6543–6552.
+[18] S. Ettinger, S. Cheng, B. Caine, C. Liu, H. Zhao, S. Pradhan, Y. Chai,
+B. Sapp, C. R. Qi, Y. Zhou, Z. Yang, A. Chouard, P. Sun, J. Ngiam,
+V. Vasudevan, A. McCauley, J. Shlens, and D. Anguelov, “Large Scale
+Interactive Motion Forecasting for Autonomous Driving: The Waymo
+Open Motion Dataset,” in Proceedings of the IEEE/CVF International
+Conference on Computer Vision, 2021, pp. 9710–9719.
+[19] D. Xu, Y. Chen, B. Ivanovic, and M. Pavone, “BITS: Bi-level Imitation
+for Traffic Simulation,” arXiv preprint arXiv:2208.12403, 2022.
+[20] Z. Zhong, D. Rempe, D. Xu, Y. Chen, S. Veer, T. Che, B. Ray, and
+M. Pavone, “Guided Conditional Diffusion for Controllable Traffic
+Simulation,” in 2023 IEEE International Conference on Robotics and
+Automation, 2023, pp. 3560–3566.
+[21] Z. Zhong, D. Rempe, Y. Chen, B. Ivanovic, Y. Cao, D. Xu, M. Pavone, and
+B. Ray, “Language-Guided Traffic Simulation via Scene-Level Diffusion,”
+in Conference on Robot Learning, vol. 229, 2023, pp. 144–177.
+[22] Z. Huang, Z. Zhang, A. Vaidya, Y. Chen, C. Lv, and J. Fernández Fisac,
+“Versatile Behavior Diffusion for Generalized Traffic Agent Simulation,”
+arXiv preprint arXiv:2404.02524, 2024.
+[23] C. “. Jiang, A. Cornman, C. Park, B. Sapp, Y. Zhou, and D. Anguelov,
+“MotionDiffuser: Controllable Multi-Agent Motion Prediction Using
+Diffusion,” in Proceedings of the IEEE/CVF Conference on Computer
+Vision and Pattern Recognition (CVPR), 2023, pp. 9644–9653. [Online].
+Available: https://openaccess.thecvf.com/content/CVPR2023/html/Jiang_
+MotionDiffuser_Controllable_Multi-Agent_Motion_Prediction_Using_
+Diffusion_CVPR_2023_paper.html
+[24] M. Niedoba, J. Lavington, Y. Liu, V. Lioutas, J. Sefas, X. Liang,
+D. Green, S. Dabiri, B. Zwartsenberg, A. Scibior, and F. Wood, “A
+Diffusion-Model of Joint Interactive Navigation,” in Advances in Neural
+Information Processing Systems, vol. 36, 2023, pp. 55 995–56 011.
+[Online]. Available: https://proceedings.neurips.cc/paper_files/paper/2023/
+hash/aeeddfbab4e99763ebac9221732c80dd-Abstract-Conference.html
+[25] Z. Huang, Z. Zhou, T. Cai, Y. Zhang, and J. Ma, “MDG: Masked
+Denoising Generation for Multi-Agent Behavior Modeling in Traffic
+Environments,” arXiv preprint arXiv:2511.17496, 2025.
+[26] Z. Zhang, X. Jia, G. Chen, Q. Li, Z. Wu, Y.-G. Jiang, and J. Yan, “TrajTok:
+What Makes for a Good Trajectory Tokenizer in Behavior Generation?”
+in International Conference on Learning Representations, 2026.
+[Online]. Available: https://proceedings.iclr.cc/paper_files/paper/2026/
+hash/a97f8072e51a785434b2da3e9cbf5aae-Abstract-Conference.html
+[27] D. Rempe, J. Philion, L. J. Guibas, S. Fidler, and O. Litany,
+“Generating Useful Accident-Prone Driving Scenarios via a Learned
+Traffic Prior,” in Proceedings of the IEEE/CVF Conference on
+Computer Vision and Pattern Recognition, 2022, pp. 17 305–17 315.
+[Online]. Available: https://openaccess.thecvf.com/content/CVPR2022/
+html/Rempe_Generating_Useful_Accident-Prone_Driving_Scenarios_
+via_a_Learned_Traffic_Prior_CVPR_2022_paper.html
+[28] J. Gao, C. Sun, H. Zhao, Y. Shen, D. Anguelov, C. Li, and C. Schmid,
+“VectorNet: Encoding HD Maps and Agent Dynamics From Vectorized
+Representation,” in Proceedings of the IEEE/CVF Conference on
+Computer Vision and Pattern Recognition (CVPR), 2020, pp. 11 525–
+11 533.
+[Online].
+Available:
+https://openaccess.thecvf.com/content_
+CVPR_2020/html/Gao_VectorNet_Encoding_HD_Maps_and_Agent_
+Dynamics_From_Vectorized_Representation_CVPR_2020_paper.html
+[29] Z. Zhou, L. Ye, J. Wang, K. Wu, and K. Lu, “HiVT: Hierarchical
+Vector
+Transformer
+for
+Multi-Agent
+Motion
+Prediction,”
+in
+Proceedings of the IEEE/CVF Conference on Computer Vision
+and Pattern Recognition (CVPR), 2022, pp. 8823–8833. [Online].
+Available: https://openaccess.thecvf.com/content/CVPR2022/html/Zhou_
+HiVT_Hierarchical_Vector_Transformer_for_Multi-Agent_Motion_
+Prediction_CVPR_2022_paper.html
+[30] S. Shi, L. Jiang, D. Dai, and B. Schiele, “Motion Transformer with Global
+Intention Localization and Local Movement Refinement,” in Advances in
+Neural Information Processing Systems, vol. 35, 2022, pp. 6531–6543.
+[Online]. Available: https://proceedings.neurips.cc/paper_files/paper/2022/
+hash/2ab47c960bfee4f86dfc362f26ad066a-Abstract-Conference.html
+[31] N. Nayakanti, R. Al-Rfou, A. Zhou, K. Goel, K. S. Refaat, and B. Sapp,
+“Wayformer: Motion Forecasting via Simple & Efficient Attention
+Networks,” in 2023 IEEE International Conference on Robotics and
+Automation (ICRA), 2023, pp. 2980–2987.
+[32] Z. Zhou, J. Wang, Y.-H. Li, and Y.-K. Huang, “Query-Centric Trajectory
+Prediction,” in Proceedings of the IEEE/CVF Conference on Computer
+Vision and Pattern Recognition (CVPR), 2023, pp. 17 863–17 873. [On-
+line]. Available: https://openaccess.thecvf.com/content/CVPR2023/html/
+Zhou_Query-Centric_Trajectory_Prediction_CVPR_2023_paper.html
+[33] J. Ngiam, V. Vasudevan, B. Caine, Z. Zhang, H.-T. L. Chiang, J. Ling,
+R. Roelofs, A. Bewley, C. Liu, A. Venugopal, D. J. Weiss, B. Sapp,
+Z. Chen, and J. Shlens, “Scene Transformer: A Unified Architecture
+for Predicting Future Trajectories of Multiple Agents,” in International
+Conference on Learning Representations, 2022. [Online]. Available:
+https://openreview.net/forum?id=Wm3EA5OlHsG
+[34] R. Girgis, F. Golemo, F. Codevilla, M. Weiss, J. A. D’Souza,
+S. E. Kahou, F. Heide, and C. Pal, “Latent Variable Sequential Set
+Transformers for Joint Multi-Agent Motion Prediction,” in International
+Conference on Learning Representations, 2022. [Online]. Available:
+https://openreview.net/forum?id=Dup_dDqkZC5
+[35] Y. Yuan, X. Weng, Y. Ou, and K. M. Kitani, “AgentFormer:
+Agent-Aware Transformers for Socio-Temporal Multi-Agent Forecasting,”
+in
+Proceedings
+of
+the
+IEEE/CVF
+International
+Conference
+on
+Computer
+Vision
+(ICCV),
+2021,
+pp.
+9813–9823.
+[Online].
+Available:
+https://openaccess.thecvf.com/content/ICCV2021/html/
+Yuan_AgentFormer_Agent-Aware_Transformers_for_Socio-Temporal_
+Multi-Agent_Forecasting_ICCV_2021_paper.html
+[36] S. Salvador and P. Chan, “Toward Accurate Dynamic Time Warping in
+Linear Time and Space,” Intelligent Data Analysis, vol. 11, no. 5, pp.
+561–580, 2007.
+[37] Waymo Open Dataset, “Waymo Open Dataset Challenges: Sim Agents
+Leaderboard,” https://waymo.com/open/challenges/, 2025, accessed: 2026-
+09-04.
+[38] Y. Hu, S. Chai, Z. Yang, J. Qian, K. Li, W. Shao, H. Zhang, W. Xu,
+and Q. Liu, “Solving Motion Planning Tasks with a Scalable Generative
+Model,” in European Conference on Computer Vision, vol. 15100, 2024,
+pp. 386–404.
+[39] E. Ahmadi, H. Schofield, B. Khamidehi, F. Arasteh, J. Shan, L. Mou,
+D. Bai, and K. Rezaee, “RLFTSim: Realistic and Controllable Multi-
+Agent Traffic Simulation via Reinforcement Learning Fine-Tuning,” in
+Proceedings of the IEEE/CVF Conference on Computer Vision and
+Pattern Recognition, 2026, pp. 39 734–39 743.
+[40] K. Guo, H. Liu, X. Wu, and C. Lv, “DecompGAIL: Learning Realistic
+Traffic Behaviors with Decomposed Multi-Agent Generative Adversarial
+Imitation Learning,” in International Conference on Learning Represen-
+tations, 2026.
+[41] R. Krajewski, J. Bock, L. Kloeker, and L. Eckstein, “The highD Dataset:
+A Drone Dataset of Naturalistic Vehicle Trajectories on German Highways
+for Validation of Highly Automated Driving Systems,” in 2018 21st
+International Conference on Intelligent Transportation Systems, 2018,
+pp. 2118–2125.
+[42] W. Zhan, L. Sun, D. Wang, H. Shi, A. Clausse, M. Naumann, J. Küm-
+merle, H. Königshof, C. Stiller, A. de La Fortelle, and M. Tomizuka,
+“INTERACTION Dataset: An INTERnational, Adversarial and Cooper-
+ative moTION Dataset in Interactive Driving Scenarios with Semantic
+Maps,” arXiv preprint arXiv:1910.03088, 2019.
+[43] Y. Xu, W. Shao, J. Li, K. Yang, W. Wang, H. Huang, C. Lv, and
+H. Wang, “SIND: A Drone Dataset at Signalized Intersection in China,”
+in 2022 IEEE 25th International Conference on Intelligent Transportation
+Systems, 2022.
+[44] O. Zheng, M. Abdel-Aty, L. Yue, A. Abdelraouf, Z. Wang, and
+N. Mahmoud, “CitySim: A Drone-Based Vehicle Trajectory Dataset for
+Safety Oriented Research and Digital Twins,” Transportation Research
+Record, vol. 2678, no. 4, pp. 606–621, 2024.
